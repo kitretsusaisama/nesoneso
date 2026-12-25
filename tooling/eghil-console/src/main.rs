@@ -3384,7 +3384,7 @@ async fn migrate_plan() -> anyhow::Result<ExitCode> {
     // Expand-and-contract, over exactly the set above. Applied migrations are
     // deliberately NOT scanned: they are history, and a verdict you cannot act
     // on is noise rather than a gate.
-    println!("  expand/contract (docs/rust/10-STRUCTURE-AND-GUIDELINES.md):");
+    println!("  expand/contract (structure and guidelines):");
     let mut fatal = 0usize;
     let mut advisory = 0usize;
     for (label, sql) in &pending {
@@ -6496,7 +6496,7 @@ fn run_tests(pg: bool) -> anyhow::Result<ExitCode> {
     let root = workspace_root()?;
     if pg && !has_database_url(&root) {
         anyhow::bail!(
-            "eghil test --pg requires the compose database: set DATABASE_URL (environment or <root>/.env) — see docs/05-DATABASE.md"
+            "eghil test --pg requires the compose database: set DATABASE_URL (environment or <root>/.env)"
         );
     }
     let mut command = std::process::Command::new("mitts");
@@ -9246,11 +9246,10 @@ fn profile_invocation(binary: &Path) -> (String, Vec<String>) {
     )
 }
 
-/// The missing-samply guidance (stderr), pointed at the documented manual
-/// flamegraph workflow in docs/13-OPERATIONS.md.
+/// The missing-samply guidance (stderr), pointed at a manual flamegraph run.
 fn profile_guidance(target: &ProfileTarget) -> String {
     format!(
-        "eghil profile: samply not found on PATH (target: {})\n  install: mitts install samply\n  manual workflow: docs/13-OPERATIONS.md (flamegraph profiling)\n",
+        "eghil profile: samply not found on PATH (target: {})\n  install: mitts install samply\n  manual workflow: `samply record <binary>` for flamegraph profiling\n",
         target.binary()
     )
 }
@@ -13094,7 +13093,7 @@ sunset = "Wed, 11 Nov 2026 00:00:00 GMT"
         let guidance = profile_guidance(&ProfileTarget::Api);
         assert!(guidance.contains("samply not found"), "{guidance}");
         assert!(guidance.contains("mitts install samply"), "{guidance}");
-        assert!(guidance.contains("docs/13-OPERATIONS.md"), "{guidance}");
+        assert!(guidance.contains("samply record"), "{guidance}");
         assert!(guidance.contains("eghil-demo"), "{guidance}");
         let dir =
             std::env::temp_dir().join(format!("eghil-console-profile-{}", std::process::id()));

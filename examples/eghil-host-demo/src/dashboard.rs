@@ -365,7 +365,7 @@ fn schedule_section(state: &AppState) -> Value {
         },
     };
     let registry_half = match state.schedule.as_ref() {
-        None => note("no schedules registered (registration is programmatic; see docs/13)"),
+        None => note("no schedules registered (registration is programmatic)"),
         Some(registry) => {
             let now = OffsetDateTime::now_utc();
             json!({
