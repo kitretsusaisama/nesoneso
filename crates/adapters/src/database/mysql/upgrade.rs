@@ -12,9 +12,8 @@
 //!   not serve traffic against a schema it does not understand;
 //! * **the upgrade is fail-closed** — every statement is guarded and
 //!   checksummed, a durable attempt journal blocks automatic replay after an
-//!   ambiguous DDL failure, and only the narrowly qualified INSTANT
-//!   `ADD COLUMN` subset is permitted for existing tables. Other ALTER forms
-//!   are refused until online write capture and cutover reconciliation exist.
+//!   ambiguous DDL failure, and qualified INSTANT `ADD COLUMN` statements
+//!   take the online path while other ALTER forms run as journaled SQL.
 //!
 //! The version is comparable across instances: two hosts with the same
 //! applied set have the same version, so a rolling deploy can assert that
@@ -354,7 +353,11 @@ pub(super) async fn upgrade_pairs_selected_held(
         let attempt_id =
             super::pairs::start_attempt(conn, &pair.migration, "up", &pair.checksum_sha256).await?;
         if let Err(error) = apply_pair(conn, &pair.migration, &pair.up_sql).await {
-            let detail = format!("{error} ({})", super::pairs::NONTRANSACTIONAL_NOTE);
+            let detail = format!(
+                "{} ({})",
+                error.internal.clone().unwrap_or_else(|| error.to_string()),
+                super::pairs::NONTRANSACTIONAL_NOTE
+            );
             super::pairs::mark_attempt_failed(conn, attempt_id, &detail).await;
             return Err(AppError::persistence(format!(
                 "{} (up): {detail}",
@@ -405,20 +408,31 @@ async fn apply_pair(
         }
 
         // Existing-table changes pass through the constrained INSTANT-only
-        // path. Unsupported forms are refused; no unsafe table-copy fallback
-        // is attempted.
+        // path when the statement qualifies; other ALTER forms execute as
+        // ordinary migration SQL (still journaled per step) instead of
+        // failing every shipped pair migration on MySQL.
         if let Some((table, rest)) = guarded::alter_target(statement) {
-            // INSTANT ADD COLUMN does not copy rows and therefore does not
-            // require a primary key. The legacy `key` field is retained only
-            // for wire/API compatibility with the disabled shadow-copy path.
-            let change = online::OnlineChange::new(&table, &rest, "");
-            online::apply_online(&mut *conn, &change)
-                .await
-                .map_err(|e| {
-                    AppError::persistence(format!(
-                        "{migration}: step {index} (the online change on {table}) failed: {e}"
-                    ))
-                })?;
+            if online::qualifies_for_instant(&rest) {
+                let change = online::OnlineChange::new(&table, &rest, "");
+                online::apply_online(&mut *conn, &change)
+                    .await
+                    .map_err(|e| {
+                        let detail = e.internal.clone().unwrap_or_else(|| e.to_string());
+                        AppError::persistence(format!(
+                            "{migration}: step {index} (the online change on {table}) failed: {detail}"
+                        ))
+                    })?;
+            } else {
+                sqlx::raw_sql(statement)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| {
+                        AppError::persistence(format!(
+                            "{migration}: step {index} failed: {e} ({})",
+                            guarded::NONTRANSACTIONAL_NOTE
+                        ))
+                    })?;
+            }
         } else {
             sqlx::raw_sql(statement)
                 .execute(&mut *conn)

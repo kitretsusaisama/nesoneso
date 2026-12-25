@@ -19,7 +19,7 @@ CREATE TABLE eghil_runtime_hpke_key_lifecycle_events (
     epoch BIGINT NOT NULL,
     actor_id VARCHAR(256) NOT NULL,
     reason_code VARCHAR(64) NOT NULL,
-    occurred_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6),
+    occurred_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     UNIQUE KEY uq_kf23_key_lifecycle_correlation(correlation_id),
     UNIQUE KEY uq_kf23_key_lifecycle_epoch_action(authority_key,node_id,credential_kind,epoch,action),
     KEY ix_kf23_key_lifecycle_host_time(authority_key,node_id,occurred_at),

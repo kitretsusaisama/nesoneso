@@ -6,17 +6,22 @@ services:
       POSTGRES_PASSWORD: eghil_dev_only
       POSTGRES_DB: eghil
     ports: ["5432:5432"]
-    volumes: [eghil_pg:/var/lib/postgresql/data]
+    volumes:
+      - eghil_pg:/var/lib/postgresql/data
+      - ./database/roles.sql:/etc/eghil/roles.sql:ro
+      - ./docker/postgres-init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U eghil"]
       interval: 3s
       timeout: 3s
       retries: 10
   mysql:
-    # Wave 9 B-31: second first-class driver. Point DATABASE_URL at
-    # mysql://eghil:eghil_dev_only@localhost:3306/eghil to run the live-MySQL
-    # store matrix (`cargo test -p eghil-postgres --features pg-tests`).
+    # Second first-class driver. Point config/dev-mysql.toml (or
+    # EGHIL_DATABASE_URL) at mysql://eghil:eghil_dev_only@localhost:3306/eghil.
     image: mysql:8.4
+    # The migration set creates SIGNAL triggers; dev only allows them with
+    # binary logging enabled. Never carry this flag into production.
+    command: ["--log-bin-trust-function-creators=1"]
     environment:
       MYSQL_USER: eghil
       MYSQL_PASSWORD: eghil_dev_only
@@ -25,7 +30,7 @@ services:
     ports: ["3306:3306"]
     volumes: [eghil_mysql:/var/lib/mysql]
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -ukeel -pkeel_dev_only --silent"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -peghil_dev_only --silent"]
       interval: 3s
       timeout: 3s
       retries: 15

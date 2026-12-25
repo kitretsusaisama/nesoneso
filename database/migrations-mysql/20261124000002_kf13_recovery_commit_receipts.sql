@@ -9,7 +9,7 @@ CREATE TABLE platform_workflow_recovery_operation_commits (
     command_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     event_id BINARY(16) NOT NULL,
     receipt_payload JSON NOT NULL,
-    created_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6),
+    created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     PRIMARY KEY(scope_kind,tenant_scope_id,execution_id),
     UNIQUE KEY uq_kf13_recovery_commit_action(scope_kind,tenant_scope_id,action_id),
     UNIQUE KEY uq_kf13_recovery_commit_event(scope_kind,tenant_scope_id,event_id),

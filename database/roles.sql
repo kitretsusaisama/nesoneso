@@ -18,72 +18,53 @@
 -- either credential with ordinary APIs or the general platform runtime.
 
 -- Owns schema objects. The only role allowed to run migrations (`EGHIL_MIGRATIONS_URL`).
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_owner') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L',
-      :'owner_password'
-    );
-  END IF;
-END $$;
+-- psql does not interpolate :'variables' inside dollar-quoted DO blocks, so
+-- create missing roles with \gexec over format(... %L).
+SELECT format(
+  'CREATE ROLE eghil_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L',
+  :'owner_password'
+)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_owner') \gexec
 
 -- Long-lived platform-plane runtime (no DDL, NOBYPASSRLS, explicit policy arm).
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_platform') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_platform LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-      :'platform_password'
-    );
-  END IF;
-END $$;
-
+SELECT format(
+  'CREATE ROLE eghil_platform LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+  :'platform_password'
+)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_platform') \gexec
 
 -- KF20 verifier-plane runtime: isolated identity allowed to persist verified
 -- attestation receipts and manage trust roots/challenges. It is not a member of
 -- eghil_platform and has no BYPASSRLS or DDL capability.
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_trust_verifier') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_trust_verifier LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-      :'trust_verifier_password'
-    );
-  END IF;
-END $$;
+SELECT format(
+  'CREATE ROLE eghil_trust_verifier LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+  :'trust_verifier_password'
+)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_trust_verifier') \gexec
 
 -- KF23 key-agent runtime: reads only enrolled trust/activation state, consumes
 -- pre-registered grants, and appends secret-free key-release audit events.
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_key_agent') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_key_agent LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-      :'key_agent_password'
-    );
-  END IF;
-END $$;
+SELECT format(
+  'CREATE ROLE eghil_key_agent LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+  :'key_agent_password'
+)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_key_agent') \gexec
 ALTER ROLE eghil_key_agent LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 REVOKE eghil_platform, eghil_trust_verifier FROM eghil_key_agent;
 
 -- Tenant-plane group role. It is deliberately NOLOGIN: every tenant gets a distinct
 -- LOGIN principal `eghil_t_<uuid-without-dashes>` mapped in
 -- `eghil_tenant_db_principals`; the GUC is only a consistency hint.
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_tenant') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS'
-    );
-  END IF;
-END $$;
+SELECT 'CREATE ROLE eghil_tenant NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_tenant') \gexec
 ALTER ROLE eghil_tenant NOLOGIN;
 
 -- Read-only reporting replica access (no writes, NOBYPASSRLS, no tenant leakage).
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_report') THEN
-    EXECUTE format(
-      'CREATE ROLE eghil_report LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-      :'report_password'
-    );
-  END IF;
-END $$;
+SELECT format(
+  'CREATE ROLE eghil_report LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+  :'report_password'
+)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'eghil_report') \gexec
 
 GRANT USAGE, CREATE ON SCHEMA public TO eghil_owner;
 GRANT USAGE ON SCHEMA public TO eghil_platform, eghil_tenant, eghil_report, eghil_trust_verifier, eghil_key_agent;

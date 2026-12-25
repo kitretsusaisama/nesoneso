@@ -215,6 +215,16 @@ fn db_err(engine: &str, error: impl Display) -> CliDiagnostic {
     )
 }
 
+fn app_err(engine: &str, error: eghil_foundation::AppError) -> CliDiagnostic {
+    let why = error.internal.clone().unwrap_or_else(|| error.to_string());
+    diag(
+        format!("{engine} operation failed"),
+        why,
+        "ERR_DATABASE_UNAVAILABLE",
+        "check [database].driver / url in the config file and that the server is reachable",
+    )
+}
+
 /// Connect to the database selected by `cfg` (`[database].driver`).
 pub async fn connect(cfg: &PlatformConfig) -> Result<DbPool, CliDiagnostic> {
     let database = cfg.database.as_ref().ok_or_else(|| {
@@ -338,9 +348,18 @@ pub fn migrate_status(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic>
         let applied_pairs = pool.applied_pair_names().await;
         let applied_versions = pool.applied_single_versions().await;
         let pairs = pair_names(app_dir, &pool)?;
+        let pair_versions: std::collections::HashSet<i64> = pairs
+            .iter()
+            .filter_map(|name| name.split_once('_')?.0.parse::<i64>().ok())
+            .collect();
 
         let mut migrations = Vec::new();
         for (version, name) in single_migration_files(app_dir, &pool) {
+            // Pair-owned migrations are listed once, under `pair`; their
+            // single-file stubs are filtered by the runner too.
+            if pair_versions.contains(&version) {
+                continue;
+            }
             let ran = applied_versions.contains(&version);
             migrations.push(json!({
                 "migration": name,
@@ -384,7 +403,7 @@ pub fn migrate(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic> {
             DbPool::Postgres(p) => adapters::database::postgres::run_migrations(p, app_dir).await,
             DbPool::MySql(p) => adapters::database::mysql::run_migrations(p, app_dir).await,
         }
-        .map_err(|e| db_err("migrate", e))?;
+        .map_err(|e| app_err("migrate", e))?;
         Ok(CliOutput::ok(
             "migrate",
             false,

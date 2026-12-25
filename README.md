@@ -34,6 +34,24 @@ The generated application depends on exactly one crate (`eghil`), boots through
 `/readyz`, `/_host/plan`, `/_host/modules`), and carries its own migration set
 (`database/migrations*` and `database/migrations-pairs`).
 
+### Database bootstrap
+
+`docker compose up -d` provisions both databases, the PostgreSQL separated
+roles (via `database/roles.sql`) and enables the dev-only MySQL trigger flag.
+
+For existing local servers, run once as an administrator:
+
+```bash
+# PostgreSQL: create separated roles, then let the app/migration user assume them
+psql "$ADMIN_URL" -v owner_password=dev_owner_pw -v platform_password=dev_platform_pw \
+  -v report_password=dev_report_pw -v trust_verifier_password=dev_trust_verifier_pw \
+  -v key_agent_password=dev_key_agent_pw -f database/roles.sql
+psql "$ADMIN_URL" -c "GRANT eghil_owner, eghil_platform, eghil_tenant TO eghil"
+
+# MySQL: the migrations create SIGNAL triggers under binary logging
+mysql -u root -p -e "SET PERSIST log_bin_trust_function_creators = 1"
+```
+
 ## CLI
 
 There are two command-line surfaces:

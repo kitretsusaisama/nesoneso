@@ -410,6 +410,9 @@ pub async fn run_migrations_held(
             Event::Single(migration) => {
                 let one = sqlx::migrate::Migrator {
                     migrations: std::borrow::Cow::Owned(vec![migration]),
+                    // Interleaved single/pair runs validate one migration at a
+                    // time; earlier applied versions live in the same table.
+                    ignore_missing: true,
                     ..sqlx::migrate::Migrator::DEFAULT
                 };
                 one.run(&mut *conn).await.map_err(|error| {
