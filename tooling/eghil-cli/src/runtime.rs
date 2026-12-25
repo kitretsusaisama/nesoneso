@@ -338,7 +338,7 @@ fn pair_names(root: &Path, pool: &DbPool) -> Result<Vec<String>, CliDiagnostic> 
         DbPool::MySql(_) => adapters::database::mysql::pairs::scan_pairs(root)
             .map(|pairs| pairs.into_iter().map(|p| p.migration).collect()),
     }
-    .map_err(|e| db_err("migration pair scan", e))
+    .map_err(|e| app_err("migration pair scan", e))
 }
 
 pub fn migrate_status(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic> {

@@ -557,20 +557,34 @@ cache_dir = "storage/framework/views"
         "database/migrations-pairs/manifest.toml".to_string(),
         r#"schema_version = 1
 
+[allowlist_irreversible]
+owner = "application"
+migrations = []
+
 [[migration]]
 name = "20261225000001_create_notes"
 up = "20261225000001_create_notes.up.sql"
 down = "20261225000001_create_notes.down.sql"
+mysql_up = "20261225000001_create_notes.mysql.up.sql"
+mysql_down = "20261225000001_create_notes.mysql.down.sql"
 "#
         .to_string(),
     ));
+    let create_notes_up = "CREATE TABLE IF NOT EXISTS notes (\n    id VARCHAR(64) PRIMARY KEY,\n    body TEXT NOT NULL,\n    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n";
     files.push((
         "database/migrations-pairs/20261225000001_create_notes.up.sql".to_string(),
-        "CREATE TABLE IF NOT EXISTS notes (\n    id VARCHAR(64) PRIMARY KEY,\n    body TEXT NOT NULL,\n    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n"
-            .to_string(),
+        create_notes_up.to_string(),
     ));
     files.push((
         "database/migrations-pairs/20261225000001_create_notes.down.sql".to_string(),
+        "DROP TABLE IF EXISTS notes;\n".to_string(),
+    ));
+    files.push((
+        "database/migrations-pairs/20261225000001_create_notes.mysql.up.sql".to_string(),
+        create_notes_up.to_string(),
+    ));
+    files.push((
+        "database/migrations-pairs/20261225000001_create_notes.mysql.down.sql".to_string(),
         "DROP TABLE IF EXISTS notes;\n".to_string(),
     ));
 
