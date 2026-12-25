@@ -837,8 +837,8 @@ fn record_units(
 }
 
 fn build_module(root: &Path, target: &str) -> bool {
-    println!("eghil dev: cargo build -p {target} --target wasm32-wasip1");
-    match std::process::Command::new("cargo")
+    println!("eghil dev: mitts build -p {target} --target wasm32-wasip1");
+    match std::process::Command::new("mitts")
         .arg("build")
         .arg("--quiet")
         .arg("-p")
@@ -865,7 +865,7 @@ fn build_module(root: &Path, target: &str) -> bool {
         }
         Err(error) => {
             println!(
-                "  activation result   cannot run cargo: {error} — the last \
+                "  activation result   cannot run mitts: {error} — the last \
                  known-good generation keeps serving"
             );
             false
@@ -874,9 +874,9 @@ fn build_module(root: &Path, target: &str) -> bool {
 }
 
 fn build_host(root: &Path, target: &str) -> bool {
-    println!("eghil dev: cargo build -p {target}");
+    println!("eghil dev: mitts build -p {target}");
     matches!(
-        std::process::Command::new("cargo")
+        std::process::Command::new("mitts")
             .arg("build")
             .arg("--quiet")
             .arg("-p")
@@ -888,7 +888,7 @@ fn build_host(root: &Path, target: &str) -> bool {
 }
 
 fn spawn_host(root: &Path, config: &Path) -> anyhow::Result<std::process::Child> {
-    std::process::Command::new("cargo")
+    std::process::Command::new("mitts")
         .args(crate::demo_run_args())
         .current_dir(root)
         .env("EGHIL_CONFIG", config)

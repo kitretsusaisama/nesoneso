@@ -990,14 +990,19 @@ dependencies = [
 name = "eghil-cli"
 version = "0.1.0"
 dependencies = [
+ "adapters",
  "clap",
  "eghil-application-host",
  "eghil-composition",
+ "eghil-configuration",
+ "eghil-core",
  "eghil-deployment",
  "eghil-integrity",
+ "eghil-registry",
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tokio",
  "toml",
 ]

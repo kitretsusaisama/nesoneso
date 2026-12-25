@@ -106,11 +106,9 @@ fn cli_dev_doctor_and_explain_surfaces_work_offline() {
     let doc = cmd_doctor(root);
     assert_eq!(doc.data["secret_echo"], "redacted");
     assert_eq!(doc.data["trust_root_present"], true);
-    let exp = cmd_explain(root, "0001").expect("ADR 0001 explains");
-    assert!(exp.data["source"].as_str().unwrap().contains("0001"));
-    // An identifier that has no decision record anywhere stays a documented
-    // miss rather than a fabricated hit.
-    let missing = cmd_explain(root, "9999").expect_err("an unknown id must not resolve");
+    // The documentation corpus is gone from this cleaned repository, so no ADR
+    // lookup can resolve: the miss is reported, never fabricated.
+    let missing = cmd_explain(root, "0001").expect_err("no ADR corpus is present");
     assert!(missing.what.contains("no ADR or gate matched"));
 }
 
@@ -446,167 +444,138 @@ fn test_p61_generator_path_traversal_refusal() {
 }
 
 #[test]
-fn test_p14_cli_commands() {
+fn test_p14_cli_commands_are_runtime_backed() {
     let base = std::env::temp_dir().join(format!("eghil-p14-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    let wf_list = eghil_cli::cmd_workflow_list(&base);
-    assert!(wf_list.ok);
-    assert!(wf_list.data.as_array().unwrap().len() >= 2);
+    // No config or database in an empty directory: each database-backed
+    // command reports the missing prerequisite instead of fabricating a payload.
+    let wf = eghil_cli::cmd_workflow_list(&base).expect_err("no database configured");
+    assert_eq!(wf.evidence, "ERR_NO_DATABASE");
 
-    let replay = eghil_cli::cmd_event_replay("rebuild", Some("tenant-1"), true);
-    assert!(replay.ok);
-    assert_eq!(replay.data["mode"], "rebuild");
-    assert_eq!(replay.data["external_side_effects_skipped"], true);
+    let replay = eghil_cli::cmd_event_replay(&base, "rebuild", Some("tenant-1"), true)
+        .expect_err("tenant-1 is not a UUID");
+    assert_eq!(replay.evidence, "ERR_INVALID_ARGUMENT");
 
-    let drain = eghil_cli::cmd_worker_drain("worker-99", false);
-    assert!(drain.ok);
-    assert_eq!(drain.data["worker_id"], "worker-99");
-    assert_eq!(drain.data["target_state"], "Draining");
+    let replay_mode = eghil_cli::cmd_event_replay(&base, "bogus", None, true)
+        .expect_err("unknown modes are refused");
+    assert_eq!(replay_mode.evidence, "ERR_UNKNOWN_ARGUMENT");
+
+    let drain = eghil_cli::cmd_worker_drain(&base, "worker-99", true)
+        .expect_err("no database configured");
+    assert_eq!(drain.evidence, "ERR_NO_DATABASE");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
 fn test_p15_cli_commands() {
     let base = std::env::temp_dir().join(format!("eghil-p15-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    // 1. Release inspection.
-    //
-    // This assertion was `status == "APPROVED"` / `trust_root_valid == true` for
-    // a file that did not exist. It was passing because it read the command's
-    // own hardcoded literals back to itself. `release:inspect` now opens the
-    // manifest, so the honest assertion for a missing file is that it fails.
+    // 1. Release inspection: an absent manifest is never approved.
     let inspect = eghil_cli::cmd_release_inspect(&base, "release-manifest.json");
     let err = inspect.expect_err("a manifest that does not exist must not be approved");
     assert_eq!(err.evidence, "ERR_NOT_FOUND");
 
-    // 2. Generation listing
-    let gen_list = eghil_cli::cmd_generation_list(&base);
-    assert!(gen_list.ok);
-    assert_eq!(gen_list.command, "generation:list");
-    let gen_array = gen_list.data.as_array().unwrap();
-    assert!(gen_array.iter().any(|g| g["state"] == "Active"));
-    assert!(gen_array.iter().any(|g| g["state"] == "Draining"));
+    // 2. Runtime generation / rollout reads require a configured database.
+    let gen_list = eghil_cli::cmd_generation_list(&base).expect_err("no database configured");
+    assert_eq!(gen_list.evidence, "ERR_NO_DATABASE");
 
-    // 3. Rollout status
-    let rollout_status = eghil_cli::cmd_rollout_status(&base);
-    assert!(rollout_status.ok);
-    assert_eq!(rollout_status.command, "rollout:status");
-    assert_eq!(rollout_status.data["healthy"], true);
-    assert_eq!(rollout_status.data["phase"], "CanaryActive");
+    let rollout_status =
+        eghil_cli::cmd_rollout_status(&base).expect_err("no database configured");
+    assert_eq!(rollout_status.evidence, "ERR_NO_DATABASE");
 
-    // 4. Rollout rollback.
-    //
-    // This used to assert `status == "initiated"` and
-    // `rollback_capacity_reserved == true` for a rollback that reached no
-    // control plane. It now reports that nothing was started.
-    let rollback = eghil_cli::cmd_rollout_rollback("production-us-east", true);
-    assert!(rollback.ok);
-    assert_eq!(rollback.command, "rollout:rollback");
-    assert_eq!(rollback.data["status"], "NOT_STARTED");
-    assert_eq!(rollback.data["rollback_capacity_reserved"], false);
+    // 3. Rollback needs a real promotion checkpoint; without one it refuses
+    // rather than claiming a fleet was reverted.
+    let rollback = eghil_cli::cmd_rollout_rollback(&base, "production-us-east", true)
+        .expect_err("no checkpoint exists");
+    assert_eq!(rollback.evidence, "ERR_NOT_FOUND");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
 fn test_p16_cli_commands() {
     let base = std::env::temp_dir().join(format!("eghil-p16-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    // 1. Qualified providers
-    let provs = eghil_cli::cmd_infra_providers(&base);
-    assert!(provs.ok);
+    // Providers are read from the (default) configuration: no database here.
+    let provs = eghil_cli::cmd_infra_providers(&base).expect("providers reads config defaults");
     assert_eq!(provs.command, "infra:providers");
-    let prov_array = provs.data.as_array().unwrap();
-    assert_eq!(prov_array.len(), 4);
-    assert!(prov_array.iter().any(|p| p["provider_id"] == "kubernetes"));
-    assert!(prov_array.iter().any(|p| p["provider_id"] == "aws"));
-    assert!(prov_array.iter().any(|p| p["provider_id"] == "bare-metal"));
-    assert!(prov_array.iter().any(|p| p["provider_id"] == "linux-edge"));
+    let prov_array = provs.data["providers"].as_array().unwrap();
+    assert!(prov_array.iter().any(|p| p["kind"] == "database"));
+    assert!(prov_array.iter().any(|p| p["kind"] == "cache"));
+    assert!(prov_array
+        .iter()
+        .any(|p| p["kind"] == "database" && p["configured"] == false));
 
-    // 2. Inventory summary
-    let inv = eghil_cli::cmd_infra_inventory(&base);
-    assert!(inv.ok);
+    // Inventory reports the unconfigured database honestly.
+    let inv = eghil_cli::cmd_infra_inventory(&base).expect("inventory reads config defaults");
     assert_eq!(inv.command, "infra:inventory");
-    assert_eq!(inv.data["drift_status"], "InSync");
-    assert_eq!(inv.data["total_desired_resources"], 48);
+    assert_eq!(inv.data["drift_status"], "UNREACHABLE");
+    assert_eq!(inv.data["database_reachable"], false);
 
-    // 3. Placement explain
-    let placement = eghil_cli::cmd_placement_explain(&base, "eu-payment-service");
-    assert!(placement.ok);
+    // Placement explains the absent configuration.
+    let placement = eghil_cli::cmd_placement_explain(&base, "eu-payment-service")
+        .expect("placement reads config defaults");
     assert_eq!(placement.command, "placement:explain");
-    assert_eq!(placement.data["decision"], "Admitted");
-    assert_eq!(placement.data["hard_constraints"]["jurisdiction"], "EuGdpr");
+    assert_eq!(placement.data["decision"], "Unconfigured");
 
-    // 4. Edge fleet listing
-    let edges = eghil_cli::cmd_edge_list(&base);
-    assert!(edges.ok);
-    assert_eq!(edges.command, "edge:list");
-    let edge_array = edges.data.as_array().unwrap();
-    assert!(edge_array.iter().any(|e| e["node_id"] == "edge-turbine-44"));
+    // Edge listing is database-backed.
+    let edges = eghil_cli::cmd_edge_list(&base).expect_err("no database configured");
+    assert_eq!(edges.evidence, "ERR_NO_DATABASE");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
 fn test_p17_cli_data_commands() {
     let base = std::env::temp_dir().join(format!("eghil-p17-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    // 1. Data catalog
-    let catalog = eghil_cli::cmd_data_catalog(&base);
-    assert!(catalog.ok);
-    assert_eq!(catalog.command, "data:catalog");
-    let cat_arr = catalog.data.as_array().unwrap();
-    assert_eq!(cat_arr.len(), 2);
-    assert!(cat_arr
-        .iter()
-        .any(|d| d["dataset_id"] == "finance.gl_entries"));
+    let catalog = eghil_cli::cmd_data_catalog(&base).expect_err("no database configured");
+    assert_eq!(catalog.evidence, "ERR_NO_DATABASE");
 
-    // 2. Data products
-    let products = eghil_cli::cmd_data_products(&base);
-    assert!(products.ok);
-    assert_eq!(products.command, "data:products");
-    let prod_arr = products.data.as_array().unwrap();
-    assert_eq!(prod_arr.len(), 1);
-    assert_eq!(prod_arr[0]["product_id"], "product.customer_360");
+    let products = eghil_cli::cmd_data_products(&base).expect_err("no database configured");
+    assert_eq!(products.evidence, "ERR_NO_DATABASE");
 
-    // 3. Query explain
-    let explain = eghil_cli::cmd_query_explain(&base, "customer_spend_analysis");
-    assert!(explain.ok);
-    assert_eq!(explain.command, "query:explain");
-    assert_eq!(explain.data["query"], "customer_spend_analysis");
-    assert_eq!(
-        explain.data["pre_join_authorization"],
-        "Enforced (Tenant isolated)"
-    );
+    let explain = eghil_cli::cmd_query_explain(&base, "notes").expect_err("no database configured");
+    assert_eq!(explain.evidence, "ERR_NO_DATABASE");
 
-    // 4. Lineage trace
-    let trace = eghil_cli::cmd_lineage_trace(&base, "raw_clickstream");
-    assert!(trace.ok);
-    assert_eq!(trace.command, "lineage:trace");
-    assert_eq!(trace.data["artifact"], "raw_clickstream");
-    let impacted = trace.data["downstream_impacted"].as_array().unwrap();
-    assert_eq!(impacted.len(), 2);
+    let invalid = eghil_cli::cmd_query_explain(&base, "notes; DROP TABLE notes")
+        .expect_err("unsafe identifiers are refused before any connection");
+    assert_eq!(invalid.evidence, "ERR_INVALID_ARGUMENT");
+
+    let trace = eghil_cli::cmd_lineage_trace(&base, "raw_clickstream")
+        .expect_err("no database configured");
+    assert_eq!(trace.evidence, "ERR_NO_DATABASE");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
 fn test_p18_cli_extension_commands() {
     let base = std::env::temp_dir().join(format!("eghil-p18-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    // 1. Extension list
-    let list = eghil_cli::cmd_extension_list(&base);
-    assert!(list.ok);
+    // No packages.toml in an empty directory: an empty index, not fake rows.
+    let list = eghil_cli::cmd_extension_list(&base).expect("empty package index reads");
     assert_eq!(list.command, "extension:list");
-    let ext_arr = list.data.as_array().unwrap();
-    assert_eq!(ext_arr.len(), 2);
-    assert!(ext_arr
-        .iter()
-        .any(|e| e["extension_id"] == "eghil.auth.saml"));
+    assert_eq!(list.data["count"], 0);
 
-    // 2. Extension inspect
-    let inspect = eghil_cli::cmd_extension_inspect(&base, "eghil.auth.saml");
-    assert!(inspect.ok);
-    assert_eq!(inspect.command, "extension:inspect");
-    assert_eq!(inspect.data["extension_id"], "eghil.auth.saml");
-    assert_eq!(inspect.data["target_abi"], 1);
+    let inspect = eghil_cli::cmd_extension_inspect(&base, "eghil.auth.saml")
+        .expect_err("not indexed");
+    assert_eq!(inspect.evidence, "ERR_NOT_FOUND");
 
-    // 3. Extension permissions
-    let perms = eghil_cli::cmd_extension_permissions(&base, "eghil.auth.saml");
-    assert!(perms.ok);
-    assert_eq!(perms.command, "extension:permissions");
-    assert_eq!(perms.data["mediator_enforcement"], "FailClosed");
+    let perms = eghil_cli::cmd_extension_permissions(&base, "eghil.auth.saml")
+        .expect_err("not indexed");
+    assert_eq!(perms.evidence, "ERR_NOT_FOUND");
+
+    let _ = std::fs::remove_dir_all(&base);
 }

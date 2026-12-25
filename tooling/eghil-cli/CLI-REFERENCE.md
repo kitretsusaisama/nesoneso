@@ -1,7 +1,7 @@
 # `eghil` CLI reference
 
 <!-- Generated from tooling/eghil-cli/src/catalog.rs by
-     `cargo test -p eghil-cli reference_document_matches_the_catalogue -- --nocapture`.
+     `mitts test -p eghil-cli reference_document_matches_the_catalogue -- --nocapture`.
      Edit the catalogue, not this file. -->
 
 This is the CLI reference RFC §9.6 asks for. Every command is listed with
@@ -51,10 +51,8 @@ its synopsis, its flags, the exit codes it can return, and its
 
 | Status | Commands |
 |---|---:|
-| `IMPLEMENTED_UNVERIFIED` | 22 |
-| `STATIC_DEMO` | 20 |
-| `NOT_IMPLEMENTED` | 6 |
-| **total** | **48** |
+| `IMPLEMENTED_UNVERIFIED` | 49 |
+| **total** | **49** |
 
 ## Commands
 
@@ -288,7 +286,7 @@ eghil explain <id>
 
 ### `config:show`
 
-Read application.toml and print it with secrets redacted.
+Read the resolved configuration and application manifest with secrets redacted.
 
 ```
 eghil config:show
@@ -322,17 +320,53 @@ eghil release:inspect <manifest.json>
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
 - **Exit codes:** 0, 2
 
+### `migrate`
+
+Apply pending database migrations for the configured driver.
+
+```
+eghil migrate
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `migrate:status`
+
+Show applied and pending migrations from the configured database.
+
+```
+eghil migrate:status
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `migrate:rollback`
+
+Revert the last migration batches in the configured database.
+
+```
+eghil migrate:rollback [--step <n>] [--dry-run]
+```
+
+- **Flags:** --step, --dry-run
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
 ### `about`
 
-Report the framework version from Cargo.toml and the declared driver surface.
+Report the framework version, manifest and resolved runtime configuration.
 
 ```
 eghil about
 ```
 
 - **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `dev`
 
@@ -343,294 +377,270 @@ eghil dev
 ```
 
 - **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `route:list`
 
-List application routes (example table; no router is introspected).
+List routes declared by module manifests and routes/*.toml.
 
 ```
 eghil route:list
 ```
 
 - **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `migrate:status`
-
-Show migration state (example batch; no database is queried).
-
-```
-eghil migrate:status
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `agent:list`
-
-List registered agents (example registry).
-
-```
-eghil agent:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `tool:list`
-
-List registered tools (example registry).
-
-```
-eghil tool:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `workflow:list`
-
-List durable workflows (example registry).
-
-```
-eghil workflow:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `generation:list`
-
-List runtime generations (example fleet).
-
-```
-eghil generation:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `rollout:status`
-
-Show rollout status (example environment).
-
-```
-eghil rollout:status
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `infra:providers`
-
-List qualified infrastructure providers (declared capability matrix).
-
-```
-eghil infra:providers
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `infra:inventory`
-
-Summarise infrastructure inventory (example snapshot).
-
-```
-eghil infra:inventory
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `placement:explain`
-
-Explain a placement decision (example decision).
-
-```
-eghil placement:explain <workload>
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `edge:list`
-
-List edge nodes (example fleet).
-
-```
-eghil edge:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `data:catalog`
-
-List registered datasets (example catalog).
-
-```
-eghil data:catalog
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `data:products`
-
-List data products (example catalog).
-
-```
-eghil data:products
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `query:explain`
-
-Explain a federated query plan (example plan).
-
-```
-eghil query:explain <name>
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `lineage:trace`
-
-Trace lineage for an artifact (example trace).
-
-```
-eghil lineage:trace <artifact>
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `extension:list`
-
-List installed extensions (example registry).
-
-```
-eghil extension:list
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `extension:inspect`
-
-Inspect an extension manifest (example manifest).
-
-```
-eghil extension:inspect <id>
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
-
-### `extension:permissions`
-
-Show extension permission grants (example grants).
-
-```
-eghil extension:permissions <id>
-```
-
-- **Flags:** global flags only
-- **`implementation_status`:** `STATIC_DEMO`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `serve`
 
-Start the application HTTP server. Binds no socket; not implemented.
+Start the application HTTP server and wait until the listener is bound.
 
 ```
 eghil serve [--host <h>] [--port <p>] [--dry-run]
 ```
 
 - **Flags:** --host, --port, --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `queue:work`
 
-Run a queue worker. Starts no worker; not implemented.
+Run the durable job worker process against the configured database.
 
 ```
 eghil queue:work [--queue <name>] [--dry-run]
 ```
 
 - **Flags:** --queue, --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
-
-### `migrate:rollback`
-
-Roll back migrations. Touches no database; not implemented.
-
-```
-eghil migrate:rollback [--step <n>] [--dry-run]
-```
-
-- **Flags:** --step, --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `event:replay`
 
-Replay historical events. Replays nothing; not implemented.
+Requeue dead-letter/retrying outbox events (or unpublish all with --mode all).
 
 ```
-eghil event:replay [--mode <m>] [--tenant <t>] [--dry-run]
+eghil event:replay [--mode rebuild|dead-letter|all] [--tenant <t>] [--dry-run]
 ```
 
 - **Flags:** --mode, --tenant, --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `worker:drain`
 
-Drain a worker under lease fencing. Contacts nothing; not implemented.
+Release the jobs a worker holds under its claim back to pending.
 
 ```
 eghil worker:drain [--worker <id>] [--dry-run]
 ```
 
 - **Flags:** --worker, --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `agent:list`
+
+List the compiled module graph and workflow-profile operations.
+
+```
+eghil agent:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `tool:list`
+
+List every operation in the compiled module graph as a tool.
+
+```
+eghil tool:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `workflow:list`
+
+List durable workflow instances from the configured database.
+
+```
+eghil workflow:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `generation:list`
+
+List runtime activation heads from the configured database.
+
+```
+eghil generation:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `rollout:status`
+
+Show activation heads and serving nodes from the configured database.
+
+```
+eghil rollout:status
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 
 ### `rollout:rollback`
 
-Roll back a fleet environment. Reaches no control plane; not implemented.
+Validate and report the promotion checkpoint for a rollback.
 
 ```
-eghil rollout:rollback <environment> [--dry-run]
+eghil rollout:rollback [--environment <env>] [--dry-run]
 ```
 
-- **Flags:** --dry-run
-- **`implementation_status`:** `NOT_IMPLEMENTED`
-- **Exit codes:** 2, 3
+- **Flags:** --environment, --dry-run
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `infra:providers`
+
+List configured providers and the probed database capability set.
+
+```
+eghil infra:providers
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `infra:inventory`
+
+Summarise observed database resources and configured services.
+
+```
+eghil infra:inventory
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `placement:explain`
+
+Explain why a workload lands on the configured engine and host.
+
+```
+eghil placement:explain <workload>
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `edge:list`
+
+List registered serving nodes from the configured database.
+
+```
+eghil edge:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `data:catalog`
+
+List base tables observed in the configured database.
+
+```
+eghil data:catalog
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `data:products`
+
+List views observed in the configured database.
+
+```
+eghil data:products
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `query:explain`
+
+Run the database EXPLAIN plan for a table or SELECT statement.
+
+```
+eghil query:explain <query-or-table>
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `lineage:trace`
+
+Trace audit and delta records referencing an artifact id.
+
+```
+eghil lineage:trace <artifact>
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `extension:list`
+
+List packages and WASM plugins indexed in packages.toml.
+
+```
+eghil extension:list
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `extension:inspect`
+
+Inspect one indexed extension's manifest and digest.
+
+```
+eghil extension:inspect <id>
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
+
+### `extension:permissions`
+
+Show the capabilities an indexed extension declares.
+
+```
+eghil extension:permissions <id>
+```
+
+- **Flags:** global flags only
+- **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
+- **Exit codes:** 0, 2
 

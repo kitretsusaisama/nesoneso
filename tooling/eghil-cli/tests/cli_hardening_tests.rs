@@ -277,9 +277,8 @@ fn every_catalogue_command_has_a_vocabulary_status() {
     }
 }
 
-/// The status must appear in the emitted document, not only in the catalogue.
-/// This is the assertion that would have caught the original bug: 28 commands
-/// emitted JSON with no indication that it was a fixture.
+/// The status must appear in the emitted document, and a real command must
+/// report a measured status rather than a fixture.
 #[test]
 fn emitted_documents_carry_the_implementation_status() {
     let base = scratch("status-json");
@@ -288,56 +287,39 @@ fn emitted_documents_carry_the_implementation_status() {
     let measured = cmd_about(workspace_root()).expect("about reads the workspace manifest");
     assert_eq!(
         measured.implementation_status,
-        ImplementationStatus::StaticDemo
+        ImplementationStatus::ImplementedUnverified
     );
     let value = serde_json::to_value(&measured).unwrap();
     assert_eq!(
         value["implementation_status"].as_str(),
-        Some("STATIC_DEMO"),
+        Some("IMPLEMENTED_UNVERIFIED"),
         "the serialized document must carry the token"
     );
     assert_eq!(value["schema"].as_str(), Some(CLI_OUTPUT_SCHEMA));
 
-    // A not-implemented command must say so in its own payload and in the
-    // envelope.
-    let serve = eghil_cli::cmd_serve("127.0.0.1", 8000, false);
+    // Database-backed commands report the missing prerequisite instead of
+    // returning a fixed payload when no database is configured.
+    let rollback = eghil_cli::cmd_migrate_rollback(&base, 1, true)
+        .expect_err("no database configured in a scratch directory");
+    assert_eq!(rollback.evidence, "ERR_NO_DATABASE");
+
+    let replay = eghil_cli::cmd_event_replay(&base, "rebuild", None, true)
+        .expect_err("no database configured in a scratch directory");
+    assert_eq!(replay.evidence, "ERR_NO_DATABASE");
+
+    let drain = eghil_cli::cmd_worker_drain(&base, "w-1", true)
+        .expect_err("no database configured in a scratch directory");
+    assert_eq!(drain.evidence, "ERR_NO_DATABASE");
+
+    // File-backed commands read the actual (empty) index/graph.
+    let extensions = eghil_cli::cmd_extension_list(&base).expect("empty package index reads");
     assert_eq!(
-        serve.implementation_status,
-        ImplementationStatus::NotImplemented
+        extensions.implementation_status,
+        ImplementationStatus::ImplementedUnverified
     );
-    assert_eq!(
-        serve.data["socket_bound"], false,
-        "serve must not claim to have bound a socket"
-    );
-    assert_eq!(
-        serve.data["status"], "NOT_STARTED",
-        "serve must not report a running server"
-    );
-
-    let queue = eghil_cli::cmd_queue_work("default", false);
-    assert_eq!(queue.data["workers"], 0);
-    assert_eq!(queue.data["status"], "NOT_STARTED");
-
-    let rollback = eghil_cli::cmd_migrate_rollback(&base, 1, true);
-    assert_eq!(
-        rollback.data["rolled_back_migrations"]
-            .as_array()
-            .map(Vec::len),
-        Some(0),
-        "a rollback that touched no database must not report reverted migrations"
-    );
-    assert_eq!(rollback.data["database_contacted"], false);
-
-    let replay = eghil_cli::cmd_event_replay("rebuild", Some("t1"), true);
-    assert_eq!(replay.data["events_replayed"], 0);
-    assert_eq!(replay.data["status"], "NOT_STARTED");
-
-    let drain = eghil_cli::cmd_worker_drain("w-1", true);
-    assert_eq!(drain.data["worker_contacted"], false);
-
-    let rollout = eghil_cli::cmd_rollout_rollback("production", true);
-    assert_eq!(rollout.data["status"], "NOT_STARTED");
-    assert_eq!(rollout.data["rollback_capacity_reserved"], false);
+    assert_eq!(extensions.data["count"], 0);
+    let routes = eghil_cli::cmd_route_list(&base).expect("empty route set reads");
+    assert_eq!(routes.data["count"], 0);
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -376,6 +358,7 @@ fn the_catalogue_is_complete_and_makes_no_unbacked_claim() {
         "route:list",
         "about",
         "config:show",
+        "migrate",
         "migrate:status",
         "migrate:rollback",
         "serve",
@@ -638,7 +621,7 @@ fn doctor_passes_for_a_generated_application() {
     for required in [
         "cargo_manifest",
         "rustc_version",
-        "cargo_version",
+        "mitts_version",
         "wasm_target",
         "application_manifest",
         "database_url",

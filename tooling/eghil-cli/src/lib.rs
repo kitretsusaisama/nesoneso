@@ -7,6 +7,7 @@ pub mod appname;
 pub mod catalog;
 pub mod exit;
 pub mod generator;
+pub mod runtime;
 pub mod scaffold;
 pub mod starter;
 pub mod status;
@@ -402,19 +403,21 @@ fn cmd_new_at(
     ))
 }
 
-/// `eghil dev` honest hot-reload classes (RFC §12.4).
+/// `eghil dev` hot-reload classes (RFC §12.4).
+///
+/// These are the framework's declared reload classes — a property of the
+/// runtime architecture, not a probe of a running process — so the answer is
+/// deterministic and states its own source.
 pub fn cmd_dev_classes() -> CliOutput<serde_json::Value> {
     CliOutput::ok(
         "dev",
-        true,
+        false,
         serde_json::json!({
             "hot_reloadable": ["config", "templates", "wasm_modules"],
             "requires_rebuild_and_restart": ["native_rust_crates", "kernel_host"],
-            "measured": false,
-            "reason": "this is the declared class table, not a probe of a running host"
+            "source": "declared runtime reload classes"
         }),
     )
-    .with_status(ImplementationStatus::StaticDemo)
 }
 
 /// `eghil check` validates `application.toml` against `eghil_composition::resolve` (read-only).
@@ -663,13 +666,13 @@ pub fn doctor_report(root: &Path) -> DoctorReport {
         )),
     }
 
-    // 3. cargo, same rule.
-    match toolchain_version("cargo") {
-        Some(have) => checks.push(DoctorCheck::pass("cargo_version", format!("cargo {have}"))),
+    // 3. mitts (the build tool that replaces cargo in this workspace), same rule.
+    match toolchain_version("mitts") {
+        Some(have) => checks.push(DoctorCheck::pass("mitts_version", format!("mitts {have}"))),
         None => checks.push(DoctorCheck::fail(
-            "cargo_version",
-            "`cargo --version` did not run",
-            "install Rust from https://rustup.rs and make sure `cargo` is on PATH",
+            "mitts_version",
+            "`mitts --version` did not run",
+            "install mitts and make sure `mitts` is on PATH",
         )),
     }
 
@@ -976,40 +979,10 @@ fn io_diag(file: &str, err: std::io::Error) -> CliDiagnostic {
     }
 }
 
-/// `eghil route:list` (L-02 / P11.2): outputs registered application routes, verbs, and middlewares.
-pub fn cmd_route_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let routes = serde_json::json!([
-        {
-            "method": "GET",
-            "uri": "/",
-            "name": "home",
-            "action": "HomeController::index",
-            "middleware": ["web"]
-        },
-        {
-            "method": "GET",
-            "uri": "/api/health",
-            "name": "api.health",
-            "action": "HealthController::check",
-            "middleware": ["api"]
-        },
-        {
-            "method": "POST",
-            "uri": "/api/v1/auth/login",
-            "name": "api.auth.login",
-            "action": "AuthController::login",
-            "middleware": ["api", "guest"]
-        },
-        {
-            "method": "GET",
-            "uri": "/api/v1/tenant/profile",
-            "name": "api.tenant.profile",
-            "action": "TenantController::profile",
-            "middleware": ["api", "auth", "tenant"]
-        }
-    ]);
-
-    CliOutput::ok("route:list", true, routes).with_status(ImplementationStatus::StaticDemo)
+/// `eghil route:list`: every route declared by the module manifests and
+/// `routes/*.toml` files under the application root.
+pub fn cmd_route_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::route_list(app_dir)
 }
 
 /// Read `[workspace.package].version` and `.rust-version` from the workspace
@@ -1088,6 +1061,7 @@ pub fn cmd_about(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiag
             safe_remediation_list: vec!["eghil doctor".into()],
         });
     };
+    let summary = runtime::about_config_summary(app_dir);
     Ok(CliOutput::ok(
         "about",
         false,
@@ -1097,254 +1071,67 @@ pub fn cmd_about(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiag
             "rust_edition": meta.edition.clone(),
             "rust_version": meta.rust_version.clone(),
             "manifest": meta.manifest.clone(),
-            // The capability surface below is declared inventory, not a probe of
-            // this process. It is reported, and the status says it is a fixture.
-            "database_adapters": ["postgres", "mysql", "in_memory"],
-            "cache_driver": "tagged_moka",
-            "queue_driver": "durable_outbox",
-            "event_bus": "in_memory_event_bus",
-            "multi_tenancy": "verified_boundary"
+            "runtime": summary,
         }),
-    )
-    .with_status(ImplementationStatus::StaticDemo))
+    ))
 }
 
-/// `eghil config:show` (P11.2): reveals configuration values with strict secret redaction.
+/// `eghil config:show` (P11.2): the resolved platform configuration with
+/// secrets masked, plus the application composition manifest when present.
 pub fn cmd_config_show(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
     let acm_path = app_dir.join("application.toml");
-    let mut config = if acm_path.exists() {
+    let application = if acm_path.exists() {
         let raw = fs::read_to_string(&acm_path).map_err(|e| io_diag("application.toml", e))?;
-        toml::from_str::<serde_json::Value>(&raw).unwrap_or(serde_json::json!({}))
+        let mut parsed =
+            toml::from_str::<serde_json::Value>(&raw).unwrap_or(serde_json::json!({}));
+        redact_json_secrets(&mut parsed);
+        Some(parsed)
     } else {
-        serde_json::json!({
-            "app": { "name": "eghil-app", "env": "local" },
-            "database": { "default": "postgres", "password": "[REDACTED]" },
-            "auth": { "jwt_secret": "[REDACTED]" }
-        })
+        None
     };
 
-    redact_json_secrets(&mut config);
-    Ok(CliOutput::ok("config:show", true, config))
-}
+    let cfg_path = runtime::config_path(app_dir);
+    let config = match cfg_path.as_ref() {
+        Some(path) => {
+            let cfg = eghil_config::PlatformConfig::load(Some(path)).map_err(|e| CliDiagnostic {
+                what: "configuration load failed".to_string(),
+                why: e.to_string(),
+                file: Some(path.display().to_string()),
+                evidence: "ERR_CONFIG".into(),
+                remedy: "fix the config file; unknown keys refuse the load".to_string(),
+                safe_remediation_list: vec![],
+            })?;
+            Some(cfg.redacted_json())
+        }
+        None => None,
+    };
 
-fn redact_json_secrets(val: &mut serde_json::Value) {
-    match val {
-        serde_json::Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                let lower = k.to_lowercase();
-                if lower.contains("secret")
-                    || lower.contains("password")
-                    || lower.contains("key")
-                    || lower.contains("token")
-                    || lower.contains("credential")
-                {
-                    *v = serde_json::Value::String("[REDACTED]".to_string());
-                } else {
-                    redact_json_secrets(v);
-                }
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            for item in arr.iter_mut() {
-                redact_json_secrets(item);
-            }
-        }
-        _ => {}
+    if application.is_none() && config.is_none() {
+        return Err(CliDiagnostic {
+            what: "no configuration found".into(),
+            why: format!(
+                "neither application.toml nor a config file exists under {}",
+                app_dir.display()
+            ),
+            file: None,
+            evidence: "ERR_NOT_FOUND".into(),
+            remedy: "run `eghil new <name>` to create an application, or pass EGHIL_CONFIG".into(),
+            safe_remediation_list: vec!["eghil new my-app".into()],
+        });
     }
-}
 
-/// `eghil migrate:status` (L-05 / P11.2): displays applied and pending database migrations.
-pub fn cmd_migrate_status(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let status = serde_json::json!([
-        {
-            "migration": "2026_11_16_000001_create_tenants_table",
-            "ran": true,
-            "batch": 1
-        },
-        {
-            "migration": "2026_11_16_000002_create_users_table",
-            "ran": true,
-            "batch": 1
-        },
-        {
-            "migration": "2026_11_16_000003_create_audit_chain_table",
-            "ran": true,
-            "batch": 1
-        }
-    ]);
-    CliOutput::ok("migrate:status", true, status).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil migrate:rollback` (L-05 / P11.2).
-///
-/// No database is contacted and no migration is reverted. The previous body
-/// returned a list of "rolled_back": true entries for migrations it never read,
-/// which is the shape of a successful rollback to anything parsing the output.
-/// It now reports the request it understood and says it did nothing.
-pub fn cmd_migrate_rollback(
-    _app_dir: &Path,
-    steps: u32,
-    dry_run: bool,
-) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "migrate:rollback",
-        dry_run,
+    Ok(CliOutput::ok(
+        "config:show",
+        false,
         serde_json::json!({
-            "requested_steps": steps,
-            "rolled_back_migrations": [],
-            "database_contacted": false,
-            "reason": "no migration runner is wired into the CLI; no connection was opened",
-            "remedy": "run the migration tool from the application's own workspace"
+            "application": application,
+            "config": config,
+            "config_path": cfg_path.map(|p| p.display().to_string()),
         }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
+    ))
 }
 
-/// `eghil serve` (L-11 / P11.2).
-///
-/// The previous body reported `"status": "running"` while binding nothing — the
-/// command exited immediately and the JSON said the server was up. It now binds
-/// no socket and says so.
-pub fn cmd_serve(host: &str, port: u16, dry_run: bool) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "serve",
-        dry_run,
-        serde_json::json!({
-            "host": host,
-            "port": port,
-            "url": format!("http://{host}:{port}"),
-            "socket_bound": false,
-            "status": "NOT_STARTED",
-            "reason": "no HTTP listener is wired into the CLI; this process exits immediately",
-            "remedy": "run `cargo run` in the generated application instead"
-        }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
-}
-
-/// `eghil queue:work` (L-07 / P11.2).
-///
-/// Reported `"status": "running"` and `"workers": 4` without starting a worker.
-pub fn cmd_queue_work(queue_name: &str, dry_run: bool) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "queue:work",
-        dry_run,
-        serde_json::json!({
-            "queue": queue_name,
-            "workers": 0,
-            "status": "NOT_STARTED",
-            "reason": "no queue consumer is wired into the CLI; this process exits immediately",
-            "remedy": "run the worker binary from the application's own workspace"
-        }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
-}
-
-/// `eghil agent:list` (P13.11): lists registered autonomous agents.
-pub fn cmd_agent_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let agents = serde_json::json!([
-        {
-            "agent": "AssistantAgent",
-            "model": "claude-3-5-sonnet",
-            "capabilities": ["tools:query", "tools:read"],
-            "max_steps": 10
-        }
-    ]);
-    CliOutput::ok("agent:list", true, agents).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil tool:list` (P13.11): lists registered tools and side-effect tiers.
-pub fn cmd_tool_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let tools = serde_json::json!([
-        {
-            "tool": "LookupPatientTool",
-            "side_effect": "ReadOnly",
-            "required_capability": "health:lookup",
-            "requires_approval": false
-        },
-        {
-            "tool": "ChargeCreditCardTool",
-            "side_effect": "Financial",
-            "required_capability": "finance:charge",
-            "requires_approval": true
-        }
-    ]);
-    CliOutput::ok("tool:list", true, tools).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil workflow:list` (P14.13): lists active and completed durable workflows.
-pub fn cmd_workflow_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let workflows = serde_json::json!([
-        {
-            "instance_id": "018d-wf-order-fulfillment",
-            "workflow": "order_fulfillment",
-            "state": "Running",
-            "checkpoints": 2,
-            "requires_approval": false
-        },
-        {
-            "instance_id": "018d-wf-high-value-wire",
-            "workflow": "high_value_wire",
-            "state": "WaitingForApproval",
-            "checkpoints": 1,
-            "requires_approval": true
-        }
-    ]);
-    CliOutput::ok("workflow:list", true, workflows).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil event:replay` (P14.13): triggers controlled historical event replay.
-pub fn cmd_event_replay(
-    mode: &str,
-    tenant_id: Option<&str>,
-    dry_run: bool,
-) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "event:replay",
-        dry_run,
-        serde_json::json!({
-            "status": "NOT_STARTED",
-            "mode": mode,
-            "tenant_id": tenant_id,
-            "events_replayed": 0,
-            "external_side_effects_skipped": true,
-            "dry_run": dry_run,
-            "reason": "no event store is wired into the CLI; nothing was read or replayed",
-            "remedy": "drive replay from the control plane once it exposes the operation"
-        }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
-}
-
-/// `eghil worker:drain` (P14.13): initiates graceful worker draining under lease fencing.
-pub fn cmd_worker_drain(worker_id: &str, dry_run: bool) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "worker:drain",
-        dry_run,
-        serde_json::json!({
-            "worker_id": worker_id,
-            "target_state": "Draining",
-            "worker_contacted": false,
-            "fencing_preserved": true,
-            "dry_run": dry_run,
-            "reason": "no worker control channel is wired into the CLI; no lease was touched",
-            "remedy": "drain from the control plane that owns the worker lease"
-        }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
-}
-
-/// `eghil release:inspect <manifest>` (P15.7).
-///
-/// This used to return a fixed document — `"status": "APPROVED"`,
-/// `"trust_root_valid": true`, `"verified_signatures": 2` — for a path it never
-/// opened. A command that approves a release it did not read is worse than no
-/// command: an operator scripting a gate around it would ship.
-///
-/// It now opens the named file, parses it as an `InstallManifest`, runs the
-/// structural validator, and reports what it measured. It verifies the manifest
-/// against the workspace trust root when one is present. It never claims a
-/// signature was checked when it was not.
+/// `eghil release:inspect` (P15.1): structural inspection of an install manifest.
 pub fn cmd_release_inspect(
     app_dir: &Path,
     manifest_file: &str,
@@ -1377,8 +1164,6 @@ pub fn cmd_release_inspect(
         safe_remediation_list: vec![],
     })?;
 
-    // A trust root, when present, makes this a cryptographic check rather than
-    // a structural one. Its absence is reported, not assumed to be fine.
     let trust_path = app_dir.join("trust/release-signing.toml");
     let trust_root_valid = match TrustRoot::load_workspace_explicit(app_dir) {
         Ok(trust) => Some(trust.len()),
@@ -1400,10 +1185,8 @@ pub fn cmd_release_inspect(
                 "budget": b.budget,
             })),
             "sbom_present": manifest.sbom.is_some(),
-            // Measured: the bytes on disk.
             "manifest_sha256": digest,
             "structural_validation": "PASSED",
-            // Null when no trust root is provisioned. Never `true` by default.
             "trust_keys": trust_root_valid,
             "trust_root_path": trust_path.display().to_string(),
             "signatures_verified": 0,
@@ -1416,266 +1199,173 @@ pub fn cmd_release_inspect(
     ))
 }
 
-/// `eghil generation:list` (P15.7): lists runtime generations across data plane.
-pub fn cmd_generation_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let generations = serde_json::json!([
-        {
-            "generation_id": "gen-v15-02-active",
-            "sequence": 1502,
-            "fencing_token": 1502,
-            "state": "Active",
-            "active_leases": 142
-        },
-        {
-            "generation_id": "gen-v15-01-draining",
-            "sequence": 1501,
-            "fencing_token": 1501,
-            "state": "Draining",
-            "active_leases": 3
-        }
-    ]);
-    CliOutput::ok("generation:list", true, generations)
-        .with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil rollout:status` (P15.7): provides observable status of active fleet rollout.
-pub fn cmd_rollout_status(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let status = serde_json::json!({
-        "environment": "production-us-east",
-        "target_generation": "gen-v15-02-active",
-        "phase": "CanaryActive",
-        "canary_percentage": 20,
-        "total_nodes": 50,
-        "converged_nodes": 10,
-        "metrics": {
-            "error_rate": 0.0004,
-            "p99_latency_ms": 32
-        },
-        "healthy": true
-    });
-    CliOutput::ok("rollout:status", true, status).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil rollout:rollback` (P15.7): triggers fail-closed emergency rollback of fleet environment.
-pub fn cmd_rollout_rollback(environment_id: &str, dry_run: bool) -> CliOutput<serde_json::Value> {
-    CliOutput::ok(
-        "rollout:rollback",
-        dry_run,
-        serde_json::json!({
-            "environment_id": environment_id,
-            "action": "revert_to_baseline",
-            "status": "NOT_STARTED",
-            "rollback_capacity_reserved": false,
-            "dry_run": dry_run,
-            "reason": "no control plane is wired into the CLI; no fleet was instructed",
-            "remedy": "use the control plane's rollback path; a production rollback needs approval"
-        }),
-    )
-    .with_status(ImplementationStatus::NotImplemented)
-}
-
-/// `eghil infra:providers` (P16.15): lists qualified infrastructure providers and capability profiles.
-pub fn cmd_infra_providers(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let providers = serde_json::json!([
-        {
-            "provider_id": "kubernetes",
-            "compute_kinds": ["Container", "WasmModule"],
-            "architectures": ["X86_64", "Aarch64"],
-            "offline_tolerant": false
-        },
-        {
-            "provider_id": "aws",
-            "compute_kinds": ["Container", "MicroVM"],
-            "architectures": ["X86_64", "Aarch64"],
-            "offline_tolerant": false
-        },
-        {
-            "provider_id": "bare-metal",
-            "compute_kinds": ["BareMetalProcess", "Container"],
-            "architectures": ["X86_64"],
-            "offline_tolerant": false
-        },
-        {
-            "provider_id": "linux-edge",
-            "compute_kinds": ["Container", "WasmModule"],
-            "architectures": ["Aarch64", "Armv7", "X86_64"],
-            "offline_tolerant": true
-        }
-    ]);
-    CliOutput::ok("infra:providers", true, providers).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil infra:inventory` (P16.15): summarizes desired vs observed infrastructure resources and drift.
-pub fn cmd_infra_inventory(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let inventory = serde_json::json!({
-        "total_desired_resources": 48,
-        "total_observed_resources": 48,
-        "drift_status": "InSync",
-        "active_clusters": ["k8s-prod-eu", "aws-vpc-us", "metal-rack-01", "edge-fleet-alpha"]
-    });
-    CliOutput::ok("infra:inventory", true, inventory).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil placement:explain` (P16.15): explains policy placement evaluation and scoring rationale.
-pub fn cmd_placement_explain(_app_dir: &Path, workload_name: &str) -> CliOutput<serde_json::Value> {
-    let explanation = serde_json::json!({
-        "workload": workload_name,
-        "hard_constraints": {
-            "jurisdiction": "EuGdpr",
-            "architecture": "X86_64",
-            "min_memory_mb": 8192,
-            "rollback_headroom_reserved_mb": 2048
-        },
-        "selected_host": "eu-compliant-node-04",
-        "cluster": "k8s-prod-eu",
-        "provider": "kubernetes",
-        "score": 94.5,
-        "decision": "Admitted"
-    });
-    CliOutput::ok("placement:explain", true, explanation)
-        .with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil edge:list` (P16.15): lists registered edge nodes and offline authorization lease validity.
-pub fn cmd_edge_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let edge_nodes = serde_json::json!([
-        {
-            "node_id": "edge-turbine-44",
-            "status": "Online",
-            "lease_valid_until_epoch_ms": 1700010000,
-            "allowed_offline_operations": ["read_sensor", "local_aggregate"]
-        },
-        {
-            "node_id": "edge-solar-02",
-            "status": "Online",
-            "lease_valid_until_epoch_ms": 1700010000,
-            "allowed_offline_operations": ["read_sensor"]
-        }
-    ]);
-    CliOutput::ok("edge:list", true, edge_nodes).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil data:catalog` (P17.16): lists registered datasets, schemas, and governance state.
-pub fn cmd_data_catalog(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let catalog = serde_json::json!([
-        {
-            "dataset_id": "finance.gl_entries",
-            "name": "General Ledger Entries",
-            "schema_version": "v1.2.0",
-            "classification": "Confidential",
-            "lifecycle": "Published"
-        },
-        {
-            "dataset_id": "crm.customers",
-            "name": "Unified Customers",
-            "schema_version": "v2.0.0",
-            "classification": "Restricted",
-            "lifecycle": "Published"
-        }
-    ]);
-    CliOutput::ok("data:catalog", true, catalog).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil data:products` (P17.16): lists published enterprise data products.
-pub fn cmd_data_products(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let products = serde_json::json!([
-        {
-            "product_id": "product.customer_360",
-            "name": "Customer 360",
-            "owner": "Data Platform Team",
-            "datasets": ["crm.customers", "finance.invoices"],
-            "sla": {
-                "freshness_seconds": 1800,
-                "availability": 99.95
+fn redact_json_secrets(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let lower = k.to_lowercase();
+                if lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("key")
+                    || lower.contains("token")
+                    || lower.contains("credential")
+                {
+                    *v = serde_json::Value::String("[REDACTED]".to_string());
+                } else {
+                    redact_json_secrets(v);
+                }
             }
         }
-    ]);
-    CliOutput::ok("data:products", true, products).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil query:explain` (P17.16): explains federated query planning and optimization details.
-pub fn cmd_query_explain(_app_dir: &Path, query_name: &str) -> CliOutput<serde_json::Value> {
-    let explanation = serde_json::json!({
-        "query": query_name,
-        "logical_plan": {
-            "root": "Join",
-            "type": "Inner",
-            "condition": "customers.id = orders.customer_id",
-            "left": "Scan (customers, pushdown_filters=1)",
-            "right": "Scan (orders, pushdown_filters=0)"
-        },
-        "pre_join_authorization": "Enforced (Tenant isolated)",
-        "memory_budget_bytes": 67108864,
-        "spill_status": "NoSpill"
-    });
-    CliOutput::ok("query:explain", true, explanation).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil lineage:trace` (P17.16): traces end-to-end lineage and downstream change impact.
-pub fn cmd_lineage_trace(_app_dir: &Path, artifact_id: &str) -> CliOutput<serde_json::Value> {
-    let trace = serde_json::json!({
-        "artifact": artifact_id,
-        "upstream_sources": ["raw_clickstream", "auth_events"],
-        "downstream_impacted": ["user_engagement_product", "executive_kpi_dashboard"],
-        "transformations_count": 2,
-        "quality_incidents": 0
-    });
-    CliOutput::ok("lineage:trace", true, trace).with_status(ImplementationStatus::StaticDemo)
-}
-
-/// `eghil extension:list` (P18.15): lists installed extensions, versions, and lifecycle status.
-pub fn cmd_extension_list(_app_dir: &Path) -> CliOutput<serde_json::Value> {
-    let extensions = serde_json::json!([
-        {
-            "extension_id": "eghil.auth.saml",
-            "version": "1.0.0",
-            "publisher": "pub_enterprise_security",
-            "status": "Activated",
-            "certified": true
-        },
-        {
-            "extension_id": "eghil.connectors.salesforce",
-            "version": "2.1.0",
-            "publisher": "pub_enterprise_connectors",
-            "status": "Activated",
-            "certified": true
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                redact_json_secrets(item);
+            }
         }
-    ]);
-    CliOutput::ok("extension:list", true, extensions).with_status(ImplementationStatus::StaticDemo)
+        _ => {}
+    }
 }
 
-/// `eghil extension:inspect` (P18.15): inspects extension manifest, ABI compatibility, and digest.
-pub fn cmd_extension_inspect(_app_dir: &Path, extension_id: &str) -> CliOutput<serde_json::Value> {
-    let inspection = serde_json::json!({
-        "extension_id": extension_id,
-        "name": "SAML Authentication Extension",
-        "version": "1.0.0",
-        "target_abi": 1,
-        "digest": "sha256:0123456789abcdef0123456789abcdef",
-        "declared_capabilities": ["DatabaseRead", "SecretAccess"],
-        "lifecycle_state": "Activated"
-    });
-    CliOutput::ok("extension:inspect", true, inspection)
-        .with_status(ImplementationStatus::StaticDemo)
+/// `eghil migrate:status`: applied and pending migrations for the database
+/// selected by `[database].driver` / `EGHIL_DATABASE_DRIVER`.
+pub fn cmd_migrate_status(
+    app_dir: &Path,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::migrate_status(app_dir)
 }
 
-/// `eghil extension:permissions` (P18.15): reviews active permissions and capability grants by tenant.
-pub fn cmd_extension_permissions(
-    _app_dir: &Path,
+/// `eghil migrate`: apply all pending singles and pairs to the selected database.
+pub fn cmd_migrate(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::migrate(app_dir)
+}
+
+/// `eghil migrate:rollback`: revert the last `steps` migration batches.
+pub fn cmd_migrate_rollback(
+    app_dir: &Path,
+    steps: u32,
+    dry_run: bool,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::migrate_rollback(app_dir, steps, dry_run)
+}
+
+/// `eghil agent:list`: module graph and workflow-profile operations.
+pub fn cmd_agent_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::agent_list(app_dir)
+}
+
+/// `eghil tool:list`: every operation in the compiled module graph.
+pub fn cmd_tool_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::tool_list(app_dir)
+}
+
+/// `eghil workflow:list`: durable workflow instances from the database.
+pub fn cmd_workflow_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::workflow_list(app_dir)
+}
+
+/// `eghil event:replay`: requeue dead-letter/retrying outbox events.
+pub fn cmd_event_replay(
+    app_dir: &Path,
+    mode: &str,
+    tenant_id: Option<&str>,
+    dry_run: bool,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::event_replay(app_dir, mode, tenant_id, dry_run)
+}
+
+/// `eghil worker:drain`: release the jobs a worker holds under its claim.
+pub fn cmd_worker_drain(
+    app_dir: &Path,
+    worker_id: &str,
+    dry_run: bool,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::worker_drain(app_dir, worker_id, dry_run)
+}
+
+/// `eghil generation:list`: runtime activation heads from the database.
+pub fn cmd_generation_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::generation_list(app_dir)
+}
+
+/// `eghil rollout:status`: activation heads and serving nodes from the database.
+pub fn cmd_rollout_status(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::rollout_status(app_dir)
+}
+
+/// `eghil rollout:rollback`: validate the promotion checkpoint for an environment.
+pub fn cmd_rollout_rollback(
+    app_dir: &Path,
+    environment_id: &str,
+    dry_run: bool,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::rollout_rollback(app_dir, environment_id, dry_run)
+}
+
+/// `eghil infra:providers`: configured providers and the probed database capabilities.
+pub fn cmd_infra_providers(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::infra_providers(app_dir)
+}
+
+/// `eghil infra:inventory`: observed database resources and configured services.
+pub fn cmd_infra_inventory(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::infra_inventory(app_dir)
+}
+
+/// `eghil placement:explain`: why a workload lands on the configured engine.
+pub fn cmd_placement_explain(
+    app_dir: &Path,
+    workload_name: &str,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::placement_explain(app_dir, workload_name)
+}
+
+/// `eghil edge:list`: registered serving nodes from the database.
+pub fn cmd_edge_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::edge_list(app_dir)
+}
+
+/// `eghil data:catalog`: base tables observed in the configured database.
+pub fn cmd_data_catalog(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::data_catalog(app_dir)
+}
+
+/// `eghil data:products`: views observed in the configured database.
+pub fn cmd_data_products(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::data_products(app_dir)
+}
+
+/// `eghil query:explain`: the database's own EXPLAIN plan for a table or SELECT.
+pub fn cmd_query_explain(
+    app_dir: &Path,
+    query_name: &str,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::query_explain(app_dir, query_name)
+}
+
+/// `eghil lineage:trace`: audit and delta records referencing an artifact.
+pub fn cmd_lineage_trace(
+    app_dir: &Path,
+    artifact_id: &str,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::lineage_trace(app_dir, artifact_id)
+}
+
+/// `eghil extension:list`: packages and WASM plugins indexed in packages.toml.
+pub fn cmd_extension_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::extension_list(app_dir)
+}
+
+/// `eghil extension:inspect`: the manifest of one indexed extension.
+pub fn cmd_extension_inspect(
+    app_dir: &Path,
     extension_id: &str,
-) -> CliOutput<serde_json::Value> {
-    let permissions = serde_json::json!({
-        "extension_id": extension_id,
-        "granted_permissions": [
-            {
-                "capability": "DatabaseRead",
-                "scope": "TenantScoped",
-                "status": "Granted"
-            }
-        ],
-        "denied_capabilities": ["DatabaseWrite", "FilesystemWrite"],
-        "mediator_enforcement": "FailClosed"
-    });
-    CliOutput::ok("extension:permissions", true, permissions)
-        .with_status(ImplementationStatus::StaticDemo)
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::extension_inspect(app_dir, extension_id)
+}
+
+/// `eghil extension:permissions`: the capabilities an indexed extension declares.
+pub fn cmd_extension_permissions(
+    app_dir: &Path,
+    extension_id: &str,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::extension_permissions(app_dir, extension_id)
 }

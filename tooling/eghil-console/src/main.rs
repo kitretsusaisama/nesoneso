@@ -799,7 +799,7 @@ enum ProfileTarget {
 }
 
 impl ProfileTarget {
-    /// Cargo package selector for `cargo build -p`.
+    /// Cargo package selector for `mitts build -p`.
     fn package(&self) -> &'static str {
         match self {
             ProfileTarget::Api => "eghil-host-demo",
@@ -1247,8 +1247,8 @@ fn doctor() -> anyhow::Result<ExitCode> {
 
     let rustc = tool_version("rustc", "--version");
     all_ok &= line(rustc != "NOT FOUND", "rustc", &rustc);
-    let cargo = tool_version("cargo", "--version");
-    all_ok &= line(cargo != "NOT FOUND", "cargo", &cargo);
+    let mitts = tool_version("mitts", "--version");
+    all_ok &= line(mitts != "NOT FOUND", "mitts", &mitts);
 
     let toolchain = root.join("rust-toolchain.toml");
     if !advisory(
@@ -1642,7 +1642,7 @@ fn make_module(name: &str, plane: &str, description: &str) -> anyhow::Result<Exi
         println!("  + {}", rel.display());
     }
     println!("  + workspace member {}", spec.member_path());
-    println!("module {name} scaffolded. Run: cargo check to compile it.");
+    println!("module {name} scaffolded. Run: mitts check to compile it.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -4863,7 +4863,7 @@ fn worker_binary() -> anyhow::Result<std::path::PathBuf> {
     };
     let worker = dir.join(binary);
     if !worker.exists() {
-        anyhow::bail!("eghil-worker not found next to eghil ({binary}); build it with: cargo build -p eghil-host-worker");
+        anyhow::bail!("eghil-worker not found next to eghil ({binary}); build it with: mitts build -p eghil-host-worker");
     }
     Ok(worker)
 }
@@ -6228,7 +6228,7 @@ fn new_project(name: &str, options: &NewProjectOptions<'_>) -> anyhow::Result<Ex
         println!("  - module.toml routes are named — generate URLs with the graph and OpenAPI client via: eghil sdk:openapi");
     }
     print_ladder(name, matches!(layout, ProjectLayout::Standalone { .. }));
-    println!("Verify: cargo check -p {crate_name}");
+    println!("Verify: mitts check -p {crate_name}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -6326,8 +6326,8 @@ fn print_ladder(name: &str, standalone: bool) {
     if standalone {
         next(&format!("cd {name}"));
         next("eghil up            # dev database in Docker (compose file included)");
-        next("cargo check          # the module builds with its one dependency");
-        next("cargo test");
+        next("mitts check          # the module builds with its one dependency");
+        next("mitts test");
         next("eghil doctor");
     } else {
         next("eghil up            # dev database + migrate + seed");
@@ -6499,7 +6499,7 @@ fn run_tests(pg: bool) -> anyhow::Result<ExitCode> {
             "eghil test --pg requires the compose database: set DATABASE_URL (environment or <root>/.env) — see docs/05-DATABASE.md"
         );
     }
-    let mut command = std::process::Command::new("cargo");
+    let mut command = std::process::Command::new("mitts");
     command.arg("test").args(["--workspace", "--locked"]);
     if pg {
         command.args(["--features", "pg-tests"]);
@@ -6510,11 +6510,11 @@ fn run_tests(pg: bool) -> anyhow::Result<ExitCode> {
     println!("eghil test{} ...", if pg { " --pg" } else { "" });
     let mut child = command
         .spawn()
-        .map_err(|e| anyhow::anyhow!("cannot start cargo: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("cannot start mitts: {e}"))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| anyhow::anyhow!("cannot capture cargo output"))?;
+        .ok_or_else(|| anyhow::anyhow!("cannot capture mitts output"))?;
     let (mut ok_suites, mut failed_suites, mut passed, mut failed) = (0u64, 0u64, 0u64, 0u64);
     for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
         let line = line?;
@@ -6679,7 +6679,7 @@ fn build(profile_raw: &str, use_cache: bool, cache_dir: Option<&str>) -> anyhow:
 
     let started = std::time::Instant::now();
     if !reused {
-        let mut runtime = std::process::Command::new("cargo");
+        let mut runtime = std::process::Command::new("mitts");
         runtime
             .arg("build")
             .args(profile.cargo_flag())
@@ -6690,13 +6690,13 @@ fn build(profile_raw: &str, use_cache: bool, cache_dir: Option<&str>) -> anyhow:
         }
         let status = runtime.status()?;
         if !status.success() {
-            anyhow::bail!("cargo build failed ({status})");
+            anyhow::bail!("mitts build failed ({status})");
         }
     }
     // The running CLI cannot replace its own binary on Windows (file lock),
     // so build eghil-console separately and tolerate that one failure when
     // the running executable lives inside the target dir.
-    let mut cli_build = std::process::Command::new("cargo");
+    let mut cli_build = std::process::Command::new("mitts");
     cli_build
         .arg("build")
         .args(profile.cargo_flag())
@@ -6713,7 +6713,7 @@ fn build(profile_raw: &str, use_cache: bool, cache_dir: Option<&str>) -> anyhow:
         if running_from_target {
             println!("warning: eghil-console binary is locked while running; skipped its refresh");
         } else {
-            anyhow::bail!("cargo build failed ({cli_status})");
+            anyhow::bail!("mitts build failed ({cli_status})");
         }
     }
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -9211,15 +9211,15 @@ fn run_profile(
     }
     let package = target.package();
     println!("eghil profile: building {package}");
-    let build = std::process::Command::new("cargo")
+    let build = std::process::Command::new("mitts")
         .arg("build")
         .arg("-p")
         .arg(package)
         .current_dir(root)
         .status()
-        .map_err(|e| anyhow::anyhow!("cannot run cargo build: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("cannot run mitts build: {e}"))?;
     if !build.success() {
-        anyhow::bail!("cargo build -p {package} failed");
+        anyhow::bail!("mitts build -p {package} failed");
     }
     let binary = root.join("target").join("debug").join(target.binary());
     let (program, args) = profile_invocation(&binary);
@@ -9250,7 +9250,7 @@ fn profile_invocation(binary: &Path) -> (String, Vec<String>) {
 /// flamegraph workflow in docs/13-OPERATIONS.md.
 fn profile_guidance(target: &ProfileTarget) -> String {
     format!(
-        "eghil profile: samply not found on PATH (target: {})\n  install: cargo install samply\n  manual workflow: docs/13-OPERATIONS.md (flamegraph profiling)\n",
+        "eghil profile: samply not found on PATH (target: {})\n  install: mitts install samply\n  manual workflow: docs/13-OPERATIONS.md (flamegraph profiling)\n",
         target.binary()
     )
 }
@@ -9283,7 +9283,7 @@ fn serve(worker: bool) -> anyhow::Result<ExitCode> {
         if worker { " + eghil-worker" } else { "" },
         config.display()
     );
-    let mut api = std::process::Command::new("cargo")
+    let mut api = std::process::Command::new("mitts")
         .args(demo_run_args())
         .current_dir(&root)
         .env("EGHIL_CONFIG", &config)
@@ -9291,7 +9291,7 @@ fn serve(worker: bool) -> anyhow::Result<ExitCode> {
         .map_err(|e| anyhow::anyhow!("cannot spawn eghil-demo: {e}"))?;
     let mut worker_child = if worker {
         Some(
-            std::process::Command::new("cargo")
+            std::process::Command::new("mitts")
                 .arg("run")
                 .arg("--quiet")
                 .arg("-p")
@@ -9397,7 +9397,7 @@ fn call_command(
         }
     }
     let config = config_path(&root);
-    let mut command = std::process::Command::new("cargo");
+    let mut command = std::process::Command::new("mitts");
     command
         .args(demo_run_args())
         .arg("--")
@@ -9439,7 +9439,7 @@ fn shell_console() -> anyhow::Result<ExitCode> {
         "eghil shell: booting the engine (config: {})",
         config.display()
     );
-    let status = std::process::Command::new("cargo")
+    let status = std::process::Command::new("mitts")
         .args(demo_run_args())
         .arg("--")
         .arg("--shell")
@@ -9470,7 +9470,7 @@ fn model_prune(chunk: u32, tenant: Option<String>) -> anyhow::Result<ExitCode> {
         "eghil model:prune: booting (chunk: {chunk}, config: {})",
         config.display()
     );
-    let mut command = std::process::Command::new("cargo");
+    let mut command = std::process::Command::new("mitts");
     command
         .args(demo_run_args())
         .arg("--")
@@ -13093,7 +13093,7 @@ sunset = "Wed, 11 Nov 2026 00:00:00 GMT"
         // run fails closed.
         let guidance = profile_guidance(&ProfileTarget::Api);
         assert!(guidance.contains("samply not found"), "{guidance}");
-        assert!(guidance.contains("cargo install samply"), "{guidance}");
+        assert!(guidance.contains("mitts install samply"), "{guidance}");
         assert!(guidance.contains("docs/13-OPERATIONS.md"), "{guidance}");
         assert!(guidance.contains("eghil-demo"), "{guidance}");
         let dir =

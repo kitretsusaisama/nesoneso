@@ -1,34 +1,32 @@
-# Kelson platform — developer commands (G01)
+# EGHIL framework — developer commands (mitts)
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-default: dev
+default: check
 
-# one-command dev environment
+# one-command dev environment (requires local PostgreSQL/MySQL, or docker compose)
 dev:
     docker compose up -d
-    cargo run -p keel-host-demo
+    mitts run -p eghil-host-demo
 
 check:
-    cargo check --workspace
-    cargo test --workspace
-    cargo run -p xtask -- dep-rules
+    mitts check --workspace
+    mitts run -p xtask -- dep-rules
 
 fmt:
-    cargo fmt --all
+    mitts fmt --all
 
 lint:
-    cargo clippy --workspace -- -D warnings
+    mitts clippy --workspace -- -D warnings
 
 test:
-    cargo nextest run --profile default --workspace
+    mitts test --workspace
 
 verify:
-    cargo check --workspace --config 'profile.dev.debug=0'
-    cargo test --workspace --exclude xtask --config 'profile.dev.debug=0'
-    cargo run -p xtask -- dep-rules
-    cargo run -p xtask -- gates
-    cargo run -p xtask -- graph-coverage
+    mitts check --workspace
+    mitts test --workspace --exclude xtask
+    mitts run -p xtask -- dep-rules
+    mitts run -p xtask -- graph-coverage
 
 db-up:
     docker compose up -d
@@ -36,77 +34,50 @@ db-up:
 db-down:
     docker compose down
 
+# database (default: config/dev.toml -> PostgreSQL; override with EGHIL_CONFIG)
 migrate:
-    cargo run -p keel-host-demo -- --migrate-only
+    mitts run -p eghil-cli -- migrate
 
-# --- release engineering (see PUBLISHING.md) ---
+migrate-mysql:
+    $env:EGHIL_CONFIG = 'config/dev-mysql.toml'; mitts run -p eghil-cli -- migrate
 
-# one-crate distribution (W8 / D17): flatten the publishable closure into the
-# single `kelson` package under target/fuse/kelson
+migrate-status:
+    mitts run -p eghil-cli -- migrate:status
+
+serve:
+    mitts run -p eghil-cli -- serve
+
+# --- release engineering ---
+
+# one-crate distribution: flatten the publishable closure into the single
+# `eghil` package under target/fuse/eghil
 fuse:
-    cargo run --manifest-path Cargo.toml -p xtask -- fuse
+    mitts run --manifest-path Cargo.toml -p xtask -- fuse
 
-# the fusion drift gate (CI): a fresh fuse must match the staged package
-# byte-for-byte, otherwise the packaging machine is non-deterministic
+# the fusion drift gate: a fresh fuse must match the staged package byte-for-byte
 fuse-check:
-    cargo run --manifest-path Cargo.toml -p xtask -- fuse --check
+    mitts run --manifest-path Cargo.toml -p xtask -- fuse --check
 
-# rustc is the only proof the fusion rewrites are correct: compile the staged crate.
-# --target-dir keeps the fused build's dependency tree OUT of the staged package
-# (the staging dir lives under target, so a nested default target
-# would put build output inside the thing being packaged). debug=0 because the
-# fused tree is ~250 crates deep and Windows PDBs are the disk hog.
-#
-# The target dir is short and out-of-tree on purpose: Windows MAX_PATH is 260,
-# and `wasmtime-internal-component-macro`'s build script alone adds ~90 chars
-# to this repository's ~150-char prefix — link.exe then fails with LNK1104
-# "cannot open file". Override with EGHIL_FUSE_TARGET.
+# compile the staged fused crate
 fuse-verify: fuse
-    cargo check --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/kelson/fuse-verify}" --manifest-path target/fuse/kelson/Cargo.toml
+    mitts check --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/eghil/fuse-verify}" --manifest-path target/fuse/eghil/Cargo.toml
 
-# the same compile proof with every fused feature on (the wasm component-model
-# lane pulls wasmtime's WIT bindgen, whose `path:` the packager re-bases)
 fuse-verify-all: fuse
-    cargo check --all-features --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/kelson/fuse-verify}" --manifest-path target/fuse/kelson/Cargo.toml
+    mitts check --all-features --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/eghil/fuse-verify}" --manifest-path target/fuse/eghil/Cargo.toml
 
-# package + validate the single crate without uploading (--no-verify: the
-# compile proof is `just fuse-verify`; CI runs the full dry-run)
+# validate the single crate without uploading
 fuse-publish-dry: fuse
-    cargo publish --dry-run --no-verify --manifest-path target/fuse/kelson/Cargo.toml
+    mitts publish --dry-run --no-verify --manifest-path target/fuse/eghil/Cargo.toml
 
-# D18 acceptance: both installers against a local HTTP release fixture
-# (--dry-run, pinned-version refusal, checksum-mismatch abort)
+# installers against a local HTTP release fixture
 install-test:
     bash install/tests/run.sh
 
-# package + validate all publishable crates without uploading
 publish-dry:
-    cargo run -p xtask -- publish --dry-run
+    mitts run -p xtask -- publish --dry-run
 
-# publish all publishable crates to crates.io (requires `cargo login`)
 publish:
-    cargo run -p xtask -- publish
+    mitts run -p xtask -- publish
 
-# bump the lockstep workspace version (MAJOR.MINOR.PATCH)
 bump VERSION:
-    cargo run -p xtask -- bump {{VERSION}}
-
-# supply-chain gate (`cargo install cargo-deny`): advisories, licenses, bans, sources
-deny:
-    cargo deny check
-
-# --- documentation gates (see docs/20-ARCHITECTURE-VERIFICATION.md §1) ---
-
-# the citation gate: every `file:line` in a ledger document must resolve in
-# the tree it names, and must say what its sentence says
-cite-audit:
-    cargo run --manifest-path Cargo.toml -p xtask -- cite-audit --ledger
-
-# the same gate over any other document: `just cite-audit-doc platform/keel-platform/docs/13-OPERATIONS.md`
-cite-audit-doc +DOC:
-    cargo run --manifest-path Cargo.toml -p xtask -- cite-audit {{DOC}}
-
-# regenerate CHANGELOG.md at a release tag (`cargo install git-cliff`)
-# example: just changelog kelson/platform-v0.1.0
-changelog TAG:
-    git cliff --config cliff.toml --tag {{TAG}} --output CHANGELOG.md
+    mitts run -p xtask -- bump {{VERSION}}

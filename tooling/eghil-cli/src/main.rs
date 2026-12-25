@@ -29,10 +29,11 @@ use eghil_cli::{
     cmd_about, cmd_agent_list, cmd_check, cmd_config_show, cmd_data_catalog, cmd_data_products,
     cmd_dev_classes, cmd_doctor, cmd_edge_list, cmd_event_replay, cmd_explain,
     cmd_extension_inspect, cmd_extension_list, cmd_extension_permissions, cmd_generation_list,
-    cmd_infra_inventory, cmd_infra_providers, cmd_lineage_trace, cmd_migrate_rollback,
-    cmd_migrate_status, cmd_new_with, cmd_placement_explain, cmd_query_explain, cmd_queue_work,
-    cmd_release_inspect, cmd_release_verify, cmd_rollout_rollback, cmd_rollout_status,
-    cmd_route_list, cmd_serve, cmd_tool_list, cmd_worker_drain, cmd_workflow_list, doctor_report,
+    cmd_infra_inventory, cmd_infra_providers, cmd_lineage_trace, cmd_migrate,
+    cmd_migrate_rollback, cmd_migrate_status, cmd_new_with, cmd_placement_explain,
+    cmd_query_explain, cmd_release_inspect, cmd_release_verify, cmd_rollout_rollback,
+    cmd_rollout_status, cmd_route_list, cmd_tool_list, cmd_worker_drain, cmd_workflow_list,
+    doctor_report,
     generate_agent, generate_contract, generate_controller, generate_event, generate_form,
     generate_job, generate_mcp, generate_middleware, generate_migration, generate_model,
     generate_module, generate_policy, generate_seeder, generate_test, generate_tool, CliDiagnostic,
@@ -42,9 +43,9 @@ use eghil_cli::{
 const ABOUT: &str = "\
 Standalone EGHIL product CLI.
 
-Commands marked STATIC_DEMO emit a fixed illustrative example, and commands marked
-NOT_IMPLEMENTED are recognised but do nothing. Both exit 3, so a script cannot
-mistake either for a measurement. Run `eghil <command> --help` for one command.";
+Every command reads or mutates real state: the resolved configuration, the
+selected database, the module graph, or the application files. Run
+`eghil <command> --help` for one command.";
 
 const AFTER_HELP: &str = "\
 Exit codes:
@@ -192,11 +193,11 @@ pub enum Command {
         about = "List application routes (example table)."
     )]
     RouteList,
-    /// Show migration state (example batch).
-    #[command(
-        name = "migrate:status",
-        about = "Show migration state (example batch)."
-    )]
+    /// Apply pending database migrations.
+    #[command(name = "migrate", about = "Apply pending database migrations.")]
+    Migrate,
+    /// Show migration state.
+    #[command(name = "migrate:status", about = "Show migration state.")]
     MigrateStatus,
     /// List registered agents (example registry).
     #[command(
@@ -630,54 +631,66 @@ fn main() -> ExitCode {
             ReleaseAction::Verify(args) => emit(cmd_release_verify(&cwd, &args.manifest)),
         },
 
-        // ---- static demos: report the payload, exit 3 --------------------
+        // ---- runtime-backed measurements and actions ----------------------
         Command::About => emit(cmd_about(&cwd)),
         Command::Dev => emit_ok(cmd_dev_classes()),
-        Command::RouteList => emit_ok(cmd_route_list(&cwd)),
-        Command::MigrateStatus => emit_ok(cmd_migrate_status(&cwd)),
-        Command::AgentList => emit_ok(cmd_agent_list(&cwd)),
-        Command::ToolList => emit_ok(cmd_tool_list(&cwd)),
-        Command::WorkflowList => emit_ok(cmd_workflow_list(&cwd)),
-        Command::GenerationList => emit_ok(cmd_generation_list(&cwd)),
-        Command::RolloutStatus => emit_ok(cmd_rollout_status(&cwd)),
-        Command::InfraProviders => emit_ok(cmd_infra_providers(&cwd)),
-        Command::InfraInventory => emit_ok(cmd_infra_inventory(&cwd)),
-        Command::PlacementExplain(args) => emit_ok(cmd_placement_explain(
+        Command::RouteList => emit(cmd_route_list(&cwd)),
+        Command::Migrate => emit(cmd_migrate(&cwd)),
+        Command::MigrateStatus => emit(cmd_migrate_status(&cwd)),
+        Command::AgentList => emit(cmd_agent_list(&cwd)),
+        Command::ToolList => emit(cmd_tool_list(&cwd)),
+        Command::WorkflowList => emit(cmd_workflow_list(&cwd)),
+        Command::GenerationList => emit(cmd_generation_list(&cwd)),
+        Command::RolloutStatus => emit(cmd_rollout_status(&cwd)),
+        Command::InfraProviders => emit(cmd_infra_providers(&cwd)),
+        Command::InfraInventory => emit(cmd_infra_inventory(&cwd)),
+        Command::PlacementExplain(args) => emit(cmd_placement_explain(
             &cwd,
             args.value.as_deref().unwrap_or("app-workload"),
         )),
-        Command::EdgeList => emit_ok(cmd_edge_list(&cwd)),
-        Command::DataCatalog => emit_ok(cmd_data_catalog(&cwd)),
-        Command::DataProducts => emit_ok(cmd_data_products(&cwd)),
-        Command::QueryExplain(args) => emit_ok(cmd_query_explain(
+        Command::EdgeList => emit(cmd_edge_list(&cwd)),
+        Command::DataCatalog => emit(cmd_data_catalog(&cwd)),
+        Command::DataProducts => emit(cmd_data_products(&cwd)),
+        Command::QueryExplain(args) => emit(cmd_query_explain(
             &cwd,
             args.value.as_deref().unwrap_or("federated_analytics_query"),
         )),
-        Command::LineageTrace(args) => emit_ok(cmd_lineage_trace(
+        Command::LineageTrace(args) => emit(cmd_lineage_trace(
             &cwd,
             args.value.as_deref().unwrap_or("core_dataset"),
         )),
-        Command::ExtensionList => emit_ok(cmd_extension_list(&cwd)),
-        Command::ExtensionInspect(args) => emit_ok(cmd_extension_inspect(
+        Command::ExtensionList => emit(cmd_extension_list(&cwd)),
+        Command::ExtensionInspect(args) => emit(cmd_extension_inspect(
             &cwd,
             args.value.as_deref().unwrap_or("eghil.auth.saml"),
         )),
-        Command::ExtensionPermissions(args) => emit_ok(cmd_extension_permissions(
+        Command::ExtensionPermissions(args) => emit(cmd_extension_permissions(
             &cwd,
             args.value.as_deref().unwrap_or("eghil.auth.saml"),
         )),
 
-        // ---- not implemented: report the refused intent, exit 3 ----------
-        Command::Serve(args) => emit_ok(cmd_serve(&args.host, args.port, dry_run)),
-        Command::QueueWork(args) => emit_ok(cmd_queue_work(&args.queue, dry_run)),
-        Command::MigrateRollback(args) => emit_ok(cmd_migrate_rollback(&cwd, args.step, dry_run)),
-        Command::EventReplay(args) => emit_ok(cmd_event_replay(
+        // ---- long-running runtime commands --------------------------------
+        Command::Serve(args) => {
+            match eghil_cli::runtime::serve_command(&cwd, &args.host, args.port, dry_run) {
+                Ok(code) => code,
+                Err(diag) => fail(diag),
+            }
+        }
+        Command::QueueWork(args) => {
+            match eghil_cli::runtime::queue_work_command(&cwd, &args.queue, dry_run) {
+                Ok(code) => code,
+                Err(diag) => fail(diag),
+            }
+        }
+        Command::MigrateRollback(args) => emit(cmd_migrate_rollback(&cwd, args.step, dry_run)),
+        Command::EventReplay(args) => emit(cmd_event_replay(
+            &cwd,
             &args.mode,
             args.tenant.as_deref(),
             dry_run,
         )),
-        Command::WorkerDrain(args) => emit_ok(cmd_worker_drain(&args.worker, dry_run)),
-        Command::RolloutRollback(args) => emit_ok(cmd_rollout_rollback(&args.environment, dry_run)),
+        Command::WorkerDrain(args) => emit(cmd_worker_drain(&cwd, &args.worker, dry_run)),
+        Command::RolloutRollback(args) => emit(cmd_rollout_rollback(&cwd, &args.environment, dry_run)),
         Command::ReleaseInspect(args) => emit(cmd_release_inspect(
             &cwd,
             args.manifest.as_deref().unwrap_or("release-manifest.json"),
@@ -737,7 +750,8 @@ fn fail(diag: CliDiagnostic) -> ExitCode {
 pub fn code_for_evidence(evidence: &str) -> u8 {
     match evidence {
         // Bad input from the user.
-        "ERR_INVALID_NAME" | "ERR_UNKNOWN_PROFILE" | "ERR_INVALID_MANIFEST" => codes::USAGE,
+        "ERR_INVALID_NAME" | "ERR_UNKNOWN_PROFILE" | "ERR_INVALID_MANIFEST"
+        | "ERR_UNKNOWN_ARGUMENT" | "ERR_INVALID_ARGUMENT" => codes::USAGE,
         // Refusals: the command would destroy or escape something.
         "ERR_UNSAFE_NAME"
         | "ERR_PATH_TRAVERSAL"

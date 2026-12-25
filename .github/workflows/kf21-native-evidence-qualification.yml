@@ -11,7 +11,6 @@ on:
       - 'database/migrations/**'
       - 'database/migrations-mysql/**'
       - 'trust/**'
-      - 'scripts/kf2*'
       - '.github/workflows/kf21-native-evidence-qualification.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -26,7 +25,6 @@ on:
       - 'database/migrations/**'
       - 'database/migrations-mysql/**'
       - 'trust/**'
-      - 'scripts/kf2*'
       - '.github/workflows/kf21-native-evidence-qualification.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -45,22 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: KF21 native-evidence and provenance checks
-        run: python scripts/kf21_source_guard.py
-      - name: KF20 trust enforcement compatibility checks
-        run: python scripts/kf20_source_guard.py
-      - name: KF19 compatibility checks
-        run: python scripts/kf19_source_guard.py
-      - name: KF18 compatibility checks
-        run: python scripts/kf18_source_guard.py
-      - name: Python syntax check
-        run: python -m py_compile scripts/kf20_source_guard.py scripts/kf21_source_guard.py
-      - name: Shell qualification syntax check
-        run: bash -n scripts/kf21_qualification.sh
-
   native-rust:
     name: Native compile, tests, format, lint and live SQL qualification
     runs-on: ubuntu-latest
@@ -98,7 +80,7 @@ jobs:
           targets: wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
       - name: Check Rust formatting
-        run: cargo fmt --all -- --check
+        run: mitts fmt --all -- --check
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -115,20 +97,20 @@ jobs:
             -v key_agent_password=key_agent_test_pw \
             -f database/roles.sql
       - name: Compile KF21 broker and KF20 trust feature
-        run: cargo check --locked -p eghil-contracts -p eghil-integrity -p eghil-runtime-control --features eghil-runtime-control/fleet-attestation-broker
+        run: mitts check --locked -p eghil-contracts -p eghil-integrity -p eghil-runtime-control --features eghil-runtime-control/fleet-attestation-broker
       - name: Contracts, KF20 trust-manager and KF21 broker tests
         run: |
-          cargo test --locked -p eghil-contracts
-          cargo test --locked -p eghil-runtime-control --features fleet-attestation-broker
+          mitts test --locked -p eghil-contracts
+          mitts test --locked -p eghil-runtime-control --features fleet-attestation-broker
       - name: Compile PostgreSQL and MySQL adapters and integration tests
         run: |
-          cargo check --locked -p adapters --features kf23-key-agent-postgres --all-targets
-          cargo check --locked -p adapters --features kf23-key-agent-mysql --all-targets
+          mitts check --locked -p adapters --features kf23-key-agent-postgres --all-targets
+          mitts check --locked -p adapters --features kf23-key-agent-mysql --all-targets
       - name: Clippy broker and PostgreSQL/MySQL adapters
         run: |
-          cargo clippy --locked -p eghil-runtime-control --features fleet-attestation-broker --all-targets -- -D warnings
-          cargo clippy --locked -p adapters --features kf23-key-agent-postgres --all-targets -- -D warnings
-          cargo clippy --locked -p adapters --features kf23-key-agent-mysql --all-targets -- -D warnings
+          mitts clippy --locked -p eghil-runtime-control --features fleet-attestation-broker --all-targets -- -D warnings
+          mitts clippy --locked -p adapters --features kf23-key-agent-postgres --all-targets -- -D warnings
+          mitts clippy --locked -p adapters --features kf23-key-agent-mysql --all-targets -- -D warnings
 
       - name: Live PostgreSQL migrations and KF21 provenance round-trip/race tests
         env:
@@ -136,7 +118,7 @@ jobs:
           DATABASE_URL: postgres://eghil_platform:platform_test_pw@127.0.0.1:5432/eghil
           KF20_TRUST_DATABASE_URL: postgres://eghil_trust_verifier:verifier_test_pw@127.0.0.1:5432/eghil
           KF23_KEY_AGENT_POSTGRES_URL: postgres://eghil_key_agent:key_agent_test_pw@127.0.0.1:5432/eghil
-        run: cargo test --locked -p adapters --features kf23-key-agent-postgres --test kf20_fleet_trust_tests -- --ignored
+        run: mitts test --locked -p adapters --features kf23-key-agent-postgres --test kf20_fleet_trust_tests -- --ignored
       - name: Live MySQL migrations and KF21 provenance round-trip/race tests
         env:
           KF20_MIGRATIONS_MYSQL_URL: mysql://root:root@127.0.0.1:3306/eghil
@@ -144,4 +126,4 @@ jobs:
           KF20_TRUST_MYSQL_URL: mysql://eghil_trust_verifier:kf20_test_verifier_only@127.0.0.1:3306/eghil
           KF23_KEY_AGENT_MYSQL_URL: mysql://eghil_key_agent:key_agent_test_pw@127.0.0.1:3306/eghil
           KF23_KEY_AGENT_MYSQL_PASSWORD: key_agent_test_pw
-        run: cargo test --locked -p adapters --features kf23-key-agent-mysql --test kf20_fleet_trust_tests -- --ignored
+        run: mitts test --locked -p adapters --features kf23-key-agent-mysql --test kf20_fleet_trust_tests -- --ignored

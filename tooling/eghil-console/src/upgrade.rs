@@ -1206,7 +1206,7 @@ fn guest_recompile_status(
             Some(dir_display.clone()),
             Some(format!(
                 "guest {name} is built against eghil {version}; rebuild with \
-                 `cargo build --release --target wasm32-wasip1` in {dir_display:?} \
+                 `mitts build --release --target wasm32-wasip1` in {dir_display:?} \
                  before activation"
             )),
         )),
@@ -1431,11 +1431,11 @@ pub struct CargoCheck;
 
 impl BuildVerifier for CargoCheck {
     fn verify(&self, root: &Path) -> Result<(), String> {
-        let output = Command::new("cargo")
+        let output = Command::new("mitts")
             .args(["check", "--all-targets", "--quiet"])
             .current_dir(root)
             .output()
-            .map_err(|e| format!("cargo check: {e}"))?;
+            .map_err(|e| format!("mitts check: {e}"))?;
         if output.status.success() {
             return Ok(());
         }
@@ -1449,11 +1449,11 @@ impl BuildVerifier for CargoCheck {
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
-        Err(format!("cargo check failed:\n{tail}"))
+        Err(format!("mitts check failed:\n{tail}"))
     }
 
     fn label(&self) -> &'static str {
-        "cargo check --all-targets"
+        "mitts check --all-targets"
     }
 }
 

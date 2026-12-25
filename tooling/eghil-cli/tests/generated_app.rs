@@ -10,18 +10,18 @@
 //! real process. Run it with:
 //!
 //! ```text
-//! cargo test -p eghil-cli --target-dir target/k --test generated_app -- --ignored --nocapture
+//! mitts test -p eghil-cli --target-dir target/k --test generated_app -- --ignored --nocapture
 //! ```
 //!
 //! What is proven, in order, by this file:
 //!
 //! | # | RFC §10.1 guarantee | How |
 //! |---|---|---|
-//! | 1 | Compiles | `cargo build --offline` in the generated project |
+//! | 1 | Compiles | `mitts build --offline` in the generated project |
 //! | 2 | Runs | the binary is spawned and reaches its listening port |
 //! | 3 | Functional health endpoint | `GET /health` == 200, body asserts |
 //! | 4 | Sample route | `GET /` == 200 |
-//! | 5 | At least one executable test | `cargo test --offline` in the project |
+//! | 5 | At least one executable test | `mitts test --offline` in the project |
 //! | 6 | Configuration validation | the app boots from `config/app.toml`; a malformed config is refused |
 //! | 7 | No hardcoded secrets | `.env.example` placeholders only |
 //! | 8 | Locking strategy | `.eghil/starter.lock` records identity+version+digest; `Cargo.lock` is produced |
@@ -56,7 +56,7 @@ fn generated_root() -> PathBuf {
     repo_root().join("target").join("generated")
 }
 
-/// Every cargo invocation in this file is offline and uses one in-repo target
+/// Every mitts invocation in this file is offline and uses one in-repo target
 /// directory for the app under test.
 fn app_target_dir(app: &Path) -> PathBuf {
     app.join("target")
@@ -87,7 +87,7 @@ impl Drop for Reaped {
 }
 
 fn cargo() -> Command {
-    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    let mut cmd = Command::new(std::env::var("MITTS").unwrap_or_else(|_| "mitts".to_string()));
     // The lane is offline by contract; a network fetch inside a test would be
     // a flake nobody could reproduce.
     cmd.arg("--offline");

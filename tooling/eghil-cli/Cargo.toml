@@ -19,6 +19,12 @@ clap = { workspace = true }
 eghil-composition = { workspace = true }
 eghil-deployment = { workspace = true }
 eghil-integrity = { workspace = true }
+eghil-config = { workspace = true }
+eghil-foundation = { workspace = true }
+eghil-registry = { workspace = true }
+adapters = { workspace = true, features = ["postgres", "mysql"] }
+tokio = { workspace = true }
+sqlx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
