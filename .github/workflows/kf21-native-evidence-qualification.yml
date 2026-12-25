@@ -38,11 +38,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  source-contracts:
-    name: Source contracts and migration invariants
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
   native-rust:
     name: Native compile, tests, format, lint and live SQL qualification
     runs-on: ubuntu-latest
@@ -79,6 +74,8 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
+      - name: Install mitts
+        run: cargo install mitts --locked
       - name: Check Rust formatting
         run: mitts fmt --all -- --check
       - name: Install PostgreSQL client

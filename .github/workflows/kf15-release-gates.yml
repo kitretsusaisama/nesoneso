@@ -31,20 +31,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  source-and-python-gates:
-    name: Source contract and repository tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
   native-rust-gates:
     name: Rust formatting, lint and tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.92.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install mitts
+        run: cargo install mitts --locked
       - name: Verify formatting
         run: mitts fmt --all -- --check
       - name: Compile KF15 crates

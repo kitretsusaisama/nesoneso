@@ -39,10 +39,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Upload contract report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
         with:
-          name: kf02-contract-report-${{ matrix.os }}
-          path: target/kf02/contract-report.json
-          if-no-files-found: warn
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install mitts
+        run: cargo install mitts --locked
+      - name: Foundation contract tests
+        run: mitts test --locked -p kernel -p runtime -p eghil-core -p eghil-sdk -p eghil-wasm -p eghil-engine
