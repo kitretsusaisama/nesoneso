@@ -14,7 +14,7 @@ ALTER TABLE capability_grants
     ADD CONSTRAINT fk_capability_grants_tenant_membership FOREIGN KEY (tenant_id, membership_id) REFERENCES memberships(tenant_id, id) ON DELETE RESTRICT,
     ADD CONSTRAINT ck_capability_grants_expiry CHECK (expires_at IS NULL OR expires_at > granted_at),
     ADD CONSTRAINT ck_capability_grants_revocation CHECK (revoked_at IS NULL OR revoked_at >= granted_at),
-    ADD KEY ix_capability_grants_active_membership (tenant_id, membership_id, capability, revoked_at),
+    ADD KEY ix_capability_grants_active_membership (tenant_id, membership_id, capability(191), revoked_at),
     ADD KEY ix_capability_grants_expiry (expires_at, revoked_at);
 
 CREATE TABLE authorization_roles (

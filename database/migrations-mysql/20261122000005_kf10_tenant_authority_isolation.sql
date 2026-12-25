@@ -83,7 +83,7 @@ CREATE TABLE tenant_lifecycle_records (
     state_data         JSON NOT NULL CHECK (JSON_TYPE(state_data) IN ('OBJECT','STRING')),
     region             VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     quota              JSON NOT NULL,
-    usage              JSON NOT NULL,
+    `usage`            JSON NOT NULL,
     lifecycle_revision BIGINT NOT NULL DEFAULT 0,
     updated_at         DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (tenant_id),
@@ -91,7 +91,7 @@ CREATE TABLE tenant_lifecycle_records (
     CONSTRAINT ck_tenant_lifecycle_state CHECK (state IN ('requested','provisioning','active','suspended','quarantined','migrating','exporting','deleting','deleted','restoring','terminated')),
     CONSTRAINT ck_tenant_lifecycle_region CHECK (region REGEXP '^[A-Za-z0-9_-]{1,32}$'),
     CONSTRAINT ck_tenant_lifecycle_quota CHECK (JSON_TYPE(quota) = 'OBJECT'),
-    CONSTRAINT ck_tenant_lifecycle_usage CHECK (JSON_TYPE(usage) = 'OBJECT'),
+    CONSTRAINT ck_tenant_lifecycle_usage CHECK (JSON_TYPE(`usage`) = 'OBJECT'),
     CONSTRAINT ck_tenant_lifecycle_revision CHECK (lifecycle_revision >= 0),
     CONSTRAINT ck_tenant_lifecycle_state_payload CHECK (
         (state = 'requested' AND JSON_TYPE(state_data) = 'STRING' AND JSON_UNQUOTE(state_data) = 'Requested') OR

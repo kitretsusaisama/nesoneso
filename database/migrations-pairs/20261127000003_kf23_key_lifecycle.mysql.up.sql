@@ -9,8 +9,8 @@ CREATE TABLE eghil_runtime_hpke_key_lifecycle_events (
     event_id BINARY(16) NOT NULL PRIMARY KEY,
     correlation_id BINARY(16) NOT NULL,
     command_sha256 CHAR(64) NOT NULL,
-    authority_key VARCHAR(160) NOT NULL,
-    node_id VARCHAR(128) NOT NULL,
+    authority_key VARCHAR(160) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    node_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     credential_kind VARCHAR(32) NOT NULL,
     action VARCHAR(16) NOT NULL,
     credential_id VARCHAR(512) NOT NULL,
@@ -35,8 +35,8 @@ CREATE TABLE eghil_runtime_hpke_key_lifecycle_events (
 -- Transactional counters replace unsafe reads of the table currently modified
 -- by a BEFORE INSERT trigger. Existing rows seed the monotonic epoch values.
 CREATE TABLE eghil_runtime_hpke_credential_epoch_counters (
-    authority_key VARCHAR(160) NOT NULL,
-    node_id VARCHAR(128) NOT NULL,
+    authority_key VARCHAR(160) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    node_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     credential_kind VARCHAR(32) NOT NULL,
     last_epoch BIGINT NOT NULL,
     PRIMARY KEY(authority_key,node_id,credential_kind),
@@ -164,6 +164,6 @@ BEGIN
 END$$
 DELIMITER ;
 
-GRANT SELECT,INSERT ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events TO 'eghil_trust_verifier'@'%';
-GRANT SELECT ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events TO 'eghil_platform'@'%';
-REVOKE ALL PRIVILEGES ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events FROM 'eghil_key_agent'@'%';
+-- operator-managed grant applied outside migrations: GRANT SELECT,INSERT ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events TO 'eghil_trust_verifier'@'%';
+-- operator-managed grant applied outside migrations: GRANT SELECT ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events TO 'eghil_platform'@'%';
+-- operator-managed grant applied outside migrations: REVOKE ALL PRIVILEGES ON `YOUR_DB`.eghil_runtime_hpke_key_lifecycle_events FROM 'eghil_key_agent'@'%';

@@ -13,7 +13,7 @@ CREATE TABLE platform_workflow_event_waits (
  expires_at DATETIME(6) NOT NULL,
  timeout_timer_id BINARY(16) NULL,
  status VARCHAR(24) NOT NULL,
- active_instance_id BINARY(16) GENERATED ALWAYS AS (CASE WHEN status='waiting' THEN instance_id ELSE NULL END) STORED,
+ active_instance_id BINARY(16) GENERATED ALWAYS AS (CASE WHEN status='waiting' THEN instance_id ELSE NULL END) VIRTUAL,
  registered_by_lease_id BINARY(16) NOT NULL,
  registered_by_owner_id VARCHAR(128) NOT NULL,
  registered_by_fence_generation BIGINT NOT NULL,
