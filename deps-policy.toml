@@ -629,8 +629,17 @@ class = "tools"
 # `[workspace.dependencies]` entry (Cargo.toml:303, and the `eghil-console` and
 # `eghil-host-worker` allowlists above), so naming it here adds no crate to the
 # workspace external closure and does not move `external_cap`.
-externals = ["clap", "serde", "serde_json", "sha2", "toml"]
-platform = ["eghil", "eghil-composition", "eghil-deployment", "eghil-integrity"]
+externals = ["clap", "serde", "serde_json", "sha2", "sqlx", "tokio", "toml"]
+platform = [
+    "adapters",
+    "eghil",
+    "eghil-composition",
+    "eghil-config",
+    "eghil-deployment",
+    "eghil-foundation",
+    "eghil-integrity",
+    "eghil-registry",
+]
 
 [allow."eghil-host-demo"]
 member = "examples/eghil-host-demo"

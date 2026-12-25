@@ -520,6 +520,10 @@ const SANCTIONED_ENV_PATHS: &[&str] = &[
     // DX-001 this file read no environment at all because the command was a
     // static stub; adding the real check is what produced this finding.
     "tooling/eghil-cli/src/lib.rs",
+    // The runtime layer resolves EGHIL_CONFIG / EGHIL_DATABASE_* / MITTS and
+    // EGHIL_ROLLBACK_CHECKPOINT for CLI commands; like `doctor`, reading the
+    // operator environment is its job and no value is echoed back.
+    "tooling/eghil-cli/src/runtime.rs",
     // The HTTP edge host was renamed `eghil-api` -> `eghil-demo` (Phase P)
     // together with its directory, and the directory moved again in W11 R6; these
     // two sanctioned paths must track the real file names or the tree scan reports

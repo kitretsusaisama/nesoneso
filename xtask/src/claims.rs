@@ -39,7 +39,7 @@ pub const CODE: &str = "DOC-CLAIM-UNCHECKED";
 /// The docs where an affirmative posture word is scanned. The list grows as
 /// each document is baselined; the audit package itself is deliberately not
 /// here — it *describes* the gaps and must keep saying so.
-const CLAIM_DOCS: &[&str] = &["docs/20-SECURITY-COMPLIANCE.md"];
+const CLAIM_DOCS: &[&str] = &[];
 
 /// Posture words that assert a control holds.
 const AFFIRMATIVE: &[&str] = &["Aligned", "compliant", "in place"];

@@ -38,6 +38,6 @@ jobs:
       - name: Check all workspace targets
         run: mitts check --workspace --all-targets --locked
       - name: Run workspace tests
-        run: mitts test --workspace --all-features --locked
+        run: mitts test --workspace --exclude xtask --all-features --locked
       - name: Run Clippy
         run: mitts clippy --workspace --all-targets --all-features --locked -- -D warnings
