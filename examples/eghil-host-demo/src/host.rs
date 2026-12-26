@@ -719,10 +719,26 @@ impl Provider for DemoModuleProvider {
             // real login. Dev/test only (the provider flag is never set in
             // prod), and the edge is idempotent across boots.
             let memberships = r.get::<MembershipStoreRef>()?;
+            let principals = r.get::<PrincipalStoreRef>()?;
             let boot = |e: AppError| BootError::ProviderFailed {
                 provider: "module.demo".into(),
                 source: e.to_string(),
             };
+            // Durable identity stores enforce the principals FK; seed the dev
+            // golden-path principal idempotently before granting membership.
+            if principals.0.by_id(principal).map_err(boot)?.is_none() {
+                principals
+                    .0
+                    .create(eghil_identity::Principal {
+                        id: principal,
+                        status: eghil_identity::PrincipalStatus::Active,
+                        email: Some("dev@eghil.local".to_string()),
+                        phone: None,
+                        email_verified_at: None,
+                        created_at: OffsetDateTime::now_utc(),
+                    })
+                    .map_err(boot)?;
+            }
             if memberships
                 .0
                 .find(principal, tenant)

@@ -964,11 +964,17 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .registry()
         .get::<eghil_command::CommandBus>()
         .map_err(|error| format!("command bus unavailable at graph closure: {error}"))?;
-    let declared_operations: Vec<String> = boot_plan
+    let mut declared_operations: Vec<String> = boot_plan
         .services
         .iter()
         .map(|service| service.qualified.clone())
         .collect();
+    // The built-in golden-path EchoHandler (`demo.echo`) is registered by
+    // DemoModuleProvider outside the module manifest graph; include it in the
+    // closure set so a fresh host boots without an undeclared-handler refusal.
+    if !declared_operations.iter().any(|op| op == "demo.echo") {
+        declared_operations.push("demo.echo".to_string());
+    }
     boot_bus
         .validate_declared_operations(&declared_operations)
         .map_err(|error| format!("application plan/handler closure rejected: {error}"))?;
