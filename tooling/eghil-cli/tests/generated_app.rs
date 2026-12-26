@@ -23,7 +23,7 @@
 //! | 4 | Sample route | `GET /` == 200 |
 //! | 5 | At least one executable test | `mitts test --offline` in the project |
 //! | 6 | Configuration validation | the app boots from `config/app.toml`; a malformed config is refused |
-//! | 7 | No hardcoded secrets | `.env.example` placeholders only |
+//! | 7 | No hardcoded secrets | `config/.env.example` placeholders only |
 //! | 8 | Locking strategy | `.eghil/starter.lock` records identity+version+digest; `Cargo.lock` is produced |
 //! | 9 | Explains how to add a feature | `README.md` carries the steps |
 //! | 10 | Production warning | README/config document the non-dev posture |
@@ -562,8 +562,8 @@ fn every_rfc_10_profile_generates_a_self_consistent_project() {
             "src/lib.rs",
             "tests/smoke.rs",
             "config/app.toml",
+            "config/.env.example",
             "README.md",
-            ".env.example",
         ] {
             assert!(
                 paths.contains(&required),

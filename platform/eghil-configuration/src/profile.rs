@@ -6,7 +6,7 @@
 //! "kiosk" - and it is a LAYER, not an override:
 //!
 //! ```text
-//! profile  <  package defaults  <  config file  <  .env  <  environment
+//! package defaults  <  profile  <  config file  <  .env  <  environment
 //! ```
 //!
 //! The profile file lives at `<config dir>/profiles/<name>.toml`, beside the
@@ -72,6 +72,17 @@ pub(crate) fn apply_named(
     name: Option<&str>,
     file_raw: String,
 ) -> Result<String, AppError> {
+    apply_with_defaults(config_path, name, file_raw, None)
+}
+
+/// Apply a selected/self-named profile above package defaults and below the
+/// config file: file > profile > package defaults.
+pub(crate) fn apply_with_defaults(
+    config_path: &Path,
+    name: Option<&str>,
+    file_raw: String,
+    defaults: Option<&toml::Value>,
+) -> Result<String, AppError> {
     // The file is parsed once here: the profile name may come from the
     // file's own `app.profile`, which is only known after the parse.
     let file_value: toml::Value = toml::from_str(&file_raw)
@@ -85,48 +96,60 @@ pub(crate) fn apply_named(
             .and_then(|p| p.as_str())
             .map(str::to_string)
     });
-    let Some(name) = name else {
+    let profile_value = match name {
+        Some(name) => {
+            let Some(path) = profile_path(config_path, &name) else {
+                return Err(AppError::validation(format!(
+                    "the profile {name:?} is not a valid profile name (no path separators, no '..')"
+                )));
+            };
+            let raw = std::fs::read_to_string(&path).map_err(|e| {
+                AppError::validation(format!(
+                    "the profile {name:?} was selected but its file could not be read ({}): {e}",
+                    path.display()
+                ))
+            })?;
+
+            // The profile is schema-checked on its own: it never smuggles an
+            // unknown key past GRAPH-CONFIG-SCHEMA.
+            let violations = schema_violations(&raw);
+            if !violations.is_empty() {
+                return Err(AppError::validation(format!(
+                    "{}: profile {name}: {} unknown key(s): {}",
+                    CONFIG_SCHEMA_CODE,
+                    violations.len(),
+                    violations
+                        .iter()
+                        .map(|v| v.key.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+
+            let profile: toml::Value = toml::from_str(&raw).map_err(|e| {
+                AppError::validation(format!(
+                    "the profile {name:?} does not parse ({}): {e}",
+                    path.display()
+                ))
+            })?;
+            Some(profile)
+        }
+        None => None,
+    };
+    if defaults.is_none() && profile_value.is_none() {
         return Ok(file_raw);
-    };
-    let Some(path) = profile_path(config_path, &name) else {
-        return Err(AppError::validation(format!(
-            "the profile {name:?} is not a valid profile name (no path separators, no '..')"
-        )));
-    };
-    let raw = std::fs::read_to_string(&path).map_err(|e| {
-        AppError::validation(format!(
-            "the profile {name:?} was selected but its file could not be read ({}): {e}",
-            path.display()
-        ))
-    })?;
-
-    // The profile is schema-checked on its own: it never smuggles an
-    // unknown key past GRAPH-CONFIG-SCHEMA.
-    let violations = schema_violations(&raw);
-    if !violations.is_empty() {
-        return Err(AppError::validation(format!(
-            "{}: profile {name}: {} unknown key(s): {}",
-            CONFIG_SCHEMA_CODE,
-            violations.len(),
-            violations
-                .iter()
-                .map(|v| v.key.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
     }
-
-    let profile: toml::Value = toml::from_str(&raw).map_err(|e| {
-        AppError::validation(format!(
-            "the profile {name:?} does not parse ({}): {e}",
-            path.display()
-        ))
-    })?;
-    let file = file_value;
-
-    // The file wins per key: the profile fills only the keys the file
-    // omits.
-    toml::to_string(&crate::package_defaults::merge_file_over(&profile, file))
+    let base = match (defaults, profile_value) {
+        (Some(defaults), Some(profile)) => {
+            crate::package_defaults::merge_file_over(defaults, profile)
+        }
+        (Some(defaults), None) => (*defaults).clone(),
+        (None, Some(profile)) => profile,
+        (None, None) => return Ok(file_raw),
+    };
+    // The file wins per key: profile/package defaults fill only the keys the
+    // file omits.
+    toml::to_string(&crate::package_defaults::merge_file_over(&base, file_value))
         .map_err(|e| AppError::validation(format!("the profile merge failed: {e}")))
 }
 

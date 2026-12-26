@@ -93,8 +93,29 @@ impl RuntimeStatus {
         boot_config_hash: &str,
         artifact_digest: &str,
     ) -> Self {
-        let first = Arc::new(RuntimeSnapshot::new(
+        Self::boot_in(
+            root,
+            process_instance_id,
+            manifest_digest,
+            boot_config_hash,
+            artifact_digest,
             Generation::FIRST,
+            ControlEpoch::FIRST,
+        )
+        .expect("boot runtime activator")
+    }
+
+    fn boot_in(
+        root: &std::path::Path,
+        process_instance_id: String,
+        manifest_digest: &str,
+        boot_config_hash: &str,
+        artifact_digest: &str,
+        generation: Generation,
+        epoch: ControlEpoch,
+    ) -> Result<Self, String> {
+        let first = Arc::new(RuntimeSnapshot::new(
+            generation,
             RouteRevision {
                 manifests_hash: non_empty_token(manifest_digest, "boot-manifest"),
                 artifact_digest: non_empty_token(artifact_digest, "boot-artifact"),
@@ -107,27 +128,24 @@ impl RuntimeStatus {
             AuthorizationRevision(1),
             ModulePins::default(),
         ));
-        let mut activator = Activator::boot(
-            root,
-            first,
-            ControlEpoch::FIRST,
-            process_instance_id.clone(),
-        )
-        .expect("boot runtime activator");
+        let mut activator = Activator::boot(root, first, epoch, process_instance_id.clone())
+            .map_err(|error| error.to_string())?;
         // This demo host marks boot ready here; production hosts should capture
         // the token before their real startup probes and acknowledge only after
         // those probes complete. A previously converged journal needs no second ack.
         if activator.state() == eghil_runtime_control::RolloutState::Activating {
-            let boot_readiness = activator.readiness_token().expect("boot readiness target");
+            let boot_readiness = activator
+                .readiness_token()
+                .map_err(|error| error.to_string())?;
             activator
                 .mark_converged(&boot_readiness)
-                .expect("boot readiness acknowledgement");
+                .map_err(|error| error.to_string())?;
         }
-        Self {
+        Ok(Self {
             process_instance_id,
             activator: Mutex::new(activator),
             ready: RwLock::new(true),
-        }
+        })
     }
 
     /// Pin the active runtime snapshot once at request/job entry.
@@ -236,26 +254,52 @@ impl RuntimeStatus {
 
 /// Build the boot-time status from the real inputs the host already computed,
 /// wired to `root/storage/framework/activation-journal.jsonl`.
+///
+/// Staging/Production retain and reconcile the durable journal: a raised
+/// control epoch (rollout freeze) and the active generation survive restart,
+/// and an inconsistent or corrupt journal refuses boot. Dev/Test keep the
+/// fresh-process reset so local config edits do not require manual journal
+/// cleanup.
 pub fn boot_status(
     root: &std::path::Path,
     config: &eghil_config::PlatformConfig,
-) -> Arc<RuntimeStatus> {
+) -> Result<Arc<RuntimeStatus>, String> {
     let manifests = eghil_registry::manifests_hash(root).unwrap_or_default();
     let cfg_hash = eghil_config::runtime::hash_of(config).unwrap_or_default();
     let process_instance_id = eghil_foundation::id::uuid().to_string();
-    // Ensure fresh-process boot is never blocked by a prior run's generation count
-    // when booting a dev demo host, while still exercising the real journal path.
-    let journal_file = root.join(eghil_runtime_control::ACTIVATION_JOURNAL_PATH);
-    if journal_file.exists() {
-        let _ = std::fs::remove_file(&journal_file);
+    let journal = eghil_runtime_control::Journal::under(root);
+    let mutable_env = matches!(
+        config.app.env,
+        eghil_config::Environment::Dev | eghil_config::Environment::Test
+    );
+    let mut generation = Generation::FIRST;
+    let mut epoch = ControlEpoch::FIRST;
+    if mutable_env {
+        let journal_file = journal.path();
+        if journal_file.exists() {
+            let _ = std::fs::remove_file(journal_file);
+        }
+    } else {
+        let log = journal
+            .read()
+            .map_err(|error| format!("activation journal unreadable: {error}"))?;
+        if let Some(durable) = log.durable_epoch() {
+            epoch = durable;
+        }
+        if let Some(expected) = log.expected() {
+            generation = expected.generation;
+        }
     }
-    Arc::new(RuntimeStatus::at_boot_in(
+    let artifact_digest = artifacts_digest(root);
+    Ok(Arc::new(RuntimeStatus::boot_in(
         root,
         process_instance_id,
         &manifests,
         &cfg_hash,
-        &artifacts_digest(root),
-    ))
+        &artifact_digest,
+        generation,
+        epoch,
+    )?))
 }
 
 /// Canonical digest of the runtime inputs: config hash, then manifest digest.
@@ -558,6 +602,68 @@ mod tests {
             "the digest is a function of its components, not of when it was taken"
         );
     }
+
+    #[test]
+    fn module_activation_commit_runs_publish_before_advancing_or_on_cas_refusal() {
+        let status = RuntimeStatus::at_boot("m1", "c1", "art-v1");
+        let mut published = false;
+        let (generation, payload) = status
+            .commit_module_activation(1, "art-v2", || {
+                published = true;
+                "handlers"
+            })
+            .expect("the current generation accepts the commit");
+        assert!(published, "the publication callback ran");
+        assert_eq!(payload, "handlers");
+        assert_eq!(generation, 2);
+        assert_eq!(status.generation(), 2);
+
+        let mut refused_called = false;
+        assert!(status
+            .commit_module_activation(1, "art-v3", || {
+                refused_called = true;
+            })
+            .is_err());
+        assert!(
+            !refused_called,
+            "a stale CAS refuses before publishing handlers or wasm"
+        );
+    }
+
+    #[test]
+    fn durable_boot_retains_epoch_and_generation_while_dev_resets_the_journal() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-runtime-status-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let mut config = eghil_config::PlatformConfig::default();
+        config.app.env = eghil_config::Environment::Prod;
+
+        let first = boot_status(&root, &config).expect("production cold boot records the journal");
+        assert_eq!(first.generation(), 1);
+        let epoch = first.bump_epoch().expect("freeze raises the durable epoch");
+        assert_eq!(epoch, ControlEpoch::new(2));
+        drop(first);
+
+        let second = boot_status(&root, &config).expect("production restart reconciles the journal");
+        assert_eq!(second.generation(), 1, "the active generation survives restart");
+        assert_eq!(
+            second.rollout_status().epoch,
+            ControlEpoch::new(2),
+            "the durable rollout freeze survives restart"
+        );
+
+        let mut dev = config.clone();
+        dev.app.env = eghil_config::Environment::Dev;
+        let dev_boot = boot_status(&root, &dev).expect("dev boot resets the local journal");
+        assert_eq!(
+            dev_boot.rollout_status().epoch,
+            ControlEpoch::FIRST,
+            "dev/test keep the fresh-process reset"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -640,6 +746,20 @@ impl RuntimeStatus {
         expected_generation: u64,
         artifact_digest: &str,
     ) -> Result<u64, String> {
+        self.commit_module_activation(expected_generation, artifact_digest, || ())
+            .map(|(generation, ())| generation)
+    }
+
+    /// Reserve the next generation, run `publish` while the activation lock is
+    /// held, and only then record the new generation on the status surface.
+    /// A reader can therefore never observe the new generation before the
+    /// handlers and wasm generation it names are already serving.
+    pub fn commit_module_activation<R>(
+        &self,
+        expected_generation: u64,
+        artifact_digest: &str,
+        publish: impl FnOnce() -> R,
+    ) -> Result<(u64, R), String> {
         let mut activator = self.activator.lock().unwrap();
         let active = activator.pin();
         if active.generation.value() != expected_generation {
@@ -659,6 +779,7 @@ impl RuntimeStatus {
             None,
         )
         .map_err(|e| e.to_string())?;
+        let published = publish();
         let next_gen = activator.activate(&candidate).map_err(|e| e.to_string())?;
         let readiness = activator.readiness_token().map_err(|e| e.to_string())?;
         activator
@@ -668,6 +789,6 @@ impl RuntimeStatus {
             generation = next_gen.value(),
             "module activation published to the status surface"
         );
-        Ok(next_gen.value())
+        Ok((next_gen.value(), published))
     }
 }

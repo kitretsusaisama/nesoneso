@@ -388,10 +388,9 @@ async fn ingest_parts(
             }
             Some(raw_name) => {
                 if !limits.allowed_mime.is_empty()
-                    && !limits
-                        .allowed_mime
-                        .iter()
-                        .any(|m| m.eq_ignore_ascii_case(&content_type))
+                    && !limits.allowed_mime.iter().any(|m| {
+                        mime_essence(m).eq_ignore_ascii_case(mime_essence(&content_type))
+                    })
                 {
                     return Err(AppError::validation(format!(
                         "content type {content_type} is not allowed for uploads"
@@ -732,6 +731,20 @@ mod multipart_tests {
         assert!(run(ok, &UploadLimits::default(), vec!["text/plain".into()])
             .await
             .is_ok());
+        // A declared parameter (charset) must not defeat the allowlist match.
+        let with_params = multipart(vec![(
+            "file",
+            Some("x.txt"),
+            "text/plain; charset=utf-8",
+            vec![1, 2],
+        )]);
+        assert!(run(
+            with_params,
+            &UploadLimits::default(),
+            vec!["text/plain".into()]
+        )
+        .await
+        .is_ok());
     }
 
     /// **F-27 — the upload type check trusts the DECLARED type, so a spoofed

@@ -200,8 +200,13 @@ pub fn candidate_from_json(raw: &str) -> Result<SpecCandidate, String> {
 fn slug(requirement: &str) -> String {
     let words: Vec<String> = requirement
         .split(|c: char| !c.is_alphanumeric())
+        .map(|word| {
+            word.to_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+        })
         .filter(|word| !word.is_empty())
-        .map(|word| word.to_lowercase())
         .take(3)
         .collect();
     let slug = words.join("-");
@@ -210,6 +215,22 @@ fn slug(requirement: &str) -> String {
     } else {
         slug
     }
+}
+
+/// Escape a value for an HTML text node or double-quoted attribute value.
+fn html_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Escape a string for a TOML basic string.
@@ -314,28 +335,25 @@ pub fn render_manifest(candidate: &SpecCandidate) -> String {
 pub fn render_template(candidate: &SpecCandidate) -> String {
     let mut out = String::new();
     out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n");
+    let title = html_escape(&titleize(&candidate.operation));
     out.push_str(&format!(
-        "  <title>{}</title>\n</head>\n<body>\n",
-        titleize(&candidate.operation)
+        "  <title>{title}</title>\n</head>\n<body>\n"
     ));
     out.push_str(&format!(
         "  <main class=\"eghil-spec-form\" data-module=\"{}\">\n",
-        candidate.module
+        html_escape(&candidate.module)
     ));
-    out.push_str(&format!(
-        "    <h1>{}</h1>\n",
-        titleize(&candidate.operation)
-    ));
+    out.push_str(&format!("    <h1>{title}</h1>\n"));
     out.push_str(&format!(
         "    <form method=\"POST\" action=\"{}\">\n",
-        candidate.path
+        html_escape(&candidate.path)
     ));
     for field in &candidate.fields {
         let required = field.rules.iter().any(|rule| rule == "required");
         out.push_str(&format!(
             "      <label>{} <input name=\"{}\" type=\"{}\"{}></label>\n",
-            titleize(&field.name),
-            field.name,
+            html_escape(&titleize(&field.name)),
+            html_escape(&field.name),
             field_type_of(field),
             if required { " required" } else { "" }
         ));
@@ -494,6 +512,33 @@ pub fn gate(candidate: &SpecCandidate) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_slug_is_ascii_only_and_safe_for_the_gate() {
+        let authored = author_locally("créer un patient avec email");
+        assert!(authored.module.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{}", authored.module);
+        assert!(module_name_is_safe(&authored.module));
+        assert!(gate(&authored).is_empty(), "{:?}", gate(&authored));
+    }
+
+    #[test]
+    fn render_template_escapes_untrusted_fields_and_paths() {
+        let candidate = SpecCandidate {
+            module: "demo".into(),
+            operation: "create".into(),
+            path: "/x\" onmouseover=\"alert(1)".into(),
+            fields: vec![SpecField {
+                name: "<script>alert(1)</script>".into(),
+                rules: vec!["required".into()],
+            }],
+            page: None,
+        };
+        let html = render_template(&candidate);
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("onmouseover=\"alert"), "{html}");
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{html}");
+        assert!(html.contains("action=\"/x&quot; onmouseover=&quot;alert(1)\""), "{html}");
+    }
 
     #[test]
     fn the_local_composer_is_deterministic_and_names_real_fields() {

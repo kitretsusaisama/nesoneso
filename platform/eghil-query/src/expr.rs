@@ -95,6 +95,13 @@ impl SqlExpr {
                 "a raw expression cannot begin with the statement keyword {head}"
             )));
         }
+        let placeholders = count_placeholders(&text);
+        if placeholders != binds.len() {
+            return Err(AppError::validation(format!(
+                "a raw expression has {placeholders} placeholder(s) but {} bound value(s)",
+                binds.len()
+            )));
+        }
         Ok(Self {
             text: trimmed.to_string(),
             binds,
@@ -122,12 +129,16 @@ impl SqlExpr {
             )));
         }
         let rendered: Vec<String> = args.iter().map(|a| a.text.clone()).collect();
-        Self::new(format!("{name}({})", rendered.join(", ")), Vec::new())
+        let binds: Vec<Value> = args
+            .iter()
+            .flat_map(|arg| arg.binds.iter().cloned())
+            .collect();
+        Self::new(format!("{name}({})", rendered.join(", ")), binds)
     }
 
     /// `GROUP_CONCAT(expression [ORDER BY ...] [SEPARATOR 'x'])`.
     pub fn group_concat(expression: &SqlExpr, separator: Option<&str>) -> Result<Self, AppError> {
-        let mut text = format!("GROUP_CONCAT({})", expression.text);
+        let mut text = format!("GROUP_CONCAT({}", expression.text);
         if let Some(sep) = separator {
             if sep.contains('\'') {
                 return Err(AppError::validation(
@@ -136,7 +147,8 @@ impl SqlExpr {
             }
             text.push_str(&format!(" SEPARATOR '{sep}'"));
         }
-        Self::new(text, Vec::new())
+        text.push(')');
+        Self::new(text, expression.binds.clone())
     }
 
     /// MySQL's `JSON_TABLE`: expand a JSON document into rows.
@@ -157,12 +169,14 @@ impl SqlExpr {
         if columns.is_empty() {
             return Err(AppError::validation("JSON_TABLE needs at least one column"));
         }
+        let mut combined_binds = document.binds.clone();
+        combined_binds.extend(binds);
         Self::new(
             format!(
                 "JSON_TABLE({} , '{path}' COLUMNS({columns}))",
                 document.text
             ),
-            binds,
+            combined_binds,
         )
     }
 
@@ -241,6 +255,32 @@ impl SqlExpr {
         }
         out
     }
+}
+
+/// Count unquoted `?` placeholders. `SqlExpr::new` pins this to the bind
+/// count, so `render` can never emit a placeholder without a bound value (or
+/// push an unused bind and shift every later `$N`).
+fn count_placeholders(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if matches!(c, '\'' | '"' | '`') {
+                    quote = Some(c);
+                } else if c == '?' {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
 }
 
 /// Check that the quotes and the parentheses in a raw expression balance.
@@ -344,13 +384,48 @@ mod tests {
 
     #[test]
     fn the_json_table_shape_is_built() {
-        let doc = SqlExpr::new("doc", vec![Value::Text("{}".into())]).expect("accepted");
+        let doc = SqlExpr::new("doc", Vec::new()).expect("accepted");
         let table = SqlExpr::json_table(&doc, "$.items[*]", "id INT PATH '$.id'", vec![])
             .expect("accepted");
         assert!(table
             .text()
             .starts_with("JSON_TABLE(doc , '$.items[*]' COLUMNS("));
         assert!(SqlExpr::json_table(&doc, "bad'path", "id INT", vec![]).is_err());
+    }
+
+    #[test]
+    fn call_group_concat_and_json_table_keep_nested_binds() {
+        let arg = SqlExpr::new("amount + ?", vec![Value::Int(2)]).expect("accepted");
+        let call = SqlExpr::call("COALESCE", &[arg.clone(), SqlExpr::raw("0").unwrap()])
+            .expect("accepted");
+        assert_eq!(call.binds(), &[Value::Int(2)]);
+        let mut params = Vec::new();
+        assert_eq!(
+            call.render(&mut params, &crate::dialect::POSTGRES),
+            "COALESCE(amount + $1, 0)"
+        );
+        assert_eq!(params, vec![Value::Int(2)]);
+
+        let grouped = SqlExpr::group_concat(&arg, Some(",")).expect("accepted");
+        assert_eq!(grouped.binds(), &[Value::Int(2)]);
+        let mut params = Vec::new();
+        assert_eq!(
+            grouped.render(&mut params, &crate::dialect::POSTGRES),
+            "GROUP_CONCAT(amount + $1 SEPARATOR ',')"
+        );
+        assert_eq!(params, vec![Value::Int(2)]);
+
+        let doc = SqlExpr::new("doc -> ?", vec![Value::Text("items".into())]).unwrap();
+        let table = SqlExpr::json_table(&doc, "$[*]", "id INT", vec![]).expect("accepted");
+        assert_eq!(table.binds(), &[Value::Text("items".into())]);
+    }
+
+    #[test]
+    fn bind_count_must_match_placeholders() {
+        assert!(SqlExpr::new("a = ?", vec![]).is_err());
+        assert!(SqlExpr::new("a = 1", vec![Value::Int(1)]).is_err());
+        assert!(SqlExpr::new("a = ? AND b = ?", vec![Value::Int(1)]).is_err());
+        assert!(SqlExpr::new("? + ?", vec![Value::Int(1), Value::Int(2)]).is_ok());
     }
 
     #[test]

@@ -165,3 +165,113 @@ fn test_failure_classifier_and_retry_backoff() {
     let b3 = FailureClassifier::calculate_backoff(&policy, 3);
     assert!(b3 > b1, "Backoff must increase with attempt count");
 }
+
+#[tokio::test]
+async fn test_event_bus_failed_delivery_releases_idempotency_reservation() {
+    use kernel::error::AppError;
+    use std::sync::atomic::AtomicBool;
+
+    let bus = EventBus::new();
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(AtomicU32::new(0));
+
+    let fail_flag = Arc::clone(&should_fail);
+    let call_count = Arc::clone(&calls);
+    bus.subscribe("invoice.failed", move |_env| {
+        let fail_flag = Arc::clone(&fail_flag);
+        let call_count = Arc::clone(&call_count);
+        Box::pin(async move {
+            call_count.fetch_add(1, Ordering::SeqCst);
+            if fail_flag.load(Ordering::SeqCst) {
+                Err(AppError::internal("transient handler failure"))
+            } else {
+                Ok(())
+            }
+        })
+    });
+
+    let event = EventEnvelope::new("invoice.failed", TenantId::new(), json!({}));
+    assert!(bus.publish_deduplicated(event.clone()).await.is_err());
+    assert!(!bus.is_event_processed(&event.idempotency_key()));
+
+    // Failure released the reservation, so a retry must execute.
+    should_fail.store(false, Ordering::SeqCst);
+    assert!(bus.publish_deduplicated(event.clone()).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(bus.is_event_processed(&event.idempotency_key()));
+    assert!(!bus.publish_deduplicated(event).await.unwrap());
+}
+
+#[tokio::test]
+async fn test_consumer_inbox_failure_releases_reservation() {
+    use kernel::error::AppError;
+    use platform_services::events::{ConsumerInbox, ConsumerOutcome};
+    use std::sync::atomic::AtomicBool;
+
+    let inbox = ConsumerInbox::new();
+    let event_id = uuid::Uuid::now_v7();
+    let should_fail = Arc::new(AtomicBool::new(true));
+
+    let fail_first = Arc::clone(&should_fail);
+    assert!(inbox
+        .execute_idempotent("Billing", event_id, || {
+            let fail_first = Arc::clone(&fail_first);
+            async move {
+                if fail_first.swap(false, Ordering::SeqCst) {
+                    Err(AppError::internal("boom"))
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await
+        .is_err());
+    assert!(!inbox.is_processed("Billing", event_id));
+
+    let outcome = inbox
+        .execute_idempotent("Billing", event_id, || async { Ok(()) })
+        .await
+        .unwrap();
+    assert_eq!(outcome, ConsumerOutcome::Processed);
+    assert!(inbox.is_processed("Billing", event_id));
+}
+
+#[tokio::test]
+async fn test_durable_inbox_failure_releases_reservation() {
+    use platform_services::events::{ConsumerOutcome, DurableConsumerInbox};
+    use std::sync::atomic::AtomicBool;
+
+    let inbox = DurableConsumerInbox::new();
+    let event_id = uuid::Uuid::now_v7();
+    let payload = b"{\"x\":1}";
+    let should_fail = Arc::new(AtomicBool::new(true));
+
+    let fail_first = Arc::clone(&should_fail);
+    let err = inbox
+        .execute_verified("Worker", event_id, payload, 1000, || {
+            let fail_first = Arc::clone(&fail_first);
+            async move {
+                if fail_first.swap(false, Ordering::SeqCst) {
+                    Err("transient".to_string())
+                } else {
+                    Ok(Some(json!({"ok": true})))
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        platform_services::events::InboxError::HandlerFailed(_)
+    ));
+    assert!(!inbox.is_processed("Worker", event_id));
+
+    let (outcome, response) = inbox
+        .execute_verified("Worker", event_id, payload, 1100, || async {
+            Ok(Some(json!({"ok": true})))
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, ConsumerOutcome::Processed);
+    assert_eq!(response, Some(json!({"ok": true})));
+}

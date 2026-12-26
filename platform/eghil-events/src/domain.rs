@@ -1,6 +1,7 @@
 //! Domain events — internal facts emitted within a transaction and pumped
 //! post-commit via the transactional outbox (D-53, at-least-once delivery).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 pub use eghil_contracts::IdempotencyGate;
@@ -304,18 +305,60 @@ pub struct PumpReport {
     pub fetched: usize,
     pub dispatched: usize,
     pub failed: usize,
+    /// Events held back because an earlier event in the same stream failed a
+    /// strict-ordering listener and still awaits redelivery.
+    pub blocked: usize,
+    /// Events whose at-least-once retry budget (`retry_max`) was exhausted
+    /// and that the pump dead-lettered.
+    pub dead_lettered: usize,
     pub skipped_duplicate: usize,
     pub failed_events: Vec<Uuid>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListenerState {
+    Succeeded,
+    /// At-most-once failure or an at-least-once listener that exhausted its
+    /// retry budget: this listener is never dispatched for the event again.
+    TerminalFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureDisposition {
+    /// Failure was recorded and the event stays unpublished for redelivery.
+    Pending,
+    /// The listener is terminal (at-most-once or retries exhausted).
+    Terminal { dead_lettered: bool },
+}
+
+/// Process-local pump bookkeeping. Cross-process retry budgets and a durable
+/// dead-letter status need an OutboxStore schema/contract change; until then
+/// this state (and stream blocking) only holds within one pump instance.
+#[derive(Default)]
+struct PumpState {
+    /// Failed attempts per `(event id, listener index)`.
+    attempts: HashMap<(Uuid, usize), u32>,
+    /// Listeners that are terminal for an event (success or terminal failure),
+    /// so a redelivery only re-runs the listeners still pending.
+    listeners: HashMap<(Uuid, usize), ListenerState>,
+    /// Events that recorded a terminal failure and must be reported failed
+    /// when their last listener settles.
+    event_failed: HashSet<Uuid>,
+    /// In-memory dead-letter ledger.
+    dead_letters: Vec<Uuid>,
+}
+
 /// Outbox pump (item 24): claims committed events and dispatches them to the
-/// registered listeners. Delivery is **at-least-once**; consumers rely on
-/// canonical [`IdempotencyKey`] deduplication.
+/// registered listeners. Delivery is **at-least-once** by default; consumers
+/// rely on canonical [`IdempotencyKey`] deduplication. Listener specs can opt
+/// into at-most-once delivery, strict per-stream ordering, and a bounded
+/// retry budget (`retry_max`).
 pub struct OutboxPump {
     store: Arc<dyn OutboxStore>,
     listeners: Arc<ListenerRegistry>,
     gate: Arc<dyn IdempotencyGate>,
     batch_size: usize,
+    state: Mutex<PumpState>,
 }
 
 impl OutboxPump {
@@ -325,6 +368,7 @@ impl OutboxPump {
             listeners,
             gate: Arc::new(InMemoryIdempotencyGate::new()),
             batch_size: 50,
+            state: Mutex::new(PumpState::default()),
         }
     }
 
@@ -338,6 +382,75 @@ impl OutboxPump {
         self
     }
 
+    /// Event ids the pump has dead-lettered in this process.
+    pub fn dead_letters(&self) -> Vec<Uuid> {
+        self.state.lock().unwrap().dead_letters.clone()
+    }
+
+    fn record_listener_success(&self, event_id: Uuid, listener_idx: usize) {
+        let mut state = self.state.lock().unwrap();
+        let key = (event_id, listener_idx);
+        state.attempts.remove(&key);
+        state.listeners.insert(key, ListenerState::Succeeded);
+    }
+
+    fn record_listener_failure(
+        &self,
+        event_id: Uuid,
+        listener_idx: usize,
+        delivery: DeliveryMode,
+        retry_max: u32,
+    ) -> FailureDisposition {
+        let mut state = self.state.lock().unwrap();
+        let key = (event_id, listener_idx);
+        if delivery == DeliveryMode::AtMostOnce {
+            state.attempts.remove(&key);
+            state.listeners.insert(key, ListenerState::TerminalFailed);
+            state.event_failed.insert(event_id);
+            return FailureDisposition::Terminal {
+                dead_lettered: false,
+            };
+        }
+        let attempts = {
+            let count = state.attempts.entry(key).or_insert(0);
+            *count += 1;
+            *count
+        };
+        // `retry_max` is the number of RETRIES after the initial attempt.
+        if attempts > retry_max {
+            state.attempts.remove(&key);
+            state.listeners.insert(key, ListenerState::TerminalFailed);
+            state.event_failed.insert(event_id);
+            let newly_dead_lettered = !state.dead_letters.contains(&event_id);
+            if newly_dead_lettered {
+                state.dead_letters.push(event_id);
+            }
+            return FailureDisposition::Terminal {
+                dead_lettered: newly_dead_lettered,
+            };
+        }
+        FailureDisposition::Pending
+    }
+
+    fn listener_terminal(&self, event_id: Uuid, listener_idx: usize) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .listeners
+            .contains_key(&(event_id, listener_idx))
+    }
+
+    fn event_had_terminal_failure(&self, event_id: Uuid) -> bool {
+        self.state.lock().unwrap().event_failed.contains(&event_id)
+    }
+
+    fn clear_event_state(&self, event_id: Uuid) {
+        let mut state = self.state.lock().unwrap();
+        state.attempts.retain(|(id, _), _| *id != event_id);
+        state.listeners.retain(|(id, _), _| *id != event_id);
+        state.event_failed.remove(&event_id);
+    }
+
     /// One pass over the outbox.
     pub async fn run_once(&self) -> Result<PumpReport, AppError> {
         let events = self.store.claim_unpublished(self.batch_size).await?;
@@ -346,7 +459,12 @@ impl OutboxPump {
             ..Default::default()
         };
         let mut done = Vec::new();
+        // Strict per-stream ordering: identity is the tenant-scoped topic (the
+        // outbox row's stream). A pending strict failure holds later events in
+        // the same stream for the rest of this pass.
+        let mut blocked_streams: HashSet<(Option<TenantId>, String)> = HashSet::new();
         for event in &events {
+            let stream = (event.tenant_id, event.topic.clone());
             let gated = !event.idempotency_key.is_empty();
             if gated && self.gate.check(&event.idempotency_key).await? {
                 report.skipped_duplicate += 1;
@@ -362,31 +480,84 @@ impl OutboxPump {
                 Some(tenant) => self.listeners.for_event(tenant, &event.event),
                 None => self.listeners.for_event_global(&event.event),
             };
-            let mut ok = true;
-            for listener in listeners {
+            if blocked_streams.contains(&stream) {
+                report.blocked += 1;
+                tracing::warn!(
+                    event = %event.event,
+                    topic = %event.topic,
+                    "strict ordering: event blocked behind an earlier failed event in the stream"
+                );
+                continue;
+            }
+            let mut pending_failure = false;
+            let mut strict_pending_failure = false;
+            for (idx, listener) in listeners.iter().enumerate() {
+                if self.listener_terminal(event.id, idx) {
+                    continue;
+                }
                 if let Err(e) = listener.dispatch(event).await {
                     tracing::warn!(
                         event = %event.event,
                         handler = %listener.spec.handler,
                         listener_error = %e.public_message,
-                        "listener failed; event stays unpublished for redelivery"
+                        "listener failed"
                     );
-                    ok = false;
+                    match self.record_listener_failure(
+                        event.id,
+                        idx,
+                        listener.spec.delivery,
+                        listener.spec.retry_max,
+                    ) {
+                        FailureDisposition::Pending => {
+                            pending_failure = true;
+                            if listener.spec.ordering == Ordering::Strict {
+                                strict_pending_failure = true;
+                            }
+                        }
+                        FailureDisposition::Terminal { dead_lettered } => {
+                            if dead_lettered {
+                                report.dead_lettered += 1;
+                                tracing::error!(
+                                    event = %event.event,
+                                    handler = %listener.spec.handler,
+                                    "listener exhausted retry_max; event dead-lettered"
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    self.record_listener_success(event.id, idx);
                 }
             }
-            if ok {
-                if gated {
-                    self.gate.mark_done(&event.idempotency_key).await?;
-                }
-                done.push(event.id);
-                report.dispatched += 1;
-            } else {
+            if pending_failure {
                 report.failed += 1;
                 report.failed_events.push(event.id);
+                if strict_pending_failure {
+                    blocked_streams.insert(stream);
+                }
+                continue;
             }
+            // No listener is pending redelivery: every listener either
+            // succeeded, failed at-most-once, or exhausted its retry budget.
+            // A terminal failure still counts the event as failed, but the row
+            // is marked published so the pump stops retrying it (the store has
+            // no dead-letter state yet).
+            if self.event_had_terminal_failure(event.id) {
+                report.failed += 1;
+                report.failed_events.push(event.id);
+            } else {
+                report.dispatched += 1;
+            }
+            if gated {
+                self.gate.mark_done(&event.idempotency_key).await?;
+            }
+            done.push(event.id);
         }
         if !done.is_empty() {
             self.store.mark_published(&done).await?;
+            for id in &done {
+                self.clear_event_state(*id);
+            }
         }
         Ok(report)
     }

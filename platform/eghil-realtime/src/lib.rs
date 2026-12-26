@@ -82,7 +82,17 @@ impl BroadcastHub {
 
     /// Publish to a channel; returns how many live receivers got it.
     pub fn publish(&self, event: RealtimeEvent) -> usize {
-        self.sender(&event.channel).send(event).unwrap_or_default()
+        let mut map = self.channels.lock().unwrap();
+        prune_empty_channels(&mut map);
+        let channel = event.channel.clone();
+        let Some(sender) = map.get(&channel) else {
+            return 0;
+        };
+        let sent = sender.send(event).unwrap_or_default();
+        if sent == 0 {
+            map.remove(&channel);
+        }
+        sent
     }
 
     /// Publish helper with the clock injected.
@@ -102,15 +112,24 @@ impl BroadcastHub {
     }
 
     pub fn channel_count(&self) -> usize {
-        self.channels.lock().unwrap().len()
+        let mut map = self.channels.lock().unwrap();
+        prune_empty_channels(&mut map);
+        map.len()
     }
 
     fn sender(&self, channel: &str) -> broadcast::Sender<RealtimeEvent> {
         let mut map = self.channels.lock().unwrap();
+        prune_empty_channels(&mut map);
         map.entry(channel.to_string())
             .or_insert_with(|| broadcast::channel(CHANNEL_CAPACITY).0)
             .clone()
     }
+}
+
+/// Drop channel entries whose last receiver has gone, so the hub does not
+/// grow without bound as one-off channels are subscribed and abandoned.
+fn prune_empty_channels(map: &mut HashMap<String, broadcast::Sender<RealtimeEvent>>) {
+    map.retain(|_, sender| sender.receiver_count() > 0);
 }
 
 /// Identity of one subscriber on a `presence-*` channel (runtime-supplied:
@@ -122,15 +141,25 @@ pub struct PresenceMember {
     pub display_name: String,
 }
 
+/// One roster entry: member identity plus how many live connections that
+/// member currently holds on the channel (refcounted per connection).
+#[derive(Debug, Clone)]
+struct PresenceSlot {
+    member: PresenceMember,
+    connections: usize,
+}
+
 /// Wave 6 P7 presence roster (19-PARITY "Presence channels"): which
 /// authenticated members sit on a `presence-<name>` channel right now.
 /// Join/leave are transport-agnostic; `presence.join`/`presence.leave`
 /// events broadcast through the SAME hub subscribers listen on. One instance
 /// per boot is shared between the subscription path and the members
-/// endpoint (`GET /api/v1/broadcast/members`).
+/// endpoint (`GET /api/v1/broadcast/members`). Connections are refcounted per
+/// member id so multiple sockets for one member keep the roster entry alive
+/// until the last disconnects.
 #[derive(Clone, Default)]
 pub struct PresenceHub {
-    members: Arc<Mutex<HashMap<String, Vec<PresenceMember>>>>,
+    members: Arc<Mutex<HashMap<String, Vec<PresenceSlot>>>>,
 }
 
 impl PresenceHub {
@@ -138,42 +167,54 @@ impl PresenceHub {
         Self::default()
     }
 
-    /// Register a member (idempotent per id within a channel). Returns
-    /// `true` when the roster actually changed — the caller then broadcasts
-    /// `presence.join`.
+    /// Register one connection for `member` on `channel`. Returns `true` only
+    /// when the member newly appears on the roster (0 -> 1 connections) — the
+    /// caller then broadcasts `presence.join`. Additional connections for the
+    /// same member increment the refcount without re-broadcasting.
     pub fn join(&self, channel: &str, member: PresenceMember) -> bool {
         let mut map = self.members.lock().unwrap();
         let roster = map.entry(channel.to_string()).or_default();
-        if roster.iter().any(|m| m.id == member.id) {
+        if let Some(slot) = roster.iter_mut().find(|s| s.member.id == member.id) {
+            slot.connections += 1;
             return false;
         }
-        roster.push(member);
+        roster.push(PresenceSlot {
+            member,
+            connections: 1,
+        });
         true
     }
 
-    /// Remove a member; returns `true` when it was present — the caller
-    /// then broadcasts `presence.leave`.
+    /// Remove one connection for `member_id`. Returns `true` only when the
+    /// last connection left and the member was removed from the roster — the
+    /// caller then broadcasts `presence.leave`. Idempotent for unknown ids.
     pub fn leave(&self, channel: &str, member_id: &str) -> bool {
         let mut map = self.members.lock().unwrap();
         let Some(roster) = map.get_mut(channel) else {
             return false;
         };
-        let before = roster.len();
-        roster.retain(|m| m.id != member_id);
-        let removed = roster.len() != before;
+        let Some(index) = roster.iter().position(|s| s.member.id == member_id) else {
+            return false;
+        };
+        if roster[index].connections > 1 {
+            roster[index].connections -= 1;
+            return false;
+        }
+        roster.remove(index);
         if roster.is_empty() {
             map.remove(channel);
         }
-        removed
+        true
     }
 
-    /// Current roster (copy — the caller serializes the wire shape).
+    /// Current roster (copy — the caller serializes the wire shape). Each
+    /// member appears once regardless of its connection count.
     pub fn members(&self, channel: &str) -> Vec<PresenceMember> {
         self.members
             .lock()
             .unwrap()
             .get(channel)
-            .cloned()
+            .map(|roster| roster.iter().map(|slot| slot.member.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -401,14 +442,39 @@ pub async fn ws_handler(
         .filter(|_| is_presence_channel(&channel))
         .cloned();
     ws.on_upgrade(move |socket| async move {
-        if let Some(member) = member.as_ref() {
+        // Join through an RAII guard: whatever ends the upgraded task
+        // (normal close, error, cancellation, panic), Drop leaves presence.
+        let _guard = joined.as_ref().map(|member| {
             presence_join(&state, &channel, member);
-        }
+            PresenceSessionGuard {
+                state: state.clone(),
+                channel: channel.clone(),
+                member_id: member.id.clone(),
+                display_name: member.display_name.clone(),
+            }
+        });
         ws_session(state.hub.clone(), channel.clone(), socket).await;
-        if let Some(member) = joined.as_ref() {
-            presence_leave(&state, &channel, &member.id, &member.display_name);
-        }
     })
+}
+
+/// RAII scope for one WebSocket presence connection: leaving the roster is
+/// guaranteed when the upgraded session task ends.
+struct PresenceSessionGuard {
+    state: RealtimeState,
+    channel: String,
+    member_id: String,
+    display_name: String,
+}
+
+impl Drop for PresenceSessionGuard {
+    fn drop(&mut self) {
+        presence_leave(
+            &self.state,
+            &self.channel,
+            &self.member_id,
+            &self.display_name,
+        );
+    }
 }
 
 async fn ws_session(hub: BroadcastHub, channel: String, mut socket: WebSocket) {
@@ -510,6 +576,35 @@ mod tests {
             OffsetDateTime::now_utc(),
         );
         assert_eq!(delivered, 0);
+        assert_eq!(
+            hub.channel_count(),
+            0,
+            "publishing to an absent channel must not create an entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_prunes_channels_when_the_last_receiver_drops() {
+        let hub = BroadcastHub::new();
+        let rx = hub.subscribe("global:ephemeral");
+        assert_eq!(hub.channel_count(), 1);
+        let rx2 = hub.subscribe("global:ephemeral");
+        assert_eq!(hub.channel_count(), 1, "same channel reuses one entry");
+
+        drop(rx);
+        assert_eq!(hub.channel_count(), 1, "one receiver still holds it");
+        drop(rx2);
+        assert_eq!(hub.channel_count(), 0, "zero-receiver channel pruned");
+        assert_eq!(
+            hub.publish_value(
+                "global:ephemeral",
+                "ping",
+                serde_json::json!(null),
+                OffsetDateTime::now_utc(),
+            ),
+            0
+        );
+        assert_eq!(hub.channel_count(), 0);
     }
 
     #[test]
@@ -626,10 +721,11 @@ mod tests {
         assert!(payload.contains("deploy"), "frame payload: {payload}");
     }
 
-    /// Wave 6 P7: the roster is idempotent per member id, drops empty
-    /// channels, and never leaks anything but the runtime-supplied identity.
+    /// Wave 6 P7: the roster refcounts connections per member id — a second
+    /// connection for the same member keeps the member present until the last
+    /// connection leaves, and only the first join/last leave change the roster.
     #[test]
-    fn presence_roster_join_leave_is_idempotent() {
+    fn presence_roster_refcounts_multiple_connections_per_member() {
         let presence = PresenceHub::new();
         let member = PresenceMember {
             id: "p1".into(),
@@ -638,11 +734,20 @@ mod tests {
         assert!(presence.join("presence-lobby", member.clone()));
         assert!(
             !presence.join("presence-lobby", member.clone()),
-            "a duplicate join changes nothing"
+            "a second connection does not change the roster"
         );
         assert_eq!(presence.member_count("presence-lobby"), 1);
         assert_eq!(presence.members("presence-lobby"), vec![member.clone()]);
-        assert!(presence.leave("presence-lobby", "p1"));
+        assert!(
+            !presence.leave("presence-lobby", "p1"),
+            "first disconnect keeps the member connected"
+        );
+        assert_eq!(presence.member_count("presence-lobby"), 1);
+        assert_eq!(presence.members("presence-lobby"), vec![member.clone()]);
+        assert!(
+            presence.leave("presence-lobby", "p1"),
+            "last disconnect removes the member"
+        );
         assert!(
             !presence.leave("presence-lobby", "p1"),
             "leave is idempotent"
@@ -650,6 +755,87 @@ mod tests {
         assert_eq!(presence.member_count("presence-lobby"), 0);
         assert!(presence.members("presence-lobby").is_empty());
         assert!(presence.members("presence-elsewhere").is_empty());
+    }
+
+    /// Multiple WS connections for the same member share a presence entry;
+    /// closing one keeps the member present, closing the last leaves.
+    #[tokio::test]
+    async fn ws_presence_refcounts_connections_and_drop_guard_leaves() {
+        struct StubAuthorizer;
+        impl ChannelAuthorizer for StubAuthorizer {
+            fn authorize(
+                &self,
+                _channel: &str,
+                token: Option<&str>,
+            ) -> Result<PresenceMember, AppError> {
+                match token {
+                    Some("good") => Ok(PresenceMember {
+                        id: "p1".into(),
+                        display_name: "ada@example.com".into(),
+                    }),
+                    _ => Err(AppError::unauthenticated()),
+                }
+            }
+        }
+
+        let presence = Arc::new(PresenceHub::new());
+        let app = realtime_router_authorized(
+            BroadcastHub::new(),
+            presence.clone(),
+            Arc::new(StubAuthorizer),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        async fn connect(
+            addr: std::net::SocketAddr,
+        ) -> tokio::net::TcpStream {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET /realtime/ws?channel=presence-lobby&token=good HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let n = stream.read(&mut buf).await.unwrap();
+            let handshake = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                handshake.starts_with("HTTP/1.1 101"),
+                "handshake was: {handshake}"
+            );
+            stream
+        }
+
+        async fn wait_for_count(presence: &PresenceHub, expected: usize) {
+            for _ in 0..100 {
+                if presence.member_count("presence-lobby") == expected {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                presence.member_count("presence-lobby"),
+                expected,
+                "presence roster did not converge"
+            );
+        }
+
+        let first = connect(addr).await;
+        wait_for_count(&presence, 1).await;
+        let second = connect(addr).await;
+        wait_for_count(&presence, 1).await;
+
+        drop(first);
+        // Still connected through the second socket.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(presence.member_count("presence-lobby"), 1);
+
+        drop(second);
+        wait_for_count(&presence, 0).await;
+        assert!(presence.members("presence-lobby").is_empty());
     }
 
     /// Wave 6 P7: the authorized transport refuses connects without the

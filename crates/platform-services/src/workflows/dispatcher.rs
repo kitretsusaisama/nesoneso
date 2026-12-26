@@ -19,13 +19,13 @@ use uuid::Uuid;
 
 use super::contracts::{
     validate_lease_ttl, AttemptId, DefinitionReference, DurableWorkflowExecutionLeaseStore,
-    EffectId, EffectKind, EffectRequestDigest, FailureClass, HandlerKey,
-    OutcomeCertainty, RunGeneration, StepAttemptIntent, StepAttemptRecord,
-    StepAttemptState, StepAttemptStore, StepCompletionCommit, StepId, WakeupReason, WorkerId,
-    WorkflowCheckpointRecord, WorkflowCheckpointStore, WorkflowDefinitionManifest,
-    WorkflowDefinitionRegistry, WorkflowEventType, WorkflowInstanceId,
-    WorkflowInstanceRecord, WorkflowLease, WorkflowPortError, WorkflowRepository, WorkflowScope,
-    WorkflowWakeup, MAX_RETRY_DELAY_MS, MAX_STEPS_PER_WORKFLOW,
+    EffectId, EffectKind, EffectRequestDigest, FailureClass, HandlerKey, OutcomeCertainty,
+    RunGeneration, StepAttemptIntent, StepAttemptRecord, StepAttemptState, StepAttemptStore,
+    StepCompletionCommit, StepId, WakeupReason, WorkerId, WorkflowCheckpointRecord,
+    WorkflowCheckpointStore, WorkflowDefinitionManifest, WorkflowDefinitionRegistry,
+    WorkflowEventType, WorkflowInstanceId, WorkflowInstanceRecord, WorkflowLease,
+    WorkflowPortError, WorkflowRepository, WorkflowScope, WorkflowWakeup, MAX_RETRY_DELAY_MS,
+    MAX_STEPS_PER_WORKFLOW,
 };
 use super::state_machine::WorkflowState;
 
@@ -1253,4 +1253,3 @@ mod tests {
         );
     }
 }
-

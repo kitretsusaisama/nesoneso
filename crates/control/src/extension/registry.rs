@@ -70,12 +70,13 @@ impl EnterpriseExtensionRegistry {
             package.manifest.version,
         );
         if let Some(existing) = self.packages.get(&key) {
-            if existing.manifest.package_digest != package.manifest.package_digest {
-                return Err(ExtensionError::SignatureVerificationFailed(format!(
-                    "Package immutability violation: version {} for '{}' already published with different digest",
-                    package.manifest.version, package.manifest.extension_id
-                )));
+            if existing == &package {
+                return Ok(());
             }
+            return Err(ExtensionError::SignatureVerificationFailed(format!(
+                "Package immutability violation: version {} for '{}' is already published with different digest or metadata",
+                package.manifest.version, package.manifest.extension_id
+            )));
         }
 
         self.packages.insert(key, package);

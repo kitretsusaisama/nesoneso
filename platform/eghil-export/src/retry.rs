@@ -28,13 +28,17 @@ impl Default for RetryPolicy {
 impl RetryPolicy {
     /// Backoff before attempt `n` (0-based retry index).
     pub fn backoff_for(&self, retry_index: u32) -> Duration {
-        let mut ms = self.initial_backoff.as_millis() as u64 * 2u64.saturating_pow(retry_index);
-        ms = ms.min(self.max_backoff.as_millis() as u64);
+        let max_ms = self.max_backoff.as_millis().min(u64::MAX as u128) as u64;
+        let initial_ms = self.initial_backoff.as_millis().min(u64::MAX as u128) as u64;
+        let factor = 2u64.saturating_pow(retry_index);
+        let mut ms = initial_ms.saturating_mul(factor).min(max_ms);
         if self.jitter && ms > 1 {
             // Cheap deterministic-ish jitter: quarter-swing based on attempt.
             let swing = ms / 4;
-            let offset = (retry_index as u64 * 37) % (2 * swing + 1);
+            let span = swing.saturating_mul(2).saturating_add(1);
+            let offset = (retry_index as u64 * 37) % span;
             ms = ms.saturating_sub(swing).saturating_add(offset);
+            ms = ms.min(max_ms);
         }
         Duration::from_millis(ms)
     }
@@ -86,6 +90,11 @@ mod tests {
         assert_eq!(p.backoff_for(1), Duration::from_millis(200));
         assert_eq!(p.backoff_for(2), Duration::from_millis(400));
         assert_eq!(p.backoff_for(3), Duration::from_millis(400));
+        assert_eq!(
+            p.backoff_for(u32::MAX),
+            Duration::from_millis(400),
+            "overflowing exponent must clamp to max_backoff, not panic"
+        );
     }
 
     #[test]

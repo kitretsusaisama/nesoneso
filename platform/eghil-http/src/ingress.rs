@@ -593,7 +593,13 @@ fn is_api_version(version: &str) -> bool {
 }
 
 fn safe_header_fragment(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 1024 && value.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    // Placed inside `<...>; rel="successor-version"` on the link header, so
+    // angle brackets, quotes, separators and spaces must not appear verbatim.
+    !value.is_empty()
+        && value.len() <= 1024
+        && value
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'<' | b'>' | b'"' | b',' | b';'))
 }
 
 fn valid_http_date(value: &str) -> bool {
@@ -674,7 +680,8 @@ pub(crate) async fn ingress_fn(
             }
             if let Some(successor) = &deprecation.successor {
                 if let Ok(value) = format!("<{successor}>; rel=\"successor-version\"").parse() {
-                    response.headers_mut().insert(header::LINK, value);
+                    // Append: a handler may already have emitted its own Link.
+                    response.headers_mut().append(header::LINK, value);
                 }
             }
             if let Ok(value) = deprecation.deprecated.parse() {
@@ -853,5 +860,14 @@ mod tests {
         assert!(policy.validate().is_ok());
         policy.deprecated.get_mut("v1").unwrap().sunset = Some("not-a-date".into());
         assert!(policy.validate().is_err());
+
+        policy.deprecated.get_mut("v1").unwrap().sunset =
+            Some("Wed, 21 Oct 2026 07:28:00 GMT".into());
+        policy.deprecated.get_mut("v1").unwrap().successor =
+            Some("/api/v2\">; rel=\"evil".into());
+        assert!(
+            policy.validate().is_err(),
+            "header delimiters must be refused in the successor URL"
+        );
     }
 }

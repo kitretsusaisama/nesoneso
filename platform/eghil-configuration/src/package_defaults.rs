@@ -18,13 +18,13 @@ use eghil_foundation::AppError;
 
 use crate::{schema_violations, CONFIG_SCHEMA_CODE};
 
-/// Merge every indexed package's `[config]` defaults under `file_raw`.
-/// No index (or no `[config]` sections) returns the file untouched.
-pub(crate) fn apply(config_path: &Path, file_raw: String) -> Result<String, AppError> {
+/// Load every indexed package's `[config]` defaults (manifest under published
+/// copy, first indexed package wins). `None` when no package contributes any.
+pub(crate) fn defaults_for(config_path: &Path) -> Result<Option<toml::Value>, AppError> {
     // The config file lives at <root>/config/<file>.toml by convention;
     // the package index sits at <root>/packages.toml beside config/.
     let Some(root) = config_path.parent().and_then(|dir| dir.parent()) else {
-        return Ok(file_raw);
+        return Ok(None);
     };
     let index = eghil_registry::PackageIndex::load(root)
         .map_err(|e| AppError::validation(format!("package index: {e}")))?;
@@ -105,14 +105,9 @@ pub(crate) fn apply(config_path: &Path, file_raw: String) -> Result<String, AppE
         }
     }
     if !shipped {
-        return Ok(file_raw);
+        return Ok(None);
     }
-    let file: toml::Value = file_raw
-        .parse()
-        .map_err(|e| AppError::validation(format!("config parse failed: {e}")))?;
-    let merged = merge_file_over(&defaults, file);
-    toml::to_string(&merged)
-        .map_err(|e| AppError::validation(format!("config merge serialize: {e}")))
+    Ok(Some(defaults))
 }
 
 /// Across packages the FIRST indexed entry wins: an existing key is never

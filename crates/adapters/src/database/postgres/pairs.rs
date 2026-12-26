@@ -349,7 +349,16 @@ where
     A::Connection: std::ops::DerefMut<Target = sqlx::PgConnection>,
 {
     let scanned = scan_pairs(root)?;
-    apply_selected(acquire, &scanned, &scanned, None).await
+    let mut conn = acquire
+        .acquire()
+        .await
+        .map_err(|e| AppError::persistence(format!("pair migrations: begin run: {e}")))?;
+    super::acquire_migration_lock(&mut *conn).await?;
+    let outcome = apply_selected(&mut *conn, &scanned, &scanned, None).await;
+    let released = super::release_migration_lock(&mut *conn).await;
+    let names = outcome?;
+    released?;
+    Ok(names)
 }
 
 /// Reconcile the legacy SQLx ledger once before the ordered mixed migration
@@ -478,6 +487,8 @@ where
         .acquire()
         .await
         .map_err(|e| AppError::persistence(format!("pair migrations: begin rollback: {e}")))?;
+    super::acquire_migration_lock(&mut *conn).await?;
+    let outcome: Result<Vec<String>, AppError> = async {
     install(&mut *conn).await?;
     // Reconcile successful pre-transition SQLx pair rows before deriving the
     // rollback order. Otherwise a pair whose DDL is present but whose new
@@ -622,6 +633,11 @@ where
         done.push(name);
     }
     Ok(done)
+    }.await;
+    let released = super::release_migration_lock(&mut *conn).await;
+    let names = outcome?;
+    released?;
+    Ok(names)
 }
 
 /// Revert every applied pair (`rollback` with the full-history sentinel).

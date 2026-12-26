@@ -50,14 +50,16 @@ pub fn diag(
 
 /// The configuration file this CLI reads for `app_dir`.
 ///
-/// Explicit wins: `EGHIL_CONFIG` (absolute or relative to the current
-/// directory), then the generated application's `config/app.toml`, then the
-/// repository's dev configs.
+/// Explicit wins: `EGHIL_CONFIG`/`EGHIL_CONFIG_PATH` (absolute or relative to
+/// the current directory), then the generated application's `config/app.toml`,
+/// then the repository's dev configs.
 pub fn config_path(app_dir: &Path) -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("EGHIL_CONFIG") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+    for var in ["EGHIL_CONFIG", "EGHIL_CONFIG_PATH"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
         }
     }
     for rel in ["config/app.toml", "config/dev.toml", "config/dev-mysql.toml"] {
@@ -266,6 +268,16 @@ fn cast(pool: &DbPool, expr: &str) -> String {
     }
 }
 
+/// Render a UUID-valued column as text. On MySQL the columns are BINARY(16),
+/// and `CAST(binary AS CHAR)` returns the 16 raw bytes rather than a UUID
+/// string, so render them as lowercase hex instead.
+fn cast_uuid(pool: &DbPool, expr: &str) -> String {
+    match pool {
+        DbPool::Postgres(_) => format!("CAST({expr} AS TEXT)"),
+        DbPool::MySql(_) => format!("LOWER(HEX({expr}))"),
+    }
+}
+
 fn host_from_url(url: &str) -> String {
     // scheme://user:pass@host:port/db -> host:port (password never rendered)
     let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
@@ -395,10 +407,40 @@ pub fn migrate_status(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic>
     })
 }
 
-pub fn migrate(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic> {
+pub fn migrate(app_dir: &Path, dry_run: bool) -> Result<CliOutput<Value>, CliDiagnostic> {
     let (cfg, _cfg_path) = load_config(app_dir)?;
     block_on(async move {
         let pool = connect(&cfg).await?;
+        if dry_run {
+            let applied_pairs = pool.applied_pair_names().await;
+            let applied_versions = pool.applied_single_versions().await;
+            let pairs = pair_names(app_dir, &pool)?;
+            let pair_versions: std::collections::HashSet<i64> = pairs
+                .iter()
+                .filter_map(|name| name.split_once('_')?.0.parse::<i64>().ok())
+                .collect();
+            let mut would_apply = Vec::new();
+            for (version, name) in single_migration_files(app_dir, &pool) {
+                if !pair_versions.contains(&version) && !applied_versions.contains(&version) {
+                    would_apply.push(name);
+                }
+            }
+            for name in pairs {
+                if !applied_pairs.contains(&name) {
+                    would_apply.push(name);
+                }
+            }
+            return Ok(CliOutput::ok(
+                "migrate",
+                true,
+                json!({
+                    "driver": pool.driver(),
+                    "status": "PLANNED",
+                    "applied": [],
+                    "would_apply": would_apply,
+                }),
+            ));
+        }
         let applied = match &pool {
             DbPool::Postgres(p) => adapters::database::postgres::run_migrations(p, app_dir).await,
             DbPool::MySql(p) => adapters::database::mysql::run_migrations(p, app_dir).await,
@@ -882,7 +924,7 @@ pub fn workflow_list(app_dir: &Path) -> Result<CliOutput<Value>, CliDiagnostic> 
             let query = format!(
                 "SELECT {}, workflow_id, state, {}, {} FROM platform_workflow_instances \
                  ORDER BY updated_at DESC LIMIT 100",
-                cast(&pool, "instance_id"),
+                cast_uuid(&pool, "instance_id"),
                 cast(&pool, "run_generation"),
                 cast(&pool, "updated_at"),
             );
@@ -1164,11 +1206,14 @@ pub fn worker_drain(
         } else {
             let count_sql = "SELECT COUNT(*) FROM jobs_queue WHERE status = 'running' AND claimed_by = $1";
             let count_sql_my = "SELECT COUNT(*) FROM jobs_queue WHERE status = 'running' AND claimed_by = ?";
+            // ck_jobs_queue_lease_state requires a non-running row to carry no
+            // lease deadline, so clearing the claim must clear lease_expires_at
+            // as well or every UPDATE is rejected by the CHECK constraint.
             let update_sql = "UPDATE jobs_queue SET status = 'pending', claimed_by = NULL, \
-                              claimed_at = NULL, available_at = now() \
+                              claimed_at = NULL, lease_expires_at = NULL, available_at = now() \
                               WHERE status = 'running' AND claimed_by = $1";
             let update_sql_my = "UPDATE jobs_queue SET status = 'pending', claimed_by = NULL, \
-                                 claimed_at = NULL, available_at = CURRENT_TIMESTAMP(6) \
+                                 claimed_at = NULL, lease_expires_at = NULL, available_at = CURRENT_TIMESTAMP(6) \
                                  WHERE status = 'running' AND claimed_by = ?";
             let result: Result<u64, sqlx::Error> = match (&pool, dry_run) {
                 (DbPool::Postgres(p), true) => sqlx::query_scalar::<_, i64>(count_sql)
@@ -1192,10 +1237,14 @@ pub fn worker_drain(
                     .await
                     .map(|r| r.rows_affected()),
             };
-            match result {
-                Ok(n) => released = n,
-                Err(error) => note = json!(format!("jobs_queue: {error}")),
-            }
+            released = result.map_err(|error| {
+                diag(
+                    "worker:drain failed",
+                    error.to_string(),
+                    "ERR_DATABASE_UNAVAILABLE",
+                    "inspect the database error and retry; no jobs were released",
+                )
+            })?;
         }
         Ok(CliOutput::ok(
             "worker:drain",
@@ -1369,7 +1418,7 @@ pub fn rollout_rollback(
             format!("no rollback checkpoint for {environment}"),
             format!("{}: {e}", checkpoint_path.display()),
             "ERR_NOT_FOUND",
-            "create one with `eghil promote` (writes storage/framework/promotion.checkpoint.json), or set EGHIL_ROLLBACK_CHECKPOINT",
+            "create storage/framework/promotion.checkpoint.json out of band, or set EGHIL_ROLLBACK_CHECKPOINT",
         )
     })?;
     let checkpoint: Value = serde_json::from_str(&raw).map_err(|e| {
@@ -1395,10 +1444,9 @@ pub fn rollout_rollback(
             }),
         ));
     }
-    // A checkpoint is restored by the promotion executor when `eghil rollback`
-    // runs; this command is the product-CLI entry point that validates the
-    // checkpoint is present, readable and names this environment. It reports
-    // the checkpoint it would restore and the exact command that restores it.
+    // A checkpoint is restored by the promotion/rollback workflow in
+    // `eghil-console`; this command validates that the checkpoint is present,
+    // readable and names this environment, and reports what it would restore.
     Ok(CliOutput::ok(
         "rollout:rollback",
         false,
@@ -1409,7 +1457,7 @@ pub fn rollout_rollback(
             "action": "restore_checkpoint",
             "status": "READY",
             "rollback_capacity_reserved": true,
-            "restore_command": "eghil rollback --checkpoint <path>",
+            "restore_command": "restore the checkpoint with the eghil-console promotion/rollback workflow",
         }),
     ))
 }
@@ -1741,7 +1789,7 @@ pub fn query_explain(app_dir: &Path, query_name: &str) -> Result<CliOutput<Value
             format!("invalid query target {query_name:?}"),
             "pass a table identifier (letters, digits, underscore, dot) or a SELECT statement",
             "ERR_INVALID_ARGUMENT",
-            "eghil query:explain returns",
+            "eghil query:explain notes  (or pass a SELECT statement)",
         ));
     };
     let (cfg, _cfg_path) = load_config(app_dir)?;
@@ -1802,7 +1850,7 @@ pub fn lineage_trace(app_dir: &Path, artifact_id: &str) -> Result<CliOutput<Valu
                 }
                 DbPool::MySql(p) => {
                     sqlx::query_as(
-                        "SELECT CAST(id AS CHAR), action, resource, outcome, CAST(at AS CHAR) \
+                        "SELECT LOWER(HEX(id)), action, resource, outcome, CAST(at AS CHAR) \
                          FROM audit_records \
                          WHERE resource = ? OR LOWER(HEX(id)) = ? \
                          ORDER BY at DESC LIMIT 50",
@@ -1842,8 +1890,8 @@ pub fn lineage_trace(app_dir: &Path, artifact_id: &str) -> Result<CliOutput<Valu
                 }
                 DbPool::MySql(p) => {
                     sqlx::query_as(
-                        "SELECT CAST(id AS CHAR), resource_type, \
-                         COALESCE(CAST(resource_id AS CHAR), ''), CAST(sequence AS CHAR), \
+                        "SELECT LOWER(HEX(id)), resource_type, \
+                         COALESCE(LOWER(HEX(resource_id)), ''), CAST(sequence AS CHAR), \
                          command, CAST(at AS CHAR) \
                          FROM delta_stones \
                          WHERE resource_type = ? OR LOWER(HEX(resource_id)) = ? \

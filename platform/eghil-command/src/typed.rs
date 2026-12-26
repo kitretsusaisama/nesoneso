@@ -27,6 +27,13 @@ pub trait TypedInput: Sized + Send + 'static {
 /// Typed response boundary: business result -> wire JSON.
 pub trait TypedOutput: Sized + Send + 'static {
     fn into_value(self) -> Value;
+
+    /// Fallible serialization used by [`TypedHandler`]; the default defers
+    /// to [`TypedOutput::into_value`]. Implementors that can fail should
+    /// override it so a serialization error is an error, not `null`.
+    fn try_into_value(self) -> Result<Value, AppError> {
+        Ok(self.into_value())
+    }
 }
 
 /// Parse-only typed boundary: serde shape check, no extra validation.
@@ -50,6 +57,11 @@ where
 {
     fn into_value(self) -> Value {
         serde_json::to_value(&self.0).unwrap_or(Value::Null)
+    }
+
+    fn try_into_value(self) -> Result<Value, AppError> {
+        serde_json::to_value(self.0)
+            .map_err(|e| AppError::internal(format!("response serialization failed: {e}")))
     }
 }
 
@@ -122,7 +134,7 @@ where
             Err(err) => return Box::pin(async move { Err(err) }),
         };
         let outcome = (self.handler)(ctx, parsed, unit);
-        Box::pin(async move { outcome.await.map(TypedOutput::into_value) })
+        Box::pin(async move { outcome.await.and_then(|out| out.try_into_value()) })
     }
 }
 
@@ -270,5 +282,24 @@ mod tests {
     fn json_output_serializes() {
         let out = Json(EchoOut { echoed: "x".into() });
         assert_eq!(out.into_value(), serde_json::json!({ "echoed": "x" }));
+    }
+
+    struct FailingOut;
+
+    impl serde::Serialize for FailingOut {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("cannot serialize"))
+        }
+    }
+
+    #[test]
+    fn json_output_serialization_failure_is_an_error_not_null() {
+        let error = Json(FailingOut)
+            .try_into_value()
+            .expect_err("serialization failure must surface as an error");
+        assert_eq!(error.code, codes::INTERNAL);
     }
 }

@@ -97,11 +97,25 @@ pub fn is_secret_field(field: &str) -> bool {
 }
 
 pub fn is_pii_field(field: &str) -> bool {
-    let lower = field.to_ascii_lowercase();
+    if is_phi_field(field) {
+        return true;
+    }
+    let words = words_of(field);
     DEFAULT_PII_FIELDS
         .iter()
-        .any(|s| lower == *s || lower.ends_with(s))
-        || is_phi_field(field)
+        .any(|phrase| matches_phrase(&words, phrase))
+}
+
+/// Whether the phrase's `_`-separated words appear as a contiguous sequence
+/// of whole words in `words` (so `dateOfBirth` matches `date_of_birth`, but
+/// `filename` does not match `name`).
+fn matches_phrase(words: &[String], phrase: &str) -> bool {
+    let target: Vec<&str> = phrase.split('_').collect();
+    !target.is_empty()
+        && target.len() <= words.len()
+        && words
+            .windows(target.len())
+            .any(|window| window.iter().map(String::as_str).eq(target.iter().copied()))
 }
 
 /// True when `field` names protected health information (MNC-042).
@@ -212,5 +226,28 @@ mod tests {
     fn a_phi_field_escalates_the_classification() {
         let m = json!({"patient": "Jane Doe"}).as_object().unwrap().clone();
         assert_eq!(classify_fields(&m), Sensitivity::Sensitive);
+    }
+
+    #[test]
+    fn pii_matching_uses_whole_words_not_suffixes() {
+        assert!(is_pii_field("name"));
+        assert!(is_pii_field("user_name"));
+        assert!(is_pii_field("firstName"));
+        assert!(is_pii_field("date_of_birth"));
+        assert!(is_pii_field("dateOfBirth"));
+        assert!(is_pii_field("email"));
+        assert!(!is_pii_field("filename"));
+        assert!(!is_pii_field("username"));
+        assert!(!is_pii_field("hostname"));
+
+        for key in ["filename", "username", "hostname"] {
+            let mut m = serde_json::Map::new();
+            m.insert(key.to_string(), json!("x"));
+            assert_eq!(
+                classify_fields(&m),
+                Sensitivity::Internal,
+                "{key} is not PII"
+            );
+        }
     }
 }

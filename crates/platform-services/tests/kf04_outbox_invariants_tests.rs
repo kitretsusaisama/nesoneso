@@ -304,6 +304,57 @@ async fn lease_renewal_extends_fenced_owner_and_preserves_token() {
 }
 
 #[tokio::test]
+async fn expired_delivery_lease_is_not_directly_reclaimed_before_recovery() {
+    let store = InMemoryOutboxStore::new();
+    let record = OutboxRecord::new(
+        "kf04-no-direct-reclaim",
+        Some("t1".into()),
+        "test.event",
+        json!({}),
+        1000,
+    );
+    let id = record.id;
+    store.enqueue_record(record).await.unwrap();
+
+    let first = store
+        .claim_batch("relay-a", 1000, 1, None, 1000)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let old_token = first[0].lease_token.unwrap();
+
+    // After expiry, a delivery claim must NOT take the Leased row directly.
+    assert!(store
+        .claim_batch("relay-b", 1000, 1, None, 2000)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store.get_record(id).unwrap().delivery_status,
+        DeliveryStatus::Leased
+    );
+
+    // Recovery routes it through Indeterminate, never straight back to Pending.
+    assert_eq!(store.recover_expired_leases(2000).await.unwrap(), 1);
+    assert_eq!(
+        store.get_record(id).unwrap().delivery_status,
+        DeliveryStatus::Indeterminate
+    );
+    assert!(store
+        .claim_batch("relay-c", 1000, 1, None, 3000)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let reconciliation = store
+        .claim_indeterminate_batch("reconciler", 1000, 1, None, 3000)
+        .await
+        .unwrap();
+    assert_eq!(reconciliation.len(), 1);
+    assert_ne!(reconciliation[0].lease_token, Some(old_token));
+}
+
+#[tokio::test]
 async fn expired_delivery_lease_is_indeterminate_not_automatically_retried() {
     let store = InMemoryOutboxStore::new();
     let record = OutboxRecord::new(

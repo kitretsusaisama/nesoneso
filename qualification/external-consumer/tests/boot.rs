@@ -111,35 +111,14 @@ async fn a_missing_application_root_refuses_preparation() {
     );
 }
 
-/// The configuration trap, pinned.
-///
-/// `Eghil::configuration`'s doc comment says "the path to the configuration file
-/// **or directory**", and `docs/APP-AUTHORING.md` §1 says a missing path falls
-/// back to defaults. The implementation does neither for a directory: it hands
-/// the path to `PlatformConfig::load`, which calls `std::fs::read_to_string` and
-/// therefore needs a file.
-///
-/// This test would start failing the day `configuration()` learns to take a
-/// directory — which is the point: the trap is documented as *observed
-/// behaviour*, not as an opinion, and the day it is fixed this test says so.
+/// The configuration directory resolves to `app.toml` (then `dev.toml`) inside it,
+/// matching the builder contract documented on `Eghil::configuration`.
 #[tokio::test]
-async fn the_configuration_directory_does_not_load() {
-    let result = Eghil::app("external-consumer")
+async fn the_configuration_directory_resolves_to_app_toml() {
+    let prepared = Eghil::app("external-consumer")
         .configuration(eghil_external_consumer::CONFIG_DIR)
         .prepare()
-        .await;
-
-    let error = match result {
-        Ok(_) => panic!(
-            "`.configuration(\"config\")` accepted a DIRECTORY; the trap documented in \
-             README.md is fixed and this fixture's config path must be revisited"
-        ),
-        Err(error) => error,
-    };
-
-    // The refusal names the path it could not read, so an operator can act on it.
-    assert!(
-        error.to_string().contains("config"),
-        "the refusal should name the path it failed to load: {error}"
-    );
+        .await
+        .expect("`.configuration(\"config\")` must resolve config/app.toml");
+    assert_eq!(prepared.name(), "external-consumer");
 }

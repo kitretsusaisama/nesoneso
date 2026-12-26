@@ -34,7 +34,10 @@ async fn test_tenant_kill_switch_lifecycle() {
     assert!(err.message.contains("Suspected credential compromise"));
 
     // 3. Reactivate tenant after clearance
-    registry.reactivate_tenant(tenant_id).await;
+    registry
+        .reactivate_tenant(tenant_id)
+        .await
+        .expect("Suspended tenant can be reactivated");
     assert_eq!(registry.get_status(tenant_id).await, TenantStatus::Active);
     assert!(registry.assert_tenant_active(tenant_id).await.is_ok());
 
@@ -50,6 +53,29 @@ async fn test_tenant_kill_switch_lifecycle() {
         .await
         .expect_err("Terminated tenant assertion must fail");
     assert_eq!(term_err.code, "TENANT_TERMINATED");
+
+    // A terminated tenant cannot be reactivated back to Active.
+    let err = registry
+        .reactivate_tenant(tenant_id)
+        .await
+        .expect_err("Terminated tenant cannot be reactivated");
+    assert_eq!(err.code, "TENANT_TERMINATED");
+    assert!(matches!(
+        registry.get_status(tenant_id).await,
+        TenantStatus::Terminated { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_reactivating_suspended_tenant_restores_active() {
+    let registry = TenantKillSwitchRegistry::new();
+    let tenant = TenantId::new();
+    registry.suspend_tenant(tenant, "temporary").await;
+    registry
+        .reactivate_tenant(tenant)
+        .await
+        .expect("Suspended -> Active must succeed");
+    assert_eq!(registry.get_status(tenant).await, TenantStatus::Active);
 }
 
 #[tokio::test]

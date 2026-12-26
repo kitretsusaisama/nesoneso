@@ -322,11 +322,19 @@ impl TrustRoot {
             .iter_mut()
             .find(|key| key.key_id == old_key_id)
             .ok_or_else(|| AttestationError::UntrustedKey(old_key_id.to_string()))?;
-        if let KeyStatus::Revoked { reason, .. } = &old.status {
-            return Err(AttestationError::RevokedKey {
-                key_id: old_key_id.to_string(),
-                reason: reason.clone(),
-            });
+        match &old.status {
+            KeyStatus::Revoked { reason, .. } => {
+                return Err(AttestationError::RevokedKey {
+                    key_id: old_key_id.to_string(),
+                    reason: reason.clone(),
+                });
+            }
+            KeyStatus::Retired { .. } => {
+                return Err(AttestationError::InvalidKey(format!(
+                    "key {old_key_id:?} is already retired and cannot be rotated again"
+                )));
+            }
+            KeyStatus::Active | KeyStatus::Rotating => {}
         }
         let added_epoch = parse_epoch(&new_key.added_at).map_err(AttestationError::InvalidKey)?;
         if added_epoch > retired_epoch {
@@ -484,7 +492,7 @@ impl ArtifactProvenanceVerifier {
             });
         }
         if let Some(expires_at) = &pinned_key.expires_at {
-            if created_epoch > parse_epoch(expires_at).map_err(AttestationError::InvalidKey)? {
+            if created_epoch >= parse_epoch(expires_at).map_err(AttestationError::InvalidKey)? {
                 return Err(AttestationError::KeyNotValidAt {
                     key_id: key_id.to_string(),
                     manifest_created_at: manifest.created_at_utc.clone(),
@@ -492,7 +500,7 @@ impl ArtifactProvenanceVerifier {
             }
         }
         if let KeyStatus::Retired { retired_at } = &pinned_key.status {
-            if created_epoch > parse_epoch(retired_at).map_err(AttestationError::InvalidKey)? {
+            if created_epoch >= parse_epoch(retired_at).map_err(AttestationError::InvalidKey)? {
                 return Err(AttestationError::KeyNotValidAt {
                     key_id: key_id.to_string(),
                     manifest_created_at: manifest.created_at_utc.clone(),
@@ -667,11 +675,13 @@ impl ArtifactProvenanceVerifier {
                 if !seen_keys.insert(key_id) {
                     continue;
                 }
-                let key = trust_root.get_key(key_id)?;
+                let Ok(key) = trust_root.get_key(key_id) else {
+                    continue;
+                };
                 if !key.roles.iter().any(|allowed| allowed == role) {
                     continue;
                 }
-                Self::verify_release_artifact(
+                match Self::verify_release_artifact(
                     manifest,
                     artifact_name,
                     artifact_bytes,
@@ -679,9 +689,20 @@ impl ArtifactProvenanceVerifier {
                     trust_root,
                     None,
                     None,
-                )?;
-                verified = true;
-                break;
+                ) {
+                    Ok(()) => {
+                        verified = true;
+                        break;
+                    }
+                    Err(
+                        AttestationError::BadSignature(_)
+                        | AttestationError::MissingSignature(_)
+                        | AttestationError::KeyNotValidAt { .. }
+                        | AttestationError::RevokedKey { .. }
+                        | AttestationError::UntrustedKey(_),
+                    ) => continue,
+                    Err(error) => return Err(error),
+                }
             }
             if !verified {
                 return Err(AttestationError::MissingSignature(format!(

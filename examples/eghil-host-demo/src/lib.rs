@@ -138,6 +138,20 @@ fn ops_public_flag(env_name: &str, default_open: bool) -> bool {
         .unwrap_or(default_open)
 }
 
+/// Map the configured cache driver to the registry name, rejecting a driver
+/// this build cannot actually construct before any activation is attempted.
+fn configured_cache_driver(
+    driver: eghil_config::CacheDriver,
+) -> Result<&'static str, String> {
+    match driver {
+        eghil_config::CacheDriver::Memory => Ok("memory"),
+        eghil_config::CacheDriver::Redis => Err(
+            "the cache driver `redis` is not available in this build: the Redis cache adapter is not wired; set [cache].driver = \"memory\""
+                .to_string(),
+        ),
+    }
+}
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cfg_path = std::env::var("EGHIL_CONFIG").unwrap_or_else(|_| "config/dev.toml".into());
     // B-29: interactive console mode (`eghil shell` spawns `eghil-demo --shell`).
@@ -703,23 +717,11 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     // The configured driver is activated: the activation builds it and
-    // installs it in the runtime holder.
-    let configured_driver = match cfg.cache().driver {
-        eghil_config::CacheDriver::Memory => "memory",
-        eghil_config::CacheDriver::Redis => {
-            // The shared driver NEEDS its endpoint: a deployment that
-            // selected it and gave no URL is refused rather than silently
-            // served a process-local cache.
-            if redis_url.is_none() {
-                return Err(
-                    "the cache driver is `redis` but no endpoint was configured \
-                     ([cache].redis_url or EGHIL_CACHE_REDIS_URL)"
-                        .to_string()
-                        .into(),
-                );
-            }
-            "redis"
-        }
+    // installs it in the runtime holder. A driver this build cannot construct
+    // is rejected before activation rather than registered as a fake recipe.
+    let configured_driver = match configured_cache_driver(cfg.cache().driver) {
+        Ok(name) => name,
+        Err(error) => return Err(error.into()),
     };
     cache_registry.activate(configured_driver).map_err(|e| {
         format!(
@@ -1272,7 +1274,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         mail: crate::mail::port_from(cfg.mail()).map_err(|error| error.public_message)?,
         uploads: crate::upload_routes::UploadPolicy::from_config(cfg.files()),
         // Row 20: identity + generation + digest for `/__runtime/status`.
-        runtime: crate::runtime_status::boot_status(&root, &platform_cfg),
+        runtime: crate::runtime_status::boot_status(&root, &platform_cfg)
+            .map_err(|error| format!("activation journal boot refused: {error}"))?,
         // C3 / MNC-037: modules promoted at runtime land here.
         wasm: std::sync::Arc::clone(&wasm_runtime),
         channels: broadcast_routes::resolve_channels(&graph),
@@ -1541,25 +1544,27 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                             ConfigPoll::Unchanged
                         },
                     );
-                    if route_reloader.artifact_changed() {
-                        if let Err(error) = route_reloader.refresh() {
-                            tracing::warn!(
-                                %error,
-                                "route artifact reload refused: keeping the current bundle"
-                            );
-                        }
-                    }
-                    // C3 / MNC-037: a promote rewrites the pins (and an
-                    // install the index) without touching the config file, so
-                    // the poller probes those two paths directly.
-                    if promote_reloader.artifact_changed() {
-                        if let Err(error) = promote_reloader.refresh() {
-                            tracing::warn!(
-                                %error,
-                                "wasm promote reload refused: keeping the current generations"
-                            );
-                        }
-                    }
+                }
+            }
+            // Route artifacts and wasm promote pins are independent of the
+            // config file; a malformed config edit must not stall their pickup.
+            if route_reloader.artifact_changed() {
+                if let Err(error) = route_reloader.refresh() {
+                    tracing::warn!(
+                        %error,
+                        "route artifact reload refused: keeping the current bundle"
+                    );
+                }
+            }
+            // C3 / MNC-037: a promote rewrites the pins (and an install the
+            // index) without touching the config file, so the poller probes
+            // those two paths directly.
+            if promote_reloader.artifact_changed() {
+                if let Err(error) = promote_reloader.refresh() {
+                    tracing::warn!(
+                        %error,
+                        "wasm promote reload refused: keeping the current generations"
+                    );
                 }
             }
         }
@@ -1848,8 +1853,8 @@ async fn shutdown_signal() {
 /// (nothing off-host can reach it). A **non-loopback** bind sends session
 /// cookies and PHI over the wire, so it is only allowed when a TLS-terminating
 /// proxy is declared in front of the process (`http.terminating_proxy = true`
-/// / `EGHIL_TERMINATING_PROXY=1`) — otherwise the boot refuses and points at the
-/// security doc. An unparseable address is left for the bind to reject.
+/// / `EGHIL_TERMINATING_PROXY=1`) — otherwise the boot refuses and explains the
+/// proxy option. An unparseable address is left for the bind to reject.
 pub fn ensure_transport_posture(listen: &str, terminating_proxy: bool) -> Result<(), String> {
     let Ok(addr) = listen.parse::<std::net::SocketAddr>() else {
         return Ok(()); // not an ip:port — let the bind surface the error
@@ -1861,8 +1866,7 @@ pub fn ensure_transport_posture(listen: &str, terminating_proxy: bool) -> Result
         "refusing to bind {listen}: a non-loopback address sends session cookies \
          and PHI in cleartext unless TLS terminates at an upstream proxy. Set \
          http.terminating_proxy = true (or EGHIL_TERMINATING_PROXY=1) if a proxy \
-         terminates TLS in front of this process, or bind a loopback address — \
-         see docs/rust/05-SECURITY-ISOLATION.md"
+         terminates TLS in front of this process, or bind a loopback address"
     ))
 }
 
@@ -3759,11 +3763,23 @@ mod config_poll_tests {
 /// built for.
 #[cfg(test)]
 mod cache_driver_tests {
-    use super::cache_driver::CacheDriverReloader;
+    use super::{cache_driver::CacheDriverReloader, configured_cache_driver};
     use eghil_caching::{CacheCapabilities, CacheDriver, CacheDriverRegistry, CachePort};
     use eghil_config::ConfigReloader;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn boot_cache_driver_validation_accepts_memory_and_rejects_unwired_redis() {
+        assert_eq!(
+            configured_cache_driver(eghil_config::CacheDriver::Memory).expect("memory supported"),
+            "memory"
+        );
+        let error = configured_cache_driver(eghil_config::CacheDriver::Redis)
+            .expect_err("redis is unwired in this build");
+        assert!(error.contains("redis"), "{error}");
+        assert!(error.contains("not wired"), "{error}");
+    }
 
     /// A store that remembers what it was asked to hold.
     #[derive(Default)]
@@ -4093,6 +4109,56 @@ fn install_wasm_modules(
 /// type in between keeps both crates pointing the way they already did.
 struct HubSink(std::sync::Arc<eghil_notifications::NotifyHub>);
 
+/// Notification produced by the counter module's `counter.changed` event.
+struct CounterChanged {
+    key: String,
+    old_value: serde_json::Value,
+    new_value: i64,
+    locale: Option<String>,
+}
+
+impl eghil_notifications::NotificationDef for CounterChanged {
+    fn type_key(&self) -> &str {
+        "counter.changed"
+    }
+
+    fn to_mail(&self) -> eghil_notifications::Mailable {
+        eghil_notifications::Mailable {
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            from: None,
+            reply_to: None,
+            subject: "notifications.counter_changed".into(),
+            text: Some("notifications.counter_changed".into()),
+            html: None,
+            headers: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    fn to_sms(&self) -> String {
+        "notifications.counter_changed".into()
+    }
+
+    fn to_push(&self) -> serde_json::Value {
+        serde_json::json!({ "signal": "counter.changed" })
+    }
+
+    fn to_database(&self) -> serde_json::Value {
+        serde_json::json!({
+            "key": self.key,
+            "old_value": self.old_value,
+            "new_value": self.new_value,
+            "locale": self.locale,
+        })
+    }
+
+    fn template(&self) -> Option<String> {
+        None
+    }
+}
+
 /// The registry that makes a module's event name mean something.
 ///
 /// A name nothing is registered under is a loud dispatch error, never a
@@ -4160,6 +4226,18 @@ fn notification_def_for(
                 locale,
             }))
         }
+        "counter.changed" => Ok(Box::new(CounterChanged {
+            key: field("key"),
+            old_value: payload
+                .get("old_value")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            new_value: payload
+                .get("new_value")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            locale,
+        })),
         other => Err(eghil_foundation::AppError::not_implemented(format!(
             "no notification is registered under the name {other}"
         ))),

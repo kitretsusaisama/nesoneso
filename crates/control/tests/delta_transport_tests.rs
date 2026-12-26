@@ -1,4 +1,4 @@
-//! Delta Transport & Distributed State Machine Tests (conformance/kdef-advanced-1000x-blueprint.md).
+//! Delta Transport & Distributed State Machine Tests (KDEF Wave 1).
 //!
 //! Verifies:
 //! - Domain 1 / KDEF-005: Bit-Flip Signature Verification Failure & Tamper Trapping
@@ -31,12 +31,17 @@ fn trust_for(keys: &[(&str, &SigningKey)]) -> TrustRoot {
     TrustRoot::from_toml(&raw).expect("the fixture trust root parses")
 }
 
-fn ack(node: &str, change_set_id: &str, target_rev: u64) -> NodePreparedAck {
+fn ack(
+    node: &str,
+    change_set_id: &str,
+    target_rev: u64,
+    checksum: [u8; 32],
+) -> NodePreparedAck {
     NodePreparedAck {
         node_id: node.into(),
         change_set_id: change_set_id.into(),
         target_rev,
-        checksum: [0u8; 32],
+        checksum,
         prepared: true,
         error: None,
     }
@@ -159,15 +164,16 @@ fn test_delta_two_phase_commit_quorum() {
         &signing,
         KEY_ID,
     );
+    let proposal_digest = envelope.sha256_digest;
     coordinator.propose(envelope).expect("Proposal accepted");
 
     let quorum_1 = coordinator
-        .receive_ack(ack("node-1", "cs-11", 11))
+        .receive_ack(ack("node-1", "cs-11", 11, proposal_digest))
         .expect("Ack processed");
     assert!(!quorum_1);
 
     let quorum_2 = coordinator
-        .receive_ack(ack("node-2", "cs-11", 11))
+        .receive_ack(ack("node-2", "cs-11", 11, proposal_digest))
         .expect("Ack processed");
     assert!(quorum_2);
 
@@ -176,6 +182,68 @@ fn test_delta_two_phase_commit_quorum() {
     assert_eq!(commit.epoch, 11);
     assert_eq!(commit.fence_token, 998877);
     assert_eq!(coordinator.current_epoch, 11);
+}
+
+#[test]
+fn test_delta_rejects_inactive_node_and_mismatched_ack_metadata() {
+    let signing = key(7);
+    let trust = trust_for(&[(KEY_ID, &signing)]);
+    let mut coordinator = DeltaTransportCoordinator::new(
+        10,
+        vec!["node-1".into(), "node-2".into(), "node-3".into()],
+        trust,
+    );
+
+    let envelope = DeltaUpdateEnvelope::new(
+        "cs-ack-guard",
+        10,
+        11,
+        vec!["route.orders".into()],
+        &signing,
+        KEY_ID,
+    );
+    coordinator.propose(envelope.clone()).expect("Proposal accepted");
+
+    assert!(coordinator
+        .receive_ack(ack("rogue-node", "cs-ack-guard", 11, envelope.sha256_digest))
+        .is_err());
+    assert!(coordinator
+        .receive_ack(ack("node-1", "cs-ack-guard", 99, envelope.sha256_digest))
+        .is_err());
+    assert!(coordinator
+        .receive_ack(ack("node-1", "cs-ack-guard", 11, [0u8; 32]))
+        .is_err());
+}
+
+#[test]
+fn test_failed_commit_keeps_pending_proposal_for_retry() {
+    let signing = key(7);
+    let trust = trust_for(&[(KEY_ID, &signing)]);
+    let mut coordinator = DeltaTransportCoordinator::new(
+        10,
+        vec!["node-1".into(), "node-2".into(), "node-3".into()],
+        trust,
+    );
+
+    let envelope = DeltaUpdateEnvelope::new(
+        "cs-retry",
+        10,
+        11,
+        vec!["route.orders".into()],
+        &signing,
+        KEY_ID,
+    );
+    coordinator.propose(envelope.clone()).expect("Proposal accepted");
+    coordinator
+        .receive_ack(ack("node-1", "cs-retry", 11, envelope.sha256_digest))
+        .unwrap();
+    assert!(coordinator.issue_commit(1).is_err());
+
+    coordinator
+        .receive_ack(ack("node-2", "cs-retry", 11, envelope.sha256_digest))
+        .unwrap();
+    let commit = coordinator.issue_commit(2).expect("Commit succeeds after retry");
+    assert_eq!(commit.change_set_id, "cs-retry");
 }
 
 // ------------------------------------------------------------------ B6 security
@@ -348,10 +416,10 @@ fn test_b6_replay_rejected_after_commit() {
         .propose(envelope.clone())
         .expect("first proposal accepted");
     coordinator
-        .receive_ack(ack("node-1", "cs-replay", 11))
+        .receive_ack(ack("node-1", "cs-replay", 11, envelope.sha256_digest))
         .unwrap();
     coordinator
-        .receive_ack(ack("node-2", "cs-replay", 11))
+        .receive_ack(ack("node-2", "cs-replay", 11, envelope.sha256_digest))
         .unwrap();
     coordinator.issue_commit(1).expect("committed");
 

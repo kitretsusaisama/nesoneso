@@ -819,6 +819,14 @@ fn validate_snapshot_bounds_and_shape(
             "tenant context is required by the attested plane",
         ));
     }
+    crate::validate_context_authority(
+        snapshot.plane,
+        snapshot.tenant.as_ref(),
+        snapshot.scope.as_ref(),
+        &snapshot.ownership,
+        &snapshot.profile,
+    )
+    .map_err(|_| AppError::denied("execution context violates attested authority invariants"))?;
     if snapshot.tenant.is_some()
         && snapshot.scope.is_none()
         && snapshot.plane == crate::SecurityPlane::Tenant
@@ -1308,6 +1316,39 @@ mod tests {
         let now = 1_800_000_000_000i64;
         let mut signed = issuer.sign_context_at(&sample_context(now), now).unwrap();
         signed.snapshot.context.tenant.as_mut().unwrap().id = TenantId::new();
+        assert!(verifier.verify_at(signed, now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_snapshot_with_cross_tenant_ownership_is_rejected() {
+        let (issuer, verifier, _) = fixture();
+        let now = 1_800_000_000_000i64;
+        let mut signed = issuer.sign_context_at(&sample_context(now), now).unwrap();
+        signed.snapshot.context.ownership = crate::OwnershipSnapshot {
+            entries: vec![crate::OwnershipRef {
+                resource_type: "invoice".into(),
+                resource_id: uuid::Uuid::new_v4(),
+                owner_scope_path: "T1".into(),
+                tenant_id: TenantId::new(),
+            }],
+        };
+        let snapshot_bytes = serde_json::to_vec(&signed.snapshot).unwrap();
+        signed.attestation.claims.snapshot_sha256 = sha256_hex(&snapshot_bytes);
+        let claims_bytes = serde_json::to_vec(&signed.attestation.claims).unwrap();
+        signed.attestation.signature_hex = encode_hex(issuer.key_pair.sign(&claims_bytes).as_ref());
+        assert!(verifier.verify_at(signed, now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_snapshot_with_system_tenant_is_rejected() {
+        let (issuer, verifier, _) = fixture();
+        let now = 1_800_000_000_000i64;
+        let mut signed = issuer.sign_context_at(&sample_context(now), now).unwrap();
+        signed.snapshot.context.tenant.as_mut().unwrap().id = TenantId::system();
+        let snapshot_bytes = serde_json::to_vec(&signed.snapshot).unwrap();
+        signed.attestation.claims.snapshot_sha256 = sha256_hex(&snapshot_bytes);
+        let claims_bytes = serde_json::to_vec(&signed.attestation.claims).unwrap();
+        signed.attestation.signature_hex = encode_hex(issuer.key_pair.sign(&claims_bytes).as_ref());
         assert!(verifier.verify_at(signed, now).await.is_err());
     }
 

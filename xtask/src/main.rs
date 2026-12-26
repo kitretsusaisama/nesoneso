@@ -192,7 +192,7 @@ fn main() -> ExitCode {
             match args.get(1) {
                 None => {
                     println!("usage: cargo xtask cite-audit [--ledger] [<doc> Ã¢â‚¬Â¦]   (paths relative to the repo root)");
-                    println!("example: cargo xtask cite-audit platform/eghil-platform/docs/20-ARCHITECTURE-VERIFICATION.md");
+                    println!("example: cargo xtask cite-audit README.md");
                     println!("  --ledger audits every subject: the named ledger documents plus conformance/**");
                     ExitCode::FAILURE
                 }
@@ -513,6 +513,10 @@ const SANCTIONED_ENV_PATHS: &[&str] = &[
     "platform/eghil-configuration/src/lib.rs",
     "platform/eghil-configuration/src/secrets.rs",
     "platform/eghil-logging/src/config.rs",
+    // Layered platform configuration resolver: applies EGHIL_*/PLATFORM_*
+    // environment overrides before validating the merged schema (boot-time
+    // configuration, never echoed to callers).
+    "crates/platform-services/src/configuration/resolver.rs",
     // `eghil doctor` exists to inspect the developer's environment
     // (RFC-DX-001 §9.1: "Detect the active Rust toolchain when needed … Inspect
     // configuration … Identify missing dependencies"). Reading `DATABASE_URL`,

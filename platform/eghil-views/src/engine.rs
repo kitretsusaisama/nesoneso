@@ -10,7 +10,7 @@
 //! eghil view:clear drops every compiled entry (fail-closed: a corrupt
 //! cache entry reparses from source, never boots stale).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -20,6 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::render::Renderer;
+use crate::ast::Node;
 use crate::Template;
 
 // ------------------------------------------------------------- error codes
@@ -285,12 +286,8 @@ impl ViewsEngine {
         }
         self.set_resolver(move |ns, name| {
             let base = roots.get(ns)?;
-            let rel = name.replace('.', "/");
-            let file = if rel.ends_with(".html") {
-                rel
-            } else {
-                format!("{rel}.html")
-            };
+            let rel = safe_view_relative_path(name)?;
+            let file = format!("{rel}.html");
             let candidate = base.join(file);
             candidate.is_file().then_some(candidate)
         });
@@ -354,6 +351,12 @@ impl ViewsEngine {
     pub fn resolve(&self, name: &str) -> Result<PathBuf, ViewError> {
         if let Some((ns, rest)) = name.split_once("::") {
             let resolver = self.resolver.lock().unwrap().clone();
+            if safe_view_relative_path(rest).is_none() {
+                return Err(ViewError::new(
+                    VIEW_NOT_FOUND,
+                    format!("invalid template name {name:?}"),
+                ));
+            }
             return match resolver {
                 Some(r) => r(ns, rest).ok_or_else(|| {
                     ViewError::new(
@@ -367,12 +370,13 @@ impl ViewsEngine {
                 )),
             };
         }
-        let rel = name.replace('.', "/");
-        let file = if rel.ends_with(".html") {
-            rel
-        } else {
-            format!("{rel}.html")
+        let Some(rel) = safe_view_relative_path(name) else {
+            return Err(ViewError::new(
+                VIEW_NOT_FOUND,
+                format!("invalid template name {name:?}"),
+            ));
         };
+        let file = format!("{rel}.html");
         for root in &self.config.paths {
             let candidate = root.join(&file);
             if candidate.is_file() {
@@ -609,6 +613,16 @@ impl ViewsEngine {
         name: &str,
         state: S,
     ) -> Result<crate::live::LiveSession<S>, ViewError> {
+        self.ensure_live_binding(name)?;
+        Ok(crate::live::LiveSession::spawn(name, state))
+    }
+
+    /// Enforce the live opt-in for a view: a registry must be installed,
+    /// the view must be bound, and its binding must have declared itself
+    /// live. Both `live_session` and `LiveSession::rerender` route through
+    /// this check so a session cannot be born or refreshed on a view that
+    /// never opted in.
+    pub(crate) fn ensure_live_binding(&self, name: &str) -> Result<(), ViewError> {
         let Some(registry) = self.registry() else {
             return Err(ViewError::new(
                 VIEW_RENDER,
@@ -636,7 +650,7 @@ impl ViewsEngine {
                 ),
             ));
         }
-        Ok(crate::live::LiveSession::spawn(name, state))
+        Ok(())
     }
 
     /// Render with the context already prepared (hooks applied, the view
@@ -673,19 +687,57 @@ impl ViewsEngine {
         let Some(declaration) = crate::lint::vm_declaration(&template.nodes) else {
             return Ok(());
         };
-        let governing = declaration.view.as_deref().unwrap_or(name);
-        let Some(binding) = registry.binding(governing) else {
+        let governing = declaration.view.as_deref().unwrap_or(name).to_string();
+        let Some(binding) = registry.binding(&governing) else {
             return Err(ViewError::new(
                 VIEW_RENDER,
                 format!("the view {governing:?} has no registered view model: @vm cannot bind"),
             ));
         };
-        let paths = crate::lint::vm_paths(&template.nodes);
-        crate::lint::check_paths(binding.schema, &paths, governing)?;
-        // C07/E1: a bound template may not read outside the namespace at
-        // all — a root typo used to render blank, which reads as "no data".
-        let roots = crate::lint::root_reads(&template.nodes);
-        crate::lint::check_root_reads(&roots, governing)
+        let schema = binding.schema;
+        let mut visited = HashSet::new();
+        visited.insert(name.to_string());
+        self.lint_nodes(&template.nodes, &[], &governing, schema, &mut visited)?;
+        let mut layout = template.extends.clone();
+        while let Some(parent) = layout {
+            if !visited.insert(parent.clone()) {
+                break;
+            }
+            let parent_tpl = self.template(&parent)?;
+            self.lint_nodes(&parent_tpl.nodes, &[], &governing, schema, &mut visited)?;
+            layout = parent_tpl.extends.clone();
+        }
+        Ok(())
+    }
+
+    fn lint_nodes(
+        &self,
+        nodes: &[Node],
+        locals: &[String],
+        governing: &str,
+        schema: &[crate::viewmodel::FieldSchema],
+        visited: &mut HashSet<String>,
+    ) -> Result<(), ViewError> {
+        let paths = crate::lint::vm_paths(nodes);
+        crate::lint::check_paths(schema, &paths, governing)?;
+        // C07/E1: a bound template (and every layout/include/component it
+        // reaches) may not read outside the namespace at all.
+        let roots = crate::lint::root_reads_with_locals(nodes, locals);
+        crate::lint::check_root_reads(&roots, governing)?;
+        for child in crate::lint::child_templates(nodes, locals) {
+            if visited.contains(&child.name) {
+                continue;
+            }
+            match self.template(&child.name) {
+                Ok(tpl) => {
+                    visited.insert(child.name.clone());
+                    self.lint_nodes(&tpl.nodes, &child.locals, governing, schema, visited)?;
+                }
+                Err(_) if child.only_if_exists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Lint every discoverable template. Returns the number of templates
@@ -722,13 +774,48 @@ impl ViewsEngine {
         for name in &names {
             let template = self.template(name)?;
             if let Some(declaration) = crate::lint::vm_declaration(&template.nodes) {
-                let governing = declaration.view.as_deref().unwrap_or(name);
-                let roots = crate::lint::root_reads(&template.nodes);
-                crate::lint::check_root_reads(&roots, governing)?;
+                let governing = declaration.view.as_deref().unwrap_or(name).to_string();
+                let mut visited = HashSet::new();
+                visited.insert(name.to_string());
+                self.lint_roots_nodes(&template.nodes, &[], &governing, &mut visited)?;
+                let mut layout = template.extends.clone();
+                while let Some(parent) = layout {
+                    if !visited.insert(parent.clone()) {
+                        break;
+                    }
+                    let parent_tpl = self.template(&parent)?;
+                    self.lint_roots_nodes(&parent_tpl.nodes, &[], &governing, &mut visited)?;
+                    layout = parent_tpl.extends.clone();
+                }
             }
             count += 1;
         }
         Ok(count)
+    }
+
+    fn lint_roots_nodes(
+        &self,
+        nodes: &[Node],
+        locals: &[String],
+        governing: &str,
+        visited: &mut HashSet<String>,
+    ) -> Result<(), ViewError> {
+        let roots = crate::lint::root_reads_with_locals(nodes, locals);
+        crate::lint::check_root_reads(&roots, governing)?;
+        for child in crate::lint::child_templates(nodes, locals) {
+            if visited.contains(&child.name) {
+                continue;
+            }
+            match self.template(&child.name) {
+                Ok(tpl) => {
+                    visited.insert(child.name.clone());
+                    self.lint_roots_nodes(&tpl.nodes, &child.locals, governing, visited)?;
+                }
+                Err(_) if child.only_if_exists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------- cache admin
@@ -794,6 +881,30 @@ fn hex_hash(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// Validate a template name and turn it into a relative path with `/`
+/// separators. Dotted names and explicit slash paths map to directories
+/// (`errors.404` / `errors/404` -> `errors/404`), but no segment may be
+/// empty, `.` or `..`, and no backslash, drive/stream prefix or control
+/// character is accepted, so a view name can never escape its configured
+/// template root.
+fn safe_view_relative_path(name: &str) -> Option<String> {
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|c| c == '\\' || c == ':' || c == '\0' || c.is_control())
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for segment in name.split(|c| c == '/' || c == '.') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        parts.push(segment);
+    }
+    Some(parts.join("/"))
 }
 
 /// Recursively collect view names (relative path minus .html, dot-joined).
@@ -1683,6 +1794,155 @@ mod tests {
         assert!(
             engine.lint("page").is_ok(),
             "a template that binds no model reads whatever it likes"
+        );
+    }
+
+    #[test]
+    fn view_names_cannot_escape_the_configured_roots() {
+        let (_dir, engine) = engine_with(&[("page", "ok")]);
+        for hostile in [
+            "/etc/passwd",
+            "../secret",
+            "..\\secret",
+            "C:/secret",
+            "nested/../../secret",
+            "",
+        ] {
+            let error = engine
+                .resolve(hostile)
+                .expect_err("hostile view name must fail closed");
+            assert_eq!(error.code, VIEW_NOT_FOUND, "{hostile}");
+        }
+        assert!(engine.resolve("page").is_ok());
+
+        let (_dir2, engine2) = engine_with(&[]);
+        let pkg = _dir2.join("pkg_views");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("welcome.html"), "hi").unwrap();
+        engine2.install_package_view_namespaces(HashMap::from([("pkg".to_string(), pkg)]));
+        for hostile in ["pkg::/etc/passwd", "pkg::../secret", "pkg::C:/secret"] {
+            assert!(
+                engine2.resolve(hostile).is_err(),
+                "hostile package view {hostile} must fail closed"
+            );
+        }
+        assert!(engine2.resolve("pkg::welcome").is_ok());
+    }
+
+    #[test]
+    fn once_inside_an_included_template_renders_once_per_pass() {
+        let (_dir, engine) = engine_with(&[
+            (
+                "page",
+                "@foreach(items as item)@include(\"head\"){{ item }}@endforeach",
+            ),
+            ("head", "@once[H]@endonce"),
+        ]);
+        assert_eq!(
+            render(&engine, "page", json!({ "items": ["a", "b", "c"] })),
+            "[H]abc"
+        );
+    }
+
+    #[test]
+    fn bound_templates_refuse_root_reads_at_render_time() {
+        let (_dir, engine) = bound_engine("@vm{{ secret }}");
+        let error = engine
+            .render(
+                "page",
+                json!({ "secret": "leak", "vm": { "title": "Queue", "depth": 7 } }),
+            )
+            .expect_err("root read in a bound template is refused");
+        assert_eq!(error.code, crate::lint::LINT_ROOT_READ);
+
+        // Include data keys (and @error's `message`) are locals, not root
+        // reads, and stay readable in a bound render.
+        let (_dir, engine) = bound_engine(
+            "@vm@include(\"part\", [\"extra\" => vm.title])@error(\"email\"){{ message }}@enderror",
+        );
+        std::fs::write(
+            _dir.join("resources").join("views").join("part.html"),
+            "[{{ extra }}]",
+        )
+        .unwrap();
+        let html = engine
+            .render(
+                "page",
+                json!({
+                    "vm": { "title": "Queue", "depth": 7 },
+                    "_errors": { "email": "bad" },
+                }),
+            )
+            .expect("include data and @error message are locals");
+        assert_eq!(html, "[Queue]bad");
+    }
+
+    #[test]
+    fn bound_lint_traverses_layouts_and_includes() {
+        let (_dir, engine) = bound_engine(
+            "@extends(\"layout\")@vm@section(\"body\"){{ vm.title }}@endsection",
+        );
+        std::fs::write(
+            _dir.join("resources").join("views").join("layout.html"),
+            "@yield(\"body\"){{ leaked }}",
+        )
+        .unwrap();
+        let error = engine
+            .lint("page")
+            .expect_err("a root read in the layout is refused");
+        assert_eq!(error.code, crate::lint::LINT_ROOT_READ);
+
+        let (_dir2, engine2) = bound_engine("@vm@include(\"part\")");
+        std::fs::write(
+            _dir2.join("resources").join("views").join("part.html"),
+            "{{ vm.ghost }}",
+        )
+        .unwrap();
+        let error = engine2
+            .lint("page")
+            .expect_err("an undeclared vm path in an include is refused");
+        assert_eq!(error.code, crate::lint::LINT_UNDECLARED_PATH);
+    }
+
+    #[test]
+    fn component_slots_render_their_markup_without_double_escaping() {
+        let (_dir, engine) = engine_with(&[
+            ("alert", "@props([\"level\"])<div>{{ slot }}</div>"),
+            ("page", "@component(\"alert\", [\"level\" => 1])<b>hi</b>@endcomponent"),
+        ]);
+        assert_eq!(
+            render(&engine, "page", json!({})),
+            "<div><b>hi</b></div>"
+        );
+    }
+
+    #[test]
+    fn constructing_a_live_session_directly_cannot_bypass_the_live_opt_in() {
+        let (_dir, engine) = engine_with(&[("counter", "@vm<count>{{ vm.count }}</count>")]);
+        let mut registry = crate::registry::ViewRegistry::new();
+        registry.register(crate::registry::ViewBinding::new::<CounterVm>("counter"));
+        engine.set_registry(Arc::new(registry));
+        let session = crate::live::LiveSession::new("counter", CounterVm { count: 0 });
+        let error = session
+            .rerender(&engine)
+            .expect_err("rerender enforces the live opt-in");
+        assert_eq!(error.code, VIEW_RENDER);
+        assert!(error.message.contains("not declared live"), "{error}");
+    }
+
+    #[test]
+    fn custom_conditionals_receive_the_scoped_context() {
+        let (_dir, engine) = engine_with(&[(
+            "page",
+            "@foreach(items as item)@if(has_item(item)){{ item }}@endif@endforeach",
+        )]);
+        engine.register_conditional("has_item", |args, ctx| {
+            args.len() == 1
+                && args[0].as_str() == ctx.get("item").and_then(|v| v.as_str())
+        });
+        assert_eq!(
+            render(&engine, "page", json!({ "items": ["a", "b"] })),
+            "ab"
         );
     }
 }

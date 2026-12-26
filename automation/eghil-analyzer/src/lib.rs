@@ -43,7 +43,7 @@ pub const FUSED_EXTERNAL_CAP: usize = 36;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CratePolicy {
     /// External crates the member may name in `[dependencies]` /
-    /// `[build-dependencies]` (dev-dependencies stay under the class matrix).
+    /// `[build-dependencies]` (dev-dependencies are test-only and do not ship).
     pub externals: BTreeSet<String>,
     /// Workspace crates the member may name outside dev-dependencies.
     pub platform: BTreeSet<String>,
@@ -343,6 +343,11 @@ impl Class {
                 // a crate linked into the kernel. The direction stays
                 // one-way: the seam never depends on application modules.
                 Module,
+                // The composition manifest generator reads the reviewed
+                // adapter manifests from adapter-support (eghil-composition ->
+                // eghil-adapter-kit); AdapterSupport still depends only on
+                // Foundation, so this cannot create an upward cycle.
+                AdapterSupport,
             ],
             // D-77 (recorded as D-73 before Sentinel renumbering): web may use framework services (upload edge -> object storage).
             Web => &[Foundation, Security, Execution, Application, Services, Web],
@@ -395,6 +400,8 @@ impl Class {
             Adapters => &[
                 Foundation,
                 Security,
+                Execution,
+                Data,
                 Services,
                 Async,
                 Adapters,
@@ -424,6 +431,10 @@ impl Class {
                 // through everything below it.
                 Module,
                 Runtime,
+                // Host integration tests drive the browser test harness via
+                // the testkit dev-dependency; Testing is never linked into the
+                // shipped runtime binary.
+                Testing,
             ],
             // STAGE-0-SPEC §3: tools -> anything except runtime binaries.
             // Adapters/tests/examples/applications stay excluded (stricter than
@@ -447,6 +458,11 @@ impl Class {
                 // files would be a sign something has been put in the wrong
                 // place.
                 Templates,
+                // Runtime-backed CLI/console commands (`eghil migrate`,
+                // `db:*`, `doctor`, ...) talk to the configured persistence
+                // adapters directly; tools are binaries, not shipped library
+                // surface, and their allow-lists already review these edges.
+                Adapters,
             ],
             Tests => &[Foundation, Application, Tools, Tests],
             Examples => &[
@@ -501,6 +517,7 @@ impl Class {
                 Observability,
                 Data,
                 Enterprise,
+                Ai,
                 Extension,
                 Framework,
             ],
@@ -551,7 +568,7 @@ pub struct CrateInfo {
     pub member: String,
     pub name: String,
     pub class: Class,
-    /// (dependency crate name, is_dev_dependency)
+    /// (resolved dependency package name, is_dev_dependency)
     pub eghil_deps: Vec<(String, bool)>,
     /// Externals declared outside dev-dependencies (gate E5).
     pub externals: Vec<String>,
@@ -641,18 +658,147 @@ pub fn parse_members(root_toml: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// The umbrella packages that live in `crates/<name>` under a package name
+/// without the `eghil-` prefix (plus the published `eghil` facade). They are
+/// workspace crates just like every `eghil-*` member and must be classified by
+/// the same dependency rules.
+const UMBRELLA_CRATES: &[&str] = &[
+    "kernel",
+    "runtime",
+    "platform-services",
+    "application",
+    "build",
+    "control",
+    "release",
+    "adapters",
+    "testkit",
+    "eghil",
+];
+
+fn is_umbrella_crate(name: &str) -> bool {
+    UMBRELLA_CRATES.contains(&name)
+}
+
+/// Whether a dependency key or resolved package name identifies a workspace
+/// crate rather than an external crate. `kelson-` is retained as the
+/// pre-ADR-0054 spelling so old fixtures still classify the same way.
+fn is_workspace_crate_name(name: &str) -> bool {
+    is_umbrella_crate(name) || name.starts_with("eghil-") || name.starts_with("kelson-")
+}
+
+/// `[package] name` at a path, when the manifest is readable. Cargo identifies
+/// a dependency by the package it resolves to, not by the alias on the key.
+fn package_at(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: toml::Value = raw.parse().ok()?;
+    value
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+}
+
+/// Resolve one dependency declaration to the package Cargo links and whether
+/// the declaration carries a local path directly or via the root
+/// `[workspace.dependencies]` table.
+fn resolve_dep_package(
+    key: &str,
+    spec: &toml::Value,
+    member_dir: Option<&Path>,
+    root: Option<&Path>,
+    workspace_deps: Option<&toml::Value>,
+) -> (String, bool) {
+    let inherited = spec
+        .get("workspace")
+        .and_then(|w| w.as_bool())
+        .unwrap_or(false)
+        .then(|| workspace_deps.and_then(|deps| deps.get(key)))
+        .flatten();
+    let mut package = spec
+        .get("package")
+        .and_then(|p| p.as_str())
+        .or_else(|| {
+            inherited
+                .and_then(|i| i.get("package"))
+                .and_then(|p| p.as_str())
+        })
+        .unwrap_or(key)
+        .to_string();
+    let mut has_path = false;
+    if let Some(rel) = spec.get("path").and_then(|p| p.as_str()) {
+        has_path = true;
+        if let Some(dir) = member_dir {
+            if let Some(at) = package_at(&dir.join(rel).join("Cargo.toml")) {
+                package = at;
+            }
+        }
+    } else if let Some(rel) = inherited.and_then(|i| i.get("path")).and_then(|p| p.as_str()) {
+        has_path = true;
+        if let Some(root) = root {
+            if let Some(at) = package_at(&root.join(rel).join("Cargo.toml")) {
+                package = at;
+            }
+        }
+    }
+    (package, has_path)
+}
+
+/// Dependency keys that name a workspace crate without needing the root
+/// manifest: the `eghil-*` members, the umbrella crates (`kernel`, `runtime`,
+/// `application`, `adapters`, ...), local `package` replacements and path deps.
+fn is_workspace_dep_key(key: &str, spec: &toml::Value) -> bool {
+    is_workspace_crate_name(key)
+        || spec
+            .get("package")
+            .and_then(|p| p.as_str())
+            .map(is_workspace_crate_name)
+            .unwrap_or(false)
+        || spec.get("path").is_some()
+}
+
 fn eghil_deps(manifest: &toml::Value, table: &str) -> Vec<(String, bool)> {
     let dev = table == "dev-dependencies";
     manifest
         .get(table)
         .and_then(|d| d.as_table())
         .map(|deps| {
-            deps.keys()
-                .filter(|k| k.starts_with("kelson-"))
-                .map(|k| (k.clone(), dev))
+            deps.iter()
+                .filter(|entry| {
+                    let (key, spec) = *entry;
+                    is_workspace_dep_key(key, spec)
+                })
+                .map(|(k, _)| (k.clone(), dev))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// [`eghil_deps`] with workspace context: resolves root dependency aliases
+/// (`eghil-foundation` -> `eghil-core`, `eghil-postgres` -> `adapters`, ...)
+/// and path packages to the package name the class matrix indexes by.
+fn eghil_deps_in(
+    manifest: &toml::Value,
+    table: &str,
+    member_dir: Option<&Path>,
+    root: Option<&Path>,
+    workspace_deps: Option<&toml::Value>,
+) -> Vec<(String, bool)> {
+    let dev = table == "dev-dependencies";
+    let Some(deps) = manifest.get(table).and_then(|d| d.as_table()) else {
+        return Vec::new();
+    };
+    let context_free: BTreeSet<String> = eghil_deps(manifest, table)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    let mut out = Vec::new();
+    for (key, spec) in deps {
+        let (package, has_path) = resolve_dep_package(key, spec, member_dir, root, workspace_deps);
+        if context_free.contains(key) || is_workspace_crate_name(&package) || has_path {
+            out.push((package, dev));
+        }
+    }
+    out
 }
 
 /// The crates a member SHIPS with: `[dependencies]` + `[build-dependencies]`,
@@ -660,6 +806,17 @@ fn eghil_deps(manifest: &toml::Value, table: &str) -> Vec<(String, bool)> {
 /// on purpose — they are not part of the published surface, and the class
 /// matrix already governs their direction.
 fn shipped_deps(manifest: &toml::Value) -> (Vec<String>, Vec<String>) {
+    shipped_deps_in(manifest, None, None, None)
+}
+
+/// [`shipped_deps`] with workspace context, so a workspace alias whose key
+/// does not carry the `eghil-` prefix is still classified as a platform crate.
+fn shipped_deps_in(
+    manifest: &toml::Value,
+    member_dir: Option<&Path>,
+    root: Option<&Path>,
+    workspace_deps: Option<&toml::Value>,
+) -> (Vec<String>, Vec<String>) {
     let mut externals = Vec::new();
     let mut platform = Vec::new();
     for table in ["dependencies", "build-dependencies"] {
@@ -667,23 +824,11 @@ fn shipped_deps(manifest: &toml::Value) -> (Vec<String>, Vec<String>) {
             continue;
         };
         for (name, spec) in deps {
-            let is_umbrella = matches!(
-                name.as_str(),
-                "kernel"
-                    | "runtime"
-                    | "platform-services"
-                    | "application"
-                    | "build"
-                    | "control"
-                    | "release"
-                    | "adapters"
-                    | "testkit"
-                    | "eghil"
-            );
-            let is_workspace_crate = name.starts_with("eghil-")
-                || name.starts_with("eghil-") || name.starts_with("kelson-")
-                || is_umbrella
-                || spec.get("path").is_some();
+            let (package, has_path) =
+                resolve_dep_package(name, spec, member_dir, root, workspace_deps);
+            let is_workspace_crate = is_workspace_dep_key(name, spec)
+                || is_workspace_crate_name(&package)
+                || has_path;
             if is_workspace_crate {
                 platform.push(name.clone());
             } else {
@@ -771,6 +916,16 @@ pub fn analyze_workspace(root: &Path) -> Vec<Violation> {
         }
     };
 
+    // `[workspace.dependencies]` is where member aliases resolve to real
+    // packages (`eghil-foundation` -> `eghil-core`, `eghil-postgres` ->
+    // `adapters`, ...). Read it once so both the class matrix and E5 judge the
+    // package Cargo links, not the alias written in a member manifest.
+    let root_value = root_toml.parse::<toml::Value>().ok();
+    let workspace_deps = root_value
+        .as_ref()
+        .and_then(|value| value.get("workspace"))
+        .and_then(|workspace| workspace.get("dependencies"));
+
     // ADR 0024: the topology class is read from the crate's own declaration where
     // it has one, and from its folder only as the pre-move fallback. The policy is
     // therefore loaded before the member loop - it answers the classification
@@ -850,9 +1005,31 @@ pub fn analyze_workspace(root: &Path) -> Vec<Violation> {
                 continue;
             }
         }
-        let mut deps = eghil_deps(&manifest, "dependencies");
-        deps.extend(eghil_deps(&manifest, "dev-dependencies"));
-        let (externals, platform_deps) = shipped_deps(&manifest);
+        let member_dir = root.join(member);
+        let mut deps = eghil_deps_in(
+            &manifest,
+            "dependencies",
+            Some(member_dir.as_path()),
+            Some(root),
+            workspace_deps,
+        );
+        deps.extend(eghil_deps_in(
+            &manifest,
+            "dev-dependencies",
+            Some(member_dir.as_path()),
+            Some(root),
+            workspace_deps,
+        ));
+        let (externals, platform_deps) = if workspace_deps.is_some() {
+            shipped_deps_in(
+                &manifest,
+                Some(member_dir.as_path()),
+                Some(root),
+                workspace_deps,
+            )
+        } else {
+            shipped_deps(&manifest)
+        };
         crates.push(CrateInfo {
             member: member.clone(),
             name,
@@ -865,33 +1042,9 @@ pub fn analyze_workspace(root: &Path) -> Vec<Violation> {
 
     let by_name: BTreeMap<&str, &CrateInfo> = crates.iter().map(|c| (c.name.as_str(), c)).collect();
 
-    // A workspace dependency may answer under a name other than the package it
-    // resolves to. W11 renames packages to `keel-*` while the dependency KEYS -
-    // which the `kelson-` prefix detection above and deps-policy.toml's
-    // `platform` lists are both keyed on - stay `kelson-*` for the two-wave
-    // window (ADR 0022 §3, D-84); the sweep that renames them is W16.
-    // `[workspace.dependencies]`'s `package` field is that alias, so a key that
-    // names no member is still unknown - only reported under its real name.
-    let root_value = root_toml.parse::<toml::Value>().ok();
-    let mut alias: BTreeMap<&str, &str> = BTreeMap::new();
-    if let Some(value) = &root_value {
-        if let Some(deps) = value
-            .get("workspace")
-            .and_then(|w| w.get("dependencies"))
-            .and_then(|d| d.as_table())
-        {
-            for (key, spec) in deps {
-                if let Some(pkg) = spec.get("package").and_then(|p| p.as_str()) {
-                    alias.insert(key.as_str(), pkg);
-                }
-            }
-        }
-    }
-
     for c in &crates {
         for (dep, dev) in &c.eghil_deps {
-            let resolved = alias.get(dep.as_str()).copied().unwrap_or(dep.as_str());
-            let Some(info) = by_name.get(resolved) else {
+            let Some(info) = by_name.get(dep.as_str()) else {
                 violations.push(Violation {
                     code: "DEP-UNKNOWN-CRATE".into(),
                     member: c.member.clone(),
@@ -899,16 +1052,15 @@ pub fn analyze_workspace(root: &Path) -> Vec<Violation> {
                 });
                 continue;
             };
-            if !c.class.allowed_deps().contains(&info.class) {
+            if !*dev && !c.class.allowed_deps().contains(&info.class) {
                 violations.push(Violation {
                     code: "DEP-CLASS".into(),
                     member: c.member.clone(),
                     message: format!(
-                        "{} crate {} depends on {} crate {dep}{}",
+                        "{} crate {} depends on {} crate {dep}",
                         c.class.as_str(),
                         c.name,
                         info.class.as_str(),
-                        if *dev { " (dev-dependency)" } else { "" }
                     ),
                 });
             }
@@ -979,10 +1131,16 @@ mod tests {
         }
     }
 
+    fn write_manifest(root: &Path, folder: &str, manifest: &str) {
+        let dir = root.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    }
+
     #[test]
     fn e5_allows_a_dependency_on_the_reviewed_list() {
-        let crates = [info("reviewed", &["serde"], &["kelson-foundation"])];
-        let violations = e5_violations(&crates, &policy(&["serde"], &["kelson-foundation"]));
+        let crates = [info("reviewed", &["serde"], &["eghil-foundation"])];
+        let violations = e5_violations(&crates, &policy(&["serde"], &["eghil-foundation"]));
         assert!(violations.is_empty(), "{violations:?}");
     }
 
@@ -997,11 +1155,11 @@ mod tests {
 
     #[test]
     fn e5_refuses_an_unreviewed_platform_dependency() {
-        let crates = [info("reviewed", &[], &["kelson-foundation", "kelson-http"])];
-        let violations = e5_violations(&crates, &policy(&[], &["kelson-foundation"]));
+        let crates = [info("reviewed", &[], &["eghil-foundation", "eghil-http"])];
+        let violations = e5_violations(&crates, &policy(&[], &["eghil-foundation"]));
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].code, "DEP-CLASS-POSTURE");
-        assert!(violations[0].message.contains("kelson-http"));
+        assert!(violations[0].message.contains("eghil-http"));
     }
 
     #[test]
@@ -1011,6 +1169,193 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].code, "DEP-EXTERNAL-NOT-ALLOWED");
         assert!(violations[0].message.contains("no [allow] entry"));
+    }
+
+    #[test]
+    fn eghil_deps_keeps_current_eghil_keys_and_umbrella_crates() {
+        let manifest: toml::Value = r#"
+[dependencies]
+eghil-foundation = { workspace = true }
+kernel = { workspace = true }
+runtime = { workspace = true }
+application = { workspace = true }
+adapters = { workspace = true }
+platform-services = { workspace = true }
+build = { workspace = true }
+control = { workspace = true }
+release = { workspace = true }
+testkit = { workspace = true }
+eghil = { workspace = true }
+serde = { workspace = true }
+local-alias = { package = "eghil-core", path = "../core" }
+
+[dev-dependencies]
+eghil-http = { workspace = true }
+tokio = { workspace = true }
+"#
+        .parse()
+        .unwrap();
+
+        let deps: BTreeSet<String> = eghil_deps(&manifest, "dependencies")
+            .into_iter()
+            .filter(|(_, dev)| !dev)
+            .map(|(name, _)| name)
+            .collect();
+        for expected in [
+            "eghil-foundation",
+            "kernel",
+            "runtime",
+            "application",
+            "adapters",
+            "platform-services",
+            "build",
+            "control",
+            "release",
+            "testkit",
+            "eghil",
+            "local-alias",
+        ] {
+            assert!(deps.contains(expected), "missing {expected}: {deps:?}");
+        }
+        assert!(!deps.contains("serde"), "external serde leaked: {deps:?}");
+
+        let dev = eghil_deps(&manifest, "dev-dependencies");
+        assert_eq!(dev, [("eghil-http".to_string(), true)]);
+    }
+
+    #[test]
+    fn shipped_deps_classifies_eghil_and_umbrella_crates_as_platform() {
+        let manifest: toml::Value = r#"
+[dependencies]
+eghil-foundation = { workspace = true }
+kernel = { workspace = true }
+eghil = { workspace = true }
+serde = { workspace = true }
+local-alias = { package = "eghil-core", path = "../core" }
+
+[dev-dependencies]
+eghil-http = { workspace = true }
+
+[build-dependencies]
+build = { workspace = true }
+toml = { workspace = true }
+"#
+        .parse()
+        .unwrap();
+        let (externals, platform) = shipped_deps(&manifest);
+        assert_eq!(externals, ["serde", "toml"]);
+        assert_eq!(
+            platform,
+            [
+                "build",
+                "eghil",
+                "eghil-foundation",
+                "kernel",
+                "local-alias",
+            ]
+        );
+    }
+
+    #[test]
+    fn analyze_resolves_workspace_aliases_and_umbrella_dependencies() {
+        let dir = workspace_fixture("alias-resolution");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"[workspace]
+members = [
+    "crates/foundation/core",
+    "crates/services/api",
+    "crates/application/app",
+    "crates/foundation/bad",
+]
+
+[workspace.dependencies]
+eghil-foundation = { package = "eghil-core", path = "crates/foundation/core" }
+application = { path = "crates/application/app" }
+"#,
+        )
+        .unwrap();
+        write_manifest(
+            &dir,
+            "crates/foundation/core",
+            "[package]\nname = \"eghil-core\"\n",
+        );
+        write_manifest(
+            &dir,
+            "crates/application/app",
+            "[package]\nname = \"application\"\n",
+        );
+        write_manifest(
+            &dir,
+            "crates/services/api",
+            "[package]\nname = \"api\"\n\n[dependencies]\neghil-foundation = { workspace = true }\n",
+        );
+        write_manifest(
+            &dir,
+            "crates/foundation/bad",
+            "[package]\nname = \"bad\"\n\n[dependencies]\neghil-foundation = { workspace = true }\napplication = { workspace = true }\n",
+        );
+        let violations = analyze_workspace(&dir);
+        assert_eq!(codes(&violations), ["DEP-CLASS"], "{violations:?}");
+        assert_eq!(violations[0].member, "crates/foundation/bad");
+        assert!(
+            violations[0].message.contains("application"),
+            "{violations:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn analyze_resolves_path_dependencies_to_package_names() {
+        let dir = workspace_fixture("path-resolution");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"[workspace]
+members = ["crates/application/app", "crates/foundation/bad"]
+
+[workspace.dependencies]
+app = { path = "crates/application/app" }
+"#,
+        )
+        .unwrap();
+        write_manifest(
+            &dir,
+            "crates/application/app",
+            "[package]\nname = \"orders-app\"\n",
+        );
+        write_manifest(
+            &dir,
+            "crates/foundation/bad",
+            "[package]\nname = \"bad\"\n\n[dependencies]\napp = { workspace = true }\n",
+        );
+        let violations = analyze_workspace(&dir);
+        assert_eq!(codes(&violations), ["DEP-CLASS"], "{violations:?}");
+        assert!(
+            violations[0].message.contains("orders-app"),
+            "{violations:?}"
+        );
+
+        let root_value: toml::Value = std::fs::read_to_string(dir.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let workspace_deps = root_value
+            .get("workspace")
+            .and_then(|workspace| workspace.get("dependencies"));
+        let member_dir = dir.join("crates/foundation/bad");
+        let manifest: toml::Value = std::fs::read_to_string(member_dir.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (externals, platform) = shipped_deps_in(
+            &manifest,
+            Some(member_dir.as_path()),
+            Some(dir.as_path()),
+            workspace_deps,
+        );
+        assert!(externals.is_empty(), "{externals:?}");
+        assert_eq!(platform, ["app"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ------------------------------------------- MNC-009 supply-chain pins

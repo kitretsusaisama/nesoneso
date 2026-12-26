@@ -51,14 +51,11 @@ impl OutboxStorage for InMemoryOutboxStorage {
                 break;
             }
 
+            // Expired Leased rows require recovery to Indeterminate first.
             let eligible = match record.delivery_status {
                 DeliveryStatus::Pending | DeliveryStatus::Retrying => {
                     record.available_at_epoch_ms <= now_epoch_ms
                 }
-                DeliveryStatus::Leased => record
-                    .lease_expires_at_epoch_ms
-                    .map(|expiry| expiry <= now_epoch_ms)
-                    .unwrap_or(true),
                 _ => false,
             };
 

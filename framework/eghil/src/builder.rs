@@ -3,7 +3,7 @@
 //! Provides the canonical `Eghil::app("name")` and `Eghil::application("name")` bootstrap facade
 //! defined in Architecture Master Specification V2 §3.1 and Phase 8 Master Engineering Plan.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::Router;
 use eghil_application_host::{ApplicationHost, Host};
@@ -45,6 +45,9 @@ impl Eghil {
     }
 
     /// Configure the path to the configuration file or directory.
+    ///
+    /// A directory resolves to `app.toml`, then `dev.toml` inside it. A path
+    /// that does not exist falls back to the compiled default configuration.
     pub fn configuration(mut self, path: impl Into<PathBuf>) -> Self {
         self.config_path = Some(path.into());
         self
@@ -121,19 +124,18 @@ impl Eghil {
         let cfg = if let Some(explicit) = self.explicit_config {
             explicit.freeze()
         } else if let Some(ref path) = self.config_path {
-            if path.exists() {
-                PlatformConfig::load(Some(path))
+            match resolve_config_file(path)? {
+                Some(resolved) => PlatformConfig::load(Some(&resolved))
                     .map_err(|e| {
                         AppError::internal(format!(
                             "failed to load config at {}: {e}",
-                            path.display()
+                            resolved.display()
                         ))
                     })?
-                    .freeze()
-            } else {
-                PlatformConfig::load(None)
+                    .freeze(),
+                None => PlatformConfig::load(None)
                     .map_err(|e| AppError::internal(format!("failed to load default config: {e}")))?
-                    .freeze()
+                    .freeze(),
             }
         } else {
             PlatformConfig::load(None)
@@ -202,6 +204,30 @@ impl Eghil {
     ) -> Result<(), AppError> {
         let app = self.prepare().await?;
         app.serve_until_shutdown(shutdown).await
+    }
+}
+
+/// Resolve a configured path to the file `PlatformConfig::load` can read.
+///
+/// Directories resolve to `app.toml`, then `dev.toml`; a missing path returns
+/// `None` so the caller loads the compiled defaults.
+fn resolve_config_file(path: &Path) -> Result<Option<PathBuf>, AppError> {
+    if path.is_dir() {
+        for candidate in ["app.toml", "dev.toml"] {
+            let file = path.join(candidate);
+            if file.is_file() {
+                return Ok(Some(file));
+            }
+        }
+        return Err(AppError::validation(format!(
+            "config directory {} contains neither app.toml nor dev.toml",
+            path.display()
+        )));
+    }
+    if path.exists() {
+        Ok(Some(path.to_path_buf()))
+    } else {
+        Ok(None)
     }
 }
 
@@ -332,5 +358,44 @@ impl PreparedEghilApplication {
                 "{serve_error}; additionally, {shutdown_error}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod config_path_tests {
+    use super::resolve_config_file;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-builder-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        root
+    }
+
+    #[test]
+    fn directory_resolves_app_toml_then_dev_toml_and_refuses_an_empty_directory() {
+        let root = temp_root("config-dir");
+        assert!(
+            resolve_config_file(&root).is_err(),
+            "an empty config directory is refused rather than read as a file"
+        );
+
+        std::fs::write(root.join("dev.toml"), "[app]\nname = \"dev\"\n").unwrap();
+        let resolved = resolve_config_file(&root).unwrap().expect("dev.toml resolves");
+        assert_eq!(resolved.file_name().and_then(|n| n.to_str()), Some("dev.toml"));
+
+        std::fs::write(root.join("app.toml"), "[app]\nname = \"app\"\n").unwrap();
+        let resolved = resolve_config_file(&root).unwrap().expect("app.toml resolves");
+        assert_eq!(resolved.file_name().and_then(|n| n.to_str()), Some("app.toml"));
+
+        let missing = root.join("missing.toml");
+        assert!(resolve_config_file(&missing).unwrap().is_none());
+        std::fs::remove_dir_all(&root).ok();
     }
 }

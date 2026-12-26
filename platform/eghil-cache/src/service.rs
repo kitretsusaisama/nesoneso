@@ -47,6 +47,8 @@ pub struct CacheService {
     /// reload can swap the driver and the next call goes to the new one.
     port: Arc<crate::swappable::SwappableCache>,
     locks: CacheLock,
+    /// Striped mutexes serializing read-modify-write counter updates per key.
+    counter_locks: Arc<[std::sync::Mutex<()>; 64]>,
 }
 
 impl CacheService {
@@ -60,6 +62,9 @@ impl CacheService {
         Self {
             locks: CacheLock::new(port.clone()),
             port,
+            counter_locks: Arc::new(std::array::from_fn::<_, 64, _>(|_| {
+                std::sync::Mutex::new(())
+            })),
         }
     }
 
@@ -138,14 +143,27 @@ impl CacheService {
     }
 
     /// Read-modify-write counter: missing or non-integer values count from 0,
-    /// saturating on overflow. The port exposes no atomic counter op and no
-    /// remaining-TTL read, so an increment rewrites the entry without a TTL
-    /// (documented single-node semantic).
+    /// saturating on overflow. Updates are serialized per key so concurrent
+    /// increments in this process never lose an update. The port exposes no
+    /// atomic counter op and no remaining-TTL read, so an increment rewrites
+    /// the entry without a TTL (documented single-node semantic).
     pub fn increment(&self, key: &str, by: i64) -> i64 {
+        let _guard = self.counter_lock(key);
         let current = self.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
         let next = current.saturating_add(by);
         self.put(key, &Value::from(next), None);
         next
+    }
+
+    /// Serialize counter updates for `key` onto one of the stripe mutexes.
+    fn counter_lock(&self, key: &str) -> std::sync::MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        let index = hasher.finish() as usize % self.counter_locks.len();
+        self.counter_locks[index]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn decrement(&self, key: &str, by: i64) -> i64 {
@@ -493,6 +511,24 @@ mod tests {
 
         c.put("word", &json!("nope"), None);
         assert_eq!(c.increment("word", 7), 7, "non-integer treated as 0");
+    }
+
+    /// Concurrent increments on the same key lose no updates (serialized per
+    /// key instead of racy read-modify-write).
+    #[test]
+    fn concurrent_increments_are_atomic() {
+        let (c, _p) = service();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        c.increment("hits", 1);
+                    }
+                });
+            }
+        });
+        assert_eq!(c.get("hits"), Some(json!(1600)));
+        assert_eq!(c.decrement("hits", 100), 1500);
     }
 
     #[test]

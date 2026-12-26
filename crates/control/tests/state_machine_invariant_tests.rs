@@ -101,11 +101,28 @@ fn prove_safety_invariant_3_fleet_lease_drain_tracking() {
         .register_environment(env_id, region, initial_gen, 1, RegionEpoch::initial())
         .unwrap();
 
-    // Record active leases
+    // Propose a candidate and record active leases. Promotion must be refused
+    // while leases remain on the retiring generation.
+    let candidate_gen = GenerationId::new();
+    coordinator
+        .propose_candidate(&env_id, candidate_gen, 2)
+        .unwrap();
     coordinator.update_lease_count(&env_id, 42).unwrap();
+    let err = coordinator.promote_active(&env_id).unwrap_err();
+    assert_eq!(
+        err,
+        FleetGenerationError::ActiveLeasesRemain {
+            generation_id: initial_gen,
+            active_leases: 42,
+        }
+    );
 
-    // Update lease count as requests drain to 0
+    // Update lease count as requests drain to 0, then promotion succeeds.
     coordinator.update_lease_count(&env_id, 0).unwrap();
+    assert_eq!(
+        coordinator.promote_active(&env_id).unwrap(),
+        candidate_gen
+    );
 }
 
 /// Proof of Liveness Invariant 4: Fleet Rollout State Convergence or Clean Rollback.

@@ -18,8 +18,18 @@ use serde::{Deserialize, Serialize};
 /// Validated SQL identifier (table/column, optionally qualified
 /// `table.column`). Construction rejects empty strings, leading digits, and
 /// any character outside `[a-z0-9_.]` — nothing else reaches the SQL text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ident(String);
+
+impl<'de> serde::Deserialize<'de> for Ident {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ident::new(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 impl Ident {
     pub fn new(raw: impl Into<String>) -> Result<Self, AppError> {
@@ -1318,6 +1328,10 @@ impl Select {
     /// projection, ...) is a build error — groups carry predicates only.
     pub fn group(mut self, build: impl FnOnce(Select) -> Select) -> Self {
         let inner = build(Select::default());
+        if let Some(error) = inner.deferred_error {
+            self.deferred_error = Some(error);
+            return self;
+        }
         let conditions_only = inner.table.is_none()
             && !inner.distinct
             && inner.aggregate.is_none()
@@ -1330,7 +1344,17 @@ impl Select {
             && inner.offset.is_none()
             && inner.group_by.is_empty()
             && inner.having.is_empty()
-            && inner.unions.is_empty();
+            && inner.unions.is_empty()
+            && inner.ctes.is_empty()
+            && inner.windows.is_empty()
+            && inner.expr_projections.is_empty()
+            && inner.from_exprs.is_empty()
+            && inner.expr_conditions.is_empty()
+            && inner.expr_having.is_empty()
+            && inner.expr_order.is_empty()
+            && inner.distinct_on.is_none()
+            && !inner.random_order
+            && inner.lock.is_none();
         if !conditions_only {
             self.deferred_error = Some(
                 "group() closure accepts conditions only (projection/order/limit/...) not allowed"
@@ -1947,6 +1971,11 @@ impl Select {
                         dialect.id()
                     )));
                 }
+                if self.order.is_empty() && self.expr_order.is_empty() {
+                    return Err(AppError::validation(
+                        "DISTINCT ON requires an ORDER BY to choose the surviving row deterministically",
+                    ));
+                }
                 sql.push_str(&dialect.render_distinct_on(columns));
                 sql.push(' ');
             }
@@ -1955,31 +1984,46 @@ impl Select {
         }
         match &self.aggregate {
             Some(aggregate) => {
+                if !self.windows.is_empty() || !self.expr_projections.is_empty() {
+                    return Err(AppError::validation(
+                        "aggregate projection cannot be combined with window or raw expression projections",
+                    ));
+                }
                 sql.push_str(&aggregate.render());
                 if let Some(alias) = &self.aggregate_alias {
                     sql.push_str(" AS ");
                     sql.push_str(alias.as_str());
                 }
             }
-            None if self.columns.is_empty() && self.windows.is_empty() => sql.push('*'),
             None => {
-                let cols: Vec<&str> = self.columns.iter().map(|c| c.as_str()).collect();
-                if !cols.is_empty() {
-                    sql.push_str(&cols.join(", "));
-                }
-                // The windowed projections render after the column list.
-                for window in &self.windows {
-                    if !cols.is_empty() {
-                        sql.push_str(", ");
+                if self.columns.is_empty()
+                    && self.windows.is_empty()
+                    && self.expr_projections.is_empty()
+                {
+                    sql.push('*');
+                } else {
+                    let mut first = true;
+                    if !self.columns.is_empty() {
+                        let cols: Vec<&str> = self.columns.iter().map(|c| c.as_str()).collect();
+                        sql.push_str(&cols.join(", "));
+                        first = false;
                     }
-                    sql.push_str(&window.render(dialect));
-                }
-                // The raw projections render after them, in order.
-                for expression in &self.expr_projections {
-                    if !cols.is_empty() || !self.windows.is_empty() {
-                        sql.push_str(", ");
+                    // The windowed projections render after the column list.
+                    for window in &self.windows {
+                        if !first {
+                            sql.push_str(", ");
+                        }
+                        sql.push_str(&window.render(dialect));
+                        first = false;
                     }
-                    sql.push_str(&expression.render(params, dialect));
+                    // The raw projections render after them, in order.
+                    for expression in &self.expr_projections {
+                        if !first {
+                            sql.push_str(", ");
+                        }
+                        sql.push_str(&expression.render(params, dialect));
+                        first = false;
+                    }
                 }
             }
         }
@@ -2083,14 +2127,14 @@ impl Select {
         }
 
         if self.unions.is_empty() {
-            self.render_tail(&mut sql, params, dialect);
+            self.render_tail(&mut sql, params, dialect)?;
         } else {
             for (op, branch) in &self.unions {
                 let operand = branch.render(params, dialect)?;
                 sql.push(' ');
                 sql.push_str(&dialect.render_set_op(*op, &operand));
             }
-            self.render_tail(&mut sql, params, dialect);
+            self.render_tail(&mut sql, params, dialect)?;
         }
         Ok(sql)
     }
@@ -2101,43 +2145,31 @@ impl Select {
         sql: &mut String,
         params: &mut Vec<Value>,
         dialect: &dyn crate::dialect::Dialect,
-    ) {
-        if self.random_order {
-            // The function name is dialect-owned and must NOT be quoted: it is
-            // a call, not an identifier.
-            sql.push_str(" ORDER BY ");
-            sql.push_str(dialect.random_function());
-        } else if !self.order.is_empty() {
-            let parts: Vec<String> = self
-                .order
-                .iter()
-                .map(|(col, dir)| {
-                    format!(
-                        "{} {}",
-                        col.as_str(),
-                        match dir {
-                            Direction::Asc => "ASC",
-                            Direction::Desc => "DESC",
-                        }
-                    )
-                })
-                .collect();
-            sql.push_str(" ORDER BY ");
-            sql.push_str(&parts.join(", "));
+    ) -> Result<(), AppError> {
+        if self.random_order && (!self.order.is_empty() || !self.expr_order.is_empty()) {
+            return Err(AppError::validation(
+                "random order cannot be combined with explicit ORDER BY columns",
+            ));
         }
 
-        if let Some(n) = self.limit {
-            params.push(Value::Int(n as i64));
-            sql.push_str(&format!(" LIMIT {}", dialect.placeholder(params.len())));
-        }
-        if let Some(n) = self.offset {
-            params.push(Value::Int(n as i64));
-            sql.push_str(&format!(" OFFSET {}", dialect.placeholder(params.len())));
-        }
-        if !self.expr_order.is_empty() {
-            let mut parts: Vec<String> = Vec::with_capacity(self.expr_order.len());
+        // One ORDER BY clause, rendered before LIMIT/OFFSET (and before the
+        // limit binds are pushed, so placeholder numbering follows SQL text).
+        let mut order_parts: Vec<String> = Vec::new();
+        if self.random_order {
+            order_parts.push(dialect.random_function().to_string());
+        } else {
+            for (col, dir) in &self.order {
+                order_parts.push(format!(
+                    "{} {}",
+                    col.as_str(),
+                    match dir {
+                        Direction::Asc => "ASC",
+                        Direction::Desc => "DESC",
+                    }
+                ));
+            }
             for (expression, direction) in &self.expr_order {
-                parts.push(format!(
+                order_parts.push(format!(
                     "{} {}",
                     expression.render(params, dialect),
                     match direction {
@@ -2146,13 +2178,29 @@ impl Select {
                     }
                 ));
             }
+        }
+        if !order_parts.is_empty() {
             sql.push_str(" ORDER BY ");
-            sql.push_str(&parts.join(", "));
+            sql.push_str(&order_parts.join(", "));
+        }
+
+        if let Some(n) = self.limit {
+            let n = i64::try_from(n)
+                .map_err(|_| AppError::validation("LIMIT exceeds the signed 64-bit range"))?;
+            params.push(Value::Int(n));
+            sql.push_str(&format!(" LIMIT {}", dialect.placeholder(params.len())));
+        }
+        if let Some(n) = self.offset {
+            let n = i64::try_from(n)
+                .map_err(|_| AppError::validation("OFFSET exceeds the signed 64-bit range"))?;
+            params.push(Value::Int(n));
+            sql.push_str(&format!(" OFFSET {}", dialect.placeholder(params.len())));
         }
         if let Some(lock) = self.lock {
             sql.push(' ');
             sql.push_str(&dialect.render_lock(lock));
         }
+        Ok(())
     }
 }
 
@@ -2819,6 +2867,72 @@ mod tests {
         assert!(!base
             .where_exists(Select::from_table(id("secrets")))
             .is_single_source_read());
+    }
+
+    #[test]
+    fn raw_projection_renders_without_columns_and_windows_separate_with_commas() {
+        let expr = crate::expr::SqlExpr::new("COALESCE(?, 0)", vec![Value::Int(7)]).unwrap();
+        let q = Select::from_table(id("t"))
+            .select_expr(expr)
+            .build(&crate::dialect::POSTGRES)
+            .unwrap();
+        assert_eq!(q.sql, "SELECT COALESCE($1, 0) FROM t");
+        assert_eq!(q.params, vec![Value::Int(7)]);
+
+        let first = crate::window::WindowSpec::new(crate::window::WindowFunction::Count);
+        let second = crate::window::WindowSpec::new(crate::window::WindowFunction::RowNumber);
+        let q = Select::from_table(id("t"))
+            .window(first)
+            .window(second)
+            .build(&crate::dialect::POSTGRES)
+            .unwrap();
+        assert_eq!(
+            q.sql,
+            "SELECT COUNT(*) OVER (), ROW_NUMBER() OVER () FROM t"
+        );
+    }
+
+    #[test]
+    fn order_by_expr_renders_before_limit_with_continuous_binds() {
+        let expr = crate::expr::SqlExpr::new("COALESCE(?, 0)", vec![Value::Int(1)]).unwrap();
+        let q = Select::from_table(id("t"))
+            .order_by(id("id"), Direction::Asc)
+            .order_by_expr(expr, Direction::Desc)
+            .limit(10)
+            .offset(5)
+            .build(&crate::dialect::POSTGRES)
+            .unwrap();
+        assert_eq!(
+            q.sql,
+            "SELECT * FROM t ORDER BY id ASC, COALESCE($1, 0) DESC LIMIT $2 OFFSET $3"
+        );
+        assert_eq!(q.params, vec![Value::Int(1), Value::Int(10), Value::Int(5)]);
+    }
+
+    #[test]
+    fn group_rejects_raw_expressions_instead_of_dropping_them() {
+        let expr = crate::expr::SqlExpr::raw("tenant_id = 1").unwrap();
+        let err = Select::from_table(id("t"))
+            .group(|g| g.where_eq(id("a"), 1i64).where_expr(expr))
+            .build(&crate::dialect::POSTGRES)
+            .unwrap_err();
+        assert!(err.public_message.contains("conditions only"));
+    }
+
+    #[test]
+    fn distinct_on_requires_an_order_even_on_postgres() {
+        let err = Select::from_table(id("t"))
+            .distinct_on(vec![id("a")])
+            .build(&crate::dialect::POSTGRES)
+            .unwrap_err();
+        assert!(err.public_message.contains("ORDER BY"));
+
+        let ok = Select::from_table(id("t"))
+            .distinct_on(vec![id("a")])
+            .order_by(id("a"), Direction::Asc)
+            .build(&crate::dialect::POSTGRES)
+            .unwrap();
+        assert!(ok.sql.contains("DISTINCT ON (a)"));
     }
 
     #[test]

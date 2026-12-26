@@ -6,13 +6,31 @@
 //! physical object namespace. This crate does not own encryption keys or
 //! parse the KELSA wire format.
 
-use crate::ObjectRef;
+use crate::{validate_bucket, validate_object_key, ObjectRef};
 use eghil_foundation::AppError;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 const MAX_ID_BYTES: usize = 128;
-const MAX_KEY_BYTES: usize = 1024;
+
+/// Canonical identifier guard for tenant/artifact/release segments: bounded,
+/// path-safe charset only, and never a dot segment — so IDs cannot alter the
+/// `tenants/{tenant}/artifacts/{artifact}/{release}/` namespace boundary.
+fn validate_identifier(name: &str, value: &str) -> Result<(), AppError> {
+    if value.is_empty()
+        || value.len() > MAX_ID_BYTES
+        || value == "."
+        || value == ".."
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(AppError::validation(format!(
+            "encrypted artifact {name} identifier is invalid"
+        )));
+    }
+    Ok(())
+}
 
 /// Immutable metadata describing one encrypted artifact object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +55,10 @@ impl EncryptedArtifactDescriptor {
             ("tenant", self.tenant_id.as_str()),
             ("artifact", self.artifact_id.as_str()),
             ("release", self.release_id.as_str()),
-            ("bucket", self.object.bucket.as_str()),
+        ] {
+            validate_identifier(name, value)?;
+        }
+        for (name, value) in [
             ("wrapping key", self.wrapping_key_id.as_str()),
             ("wrapping key version", self.wrapping_key_version.as_str()),
         ] {
@@ -48,21 +69,8 @@ impl EncryptedArtifactDescriptor {
                 )));
             }
         }
-        if self.object.key.is_empty()
-            || self.object.key.len() > MAX_KEY_BYTES
-            || self.object.key.starts_with('/')
-            || self.object.key.contains('\\')
-            || self.object.key.contains(':')
-            || self
-                .object
-                .key
-                .split('/')
-                .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-        {
-            return Err(AppError::validation(
-                "encrypted artifact object key is not canonical",
-            ));
-        }
+        validate_bucket(&self.object.bucket)?;
+        validate_object_key(&self.object.key)?;
         let expected_prefix = format!(
             "tenants/{}/artifacts/{}/{}/",
             self.tenant_id, self.artifact_id, self.release_id
@@ -169,5 +177,24 @@ mod tests {
         let mut invalid = descriptor();
         invalid.ciphertext_sha256 = "A".repeat(64);
         assert!(invalid.validate().is_err());
+    }
+
+    /// Identifiers are canonical segments: slash/percent/whitespace/dot
+    /// values cannot rewrite the tenant/artifact/release namespace prefix.
+    #[test]
+    fn descriptor_rejects_noncanonical_identifiers() {
+        for bad in ["../other", "a/b", "a%b", "a b", ".", "..", "a\tb"] {
+            let mut d = descriptor();
+            d.tenant_id = bad.into();
+            assert!(d.validate().is_err(), "tenant accepted {bad:?}");
+
+            let mut d = descriptor();
+            d.artifact_id = bad.into();
+            assert!(d.validate().is_err(), "artifact accepted {bad:?}");
+
+            let mut d = descriptor();
+            d.release_id = bad.into();
+            assert!(d.validate().is_err(), "release accepted {bad:?}");
+        }
     }
 }

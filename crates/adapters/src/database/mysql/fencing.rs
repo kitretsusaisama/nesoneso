@@ -42,9 +42,10 @@ impl MySqlFencingAuthority {
         // allocator on the unique namespace key. The following FOR UPDATE
         // serializes expiry inspection and epoch advancement.
         let inserted = sqlx::query(
-            r#"INSERT IGNORE INTO eghil_coordination_fence_counters
+            r#"INSERT INTO eghil_coordination_fence_counters
                    (namespace, last_epoch, lease_expires_at)
-               VALUES (?, 1, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? MICROSECOND))"#,
+               VALUES (?, 1, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? MICROSECOND))
+               ON DUPLICATE KEY UPDATE namespace = VALUES(namespace)"#,
         )
         .bind(&namespace)
         .bind(ttl_us)
@@ -105,7 +106,10 @@ impl MySqlFencingAuthority {
         let ttl_us = Self::ttl_micros(ttl)?;
         let result = sqlx::query(
             r#"UPDATE eghil_coordination_fence_counters
-               SET lease_expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? MICROSECOND)
+               SET lease_expires_at = GREATEST(
+                       lease_expires_at,
+                       DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? MICROSECOND)
+                   )
                WHERE namespace = ? AND last_epoch = ?
                  AND lease_expires_at > UTC_TIMESTAMP(6)"#,
         )

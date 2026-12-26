@@ -205,7 +205,7 @@ impl ContractSurface {
         graph_input.push(json!({ "capabilities": capabilities }));
 
         let config = hash_files(root, &["config"], &["toml"])?;
-        let profile = hash_named_files(root, &[Path::new("eghil.toml")])?;
+        let profile = hash_project_profile(root)?;
         let migrations = migration_inventory(root)?;
         let packages = package_inventory(root)?;
         let views_files = hash_files(root, &["resources/views"], &["html", "htm"])?;
@@ -314,7 +314,7 @@ pub struct UpgradeReport {
     pub from: String,
     pub to: String,
     pub applied_at: String,
-    /// `applied` | `no-op` | `rolled-back`.
+    /// `applied` | `no-op` | `rolled-back` | `failed`.
     pub outcome: String,
     pub steps: Vec<StepRecord>,
     pub contract_before: ContractSurface,
@@ -677,12 +677,10 @@ fn rewrite_profile(root: &Path, to: &str) -> Result<FileChange, String> {
 /// transaction writes the bytes — computing the rewrite twice would let the
 /// preview and the apply drift apart.
 fn profile_rewrite(root: &Path, to: &str) -> Result<(FileChange, Option<String>), String> {
-    let path = root.join("eghil.toml");
-    let file = "eghil.toml".to_string();
-    let Ok(raw) = std::fs::read_to_string(&path) else {
+    let Some(path) = eghil_config::project_profile_path(root) else {
         return Ok((
             FileChange {
-                file,
+                file: "eghil.toml".to_string(),
                 line_before: None,
                 line_after: None,
                 changed: false,
@@ -690,6 +688,13 @@ fn profile_rewrite(root: &Path, to: &str) -> Result<(FileChange, Option<String>)
             None,
         ));
     };
+    let file = path
+        .strip_prefix(root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let before_line = raw
         .lines()
         .find(|l| l.trim_start().starts_with("framework"))
@@ -730,7 +735,7 @@ fn profile_rewrite(root: &Path, to: &str) -> Result<(FileChange, Option<String>)
         let header = lines
             .iter()
             .position(|l| l.trim() == "[project]")
-            .ok_or_else(|| "eghil.toml has no [project] table".to_string())?;
+            .ok_or_else(|| format!("{file} has no [project] table"))?;
         lines.insert(header + 1, format!("framework = \"{to}\""));
     }
     let mut after = lines.join("\n");
@@ -739,7 +744,7 @@ fn profile_rewrite(root: &Path, to: &str) -> Result<(FileChange, Option<String>)
     }
     after
         .parse::<toml::Value>()
-        .map_err(|e| format!("rewritten eghil.toml does not parse: {e}"))?;
+        .map_err(|e| format!("rewritten {file} does not parse: {e}"))?;
     let line_after = after
         .lines()
         .find(|l| l.trim_start().starts_with("framework"))
@@ -802,7 +807,7 @@ pub fn fix_plan_with_registry(
         .collect();
     plan.up_to_date = plan.codemods.is_empty();
     plan.notes.push(
-        "eghil fix: codemods only — the dependency pin and the eghil.toml framework line \
+        "eghil fix: codemods only — the dependency pin and the profile framework line \
          are not moved; `eghil upgrade --apply` owns the version move"
             .into(),
     );
@@ -849,11 +854,11 @@ pub fn plan_with_registry(
         allowed_delta.insert("profile".into());
     }
     if profile.changed {
-        notes.push(
-            "eghil.toml [project].framework follows the dependency; the profile hash delta \
-             is declared by the engine"
-                .into(),
-        );
+        notes.push(format!(
+            "{} [project].framework follows the dependency; the profile hash delta \
+             is declared by the engine",
+            profile.file
+        ));
     }
     let up_to_date = !manifest.changed
         && !profile.changed
@@ -896,15 +901,16 @@ pub fn plan_with_registry(
 }
 
 fn project_name(root: &Path) -> Result<String, String> {
-    let profile = root.join("eghil.toml");
-    if let Ok(raw) = std::fs::read_to_string(&profile) {
-        if let Ok(value) = raw.parse::<toml::Value>() {
-            if let Some(name) = value
-                .get("project")
-                .and_then(|p| p.get("name"))
-                .and_then(|n| n.as_str())
-            {
-                return Ok(name.to_string());
+    if let Some(profile) = eghil_config::project_profile_path(root) {
+        if let Ok(raw) = std::fs::read_to_string(&profile) {
+            if let Ok(value) = raw.parse::<toml::Value>() {
+                if let Some(name) = value
+                    .get("project")
+                    .and_then(|p| p.get("name"))
+                    .and_then(|n| n.as_str())
+                {
+                    return Ok(name.to_string());
+                }
             }
         }
     }
@@ -1074,8 +1080,7 @@ fn apply_codemods(root: &Path, codemods: &[PlannedCodemod], tx: &mut FileTx) -> 
 fn migration_plan(root: &Path) -> Result<MigrationPlan, String> {
     let release = eghil_deployment::read_manifest(root)
         .map_err(|e| format!("release manifest: {}", e.public_message))?;
-    let current = eghil_deployment::shipped_migrations(root)
-        .map_err(|e| format!("migrations: {}", e.public_message))?;
+    let current = all_migrations(root)?;
     let mut plan = MigrationPlan {
         release_version: release.as_ref().map(|m| m.version.clone()),
         added: Vec::new(),
@@ -1102,6 +1107,15 @@ fn migration_plan(root: &Path) -> Result<MigrationPlan, String> {
                      that requires them (post-migrate stage)"
                         .into(),
                 );
+                if manifest.migrations.iter().all(|m| !m.name.contains('/'))
+                    && plan.added.iter().any(|name| name.contains('/'))
+                {
+                    plan.notes.push(
+                        "the release manifest predates the all-driver migration inventory; \
+                         rebuild with `eghil build` to record forward-only/mysql migrations"
+                            .into(),
+                    );
+                }
             }
         }
         None => plan.notes.push(
@@ -1182,26 +1196,55 @@ fn guest_recompile_status(
     let parsed: toml::Value = raw
         .parse()
         .map_err(|e| format!("{}: {e}", dir.join("Cargo.toml").display()))?;
-    let dep = parsed
-        .get("dependencies")
-        .and_then(|d| d.get("eghil"))
-        .and_then(|d| d.as_table());
-    let pinned = dep
-        .and_then(|d| d.get("version"))
-        .and_then(|v| v.as_str())
-        .map(|v| v.trim_start_matches('=').to_string());
-    let path_dep = dep
-        .and_then(|d| d.get("path"))
-        .and_then(|p| p.as_str())
-        .map(|p| resolve_relative(&dir, p));
-    let resolved = match (pinned, path_dep) {
-        (Some(version), _) => Some(version),
-        (None, Some(path)) => read_package_version(&path)?,
-        _ => None,
-    };
+    let dep = parsed.get("dependencies").and_then(|d| d.get("eghil"));
     let dir_display = dir.display().to_string();
+    let (pinned, path_dep) = match dep {
+        Some(toml::Value::String(version)) => {
+            (Some(version.trim_start_matches('=').to_string()), None)
+        }
+        Some(toml::Value::Table(table)) => {
+            let pinned = table
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim_start_matches('=').to_string());
+            let path = table
+                .get("path")
+                .and_then(|p| p.as_str())
+                .map(|p| resolve_relative(&dir, p));
+            (pinned, path)
+        }
+        Some(_) => {
+            return Ok((
+                true,
+                Some(dir_display.clone()),
+                Some(format!(
+                    "guest {name} declares an eghil dependency in an unrecognised shape — \
+                     rebuild with `mitts build --release --target wasm32-wasip1` in \
+                     {dir_display:?} before activation"
+                )),
+            ))
+        }
+        None => {
+            return Ok((
+                true,
+                Some(dir_display.clone()),
+                Some(format!(
+                    "guest {name} has a Cargo.toml but no eghil dependency — recompile \
+                     status cannot be proven; rebuild with `mitts build --release \
+                     --target wasm32-wasip1` in {dir_display:?} before activation"
+                )),
+            ))
+        }
+    };
+    // A path dependency overrides the version for Cargo resolution; prefer it
+    // and fail closed when its manifest version cannot be read.
+    let resolved = if let Some(path) = path_dep {
+        read_package_version(&path)
+    } else {
+        Ok(pinned)
+    };
     match resolved {
-        Some(version) if version != to_version => Ok((
+        Ok(Some(version)) if version != to_version => Ok((
             true,
             Some(dir_display.clone()),
             Some(format!(
@@ -1210,13 +1253,23 @@ fn guest_recompile_status(
                  before activation"
             )),
         )),
-        Some(_) => Ok((false, Some(dir_display), None)),
-        None => Ok((
-            false,
-            Some(dir_display),
+        Ok(Some(_)) => Ok((false, Some(dir_display), None)),
+        Ok(None) => Ok((
+            true,
+            Some(dir_display.clone()),
             Some(format!(
-                "guest {name} has a Cargo.toml but no resolvable eghil dependency — \
-                 recompile status cannot be proven"
+                "guest {name} has a Cargo.toml but no resolvable eghil version — \
+                 fail-closed: rebuild with `mitts build --release --target wasm32-wasip1` \
+                 in {dir_display:?} before activation"
+            )),
+        )),
+        Err(error) => Ok((
+            true,
+            Some(dir_display.clone()),
+            Some(format!(
+                "guest {name} path dependency cannot be resolved ({error}) — fail-closed: \
+                 rebuild with `mitts build --release --target wasm32-wasip1` in \
+                 {dir_display:?} before activation"
             )),
         )),
     }
@@ -1485,7 +1538,37 @@ pub fn apply(
     options: &ApplyOptions,
     verifier: &dyn BuildVerifier,
 ) -> Result<UpgradeReport, String> {
-    write_json(root, PLAN_FILE, plan)?;
+    // Invalidate any previous run's report before doing anything: a failure
+    // below must never leave an older "applied" report on disk to be printed
+    // as if it described this run.
+    let report_path = root.join(REPORT_FILE);
+    match std::fs::remove_file(&report_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "cannot clear previous upgrade report {}: {e}",
+                report_path.display()
+            ))
+        }
+    }
+    if let Err(error) = write_json(root, PLAN_FILE, plan) {
+        let reason = format!("plan: {error}");
+        let steps = vec![StepRecord {
+            name: "plan".into(),
+            status: "failed".into(),
+            detail: Some(error),
+        }];
+        let report = failure_report(
+            plan,
+            "failed",
+            &reason,
+            steps,
+            plan.contract.clone(),
+            String::new(),
+        );
+        return Err(write_failure_report(root, &report, reason));
+    }
 
     // Idempotence: an up-to-date plan touches no byte, so it takes no backup
     // and reports `no-op` instead of pretending to have applied something.
@@ -1520,25 +1603,71 @@ pub fn apply(
 
     if plan.requires_allow_breaking {
         if !options.allow_breaking {
-            return Err(format!(
-                "{} → {} crosses a MAJOR version: pass --allow-breaking and record the \
-                 decision in docs/API-STABILITY.md",
-                plan.from.resolved.as_deref().unwrap_or("?"),
-                plan.to.resolved.as_deref().unwrap_or("?")
+            return Err(fail_before_transaction(
+                root,
+                plan,
+                "precondition",
+                format!(
+                    "{} → {} crosses a MAJOR version: pass --allow-breaking and record the \
+                     decision in docs/API-STABILITY.md",
+                    plan.from.resolved.as_deref().unwrap_or("?"),
+                    plan.to.resolved.as_deref().unwrap_or("?")
+                ),
             ));
         }
-        breaking_decision(root, plan.to.resolved.as_deref().unwrap_or(""))?;
+        if let Err(reason) = breaking_decision(root, plan.to.resolved.as_deref().unwrap_or("")) {
+            return Err(fail_before_transaction(
+                root,
+                plan,
+                "precondition",
+                reason,
+            ));
+        }
     }
 
-    fault("pre-gate").map_err(fail_message)?;
-    let before = ContractSurface::capture(root).map_err(|e| format!("pre-gate: {e}"))?;
-    verifier
-        .verify(root)
-        .map_err(|e| format!("pre-gate build verification: {e}"))?;
+    if let Err(failure) = fault("pre-gate") {
+        return Err(fail_before_transaction(
+            root,
+            plan,
+            &failure.step,
+            failure.reason,
+        ));
+    }
+    let before = match ContractSurface::capture(root) {
+        Ok(surface) => surface,
+        Err(e) => {
+            return Err(fail_before_transaction(
+                root,
+                plan,
+                "pre-gate",
+                format!("pre-gate: {e}"),
+            ))
+        }
+    };
+    if let Err(e) = verifier.verify(root) {
+        return Err(fail_before_transaction(
+            root,
+            plan,
+            "pre-gate",
+            format!("pre-gate build verification: {e}"),
+        ));
+    }
 
     let touched = touched_files(plan);
-    fault("backup").map_err(fail_message)?;
-    let mut tx = FileTx::begin(root, &touched)?;
+    if let Err(failure) = fault("backup") {
+        return Err(fail_before_transaction(
+            root,
+            plan,
+            &failure.step,
+            failure.reason,
+        ));
+    }
+    let mut tx = match FileTx::begin(root, &touched) {
+        Ok(tx) => tx,
+        Err(e) => {
+            return Err(fail_before_transaction(root, plan, "backup", e));
+        }
+    };
     let backup = tx.backup_relative();
 
     let outcome = run_steps(root, plan, verifier, &mut tx, &before, &fault);
@@ -1569,38 +1698,103 @@ pub fn apply(
             Ok(report)
         }
         Err(failure) => {
-            let restored = tx
-                .restore()
-                .map_err(|e| format!("{}; additionally the restore failed: {e}", failure.reason))?;
             steps.push(StepRecord {
                 name: failure.step.clone(),
                 status: "failed".into(),
                 detail: Some(failure.reason.clone()),
             });
-            steps.push(step_ok("restore"));
-            let report = UpgradeReport {
-                schema: UPGRADE_SCHEMA,
-                project: plan.project.clone(),
-                from: plan.from.resolved.clone().unwrap_or_default(),
-                to: plan.to.resolved.clone().unwrap_or_default(),
-                applied_at: rfc3339_now(),
-                outcome: "rolled-back".into(),
-                steps,
-                contract_before: before,
-                contract_after: None,
-                accepted_delta: Vec::new(),
-                failure: Some(failure.reason.clone()),
-                backup: backup.clone(),
-                build_verified: false,
-                notes: plan.notes.clone(),
-            };
-            write_json(root, REPORT_FILE, &report)?;
-            Err(format!(
-                "upgrade failed at {}: {}; {restored} file(s) restored byte-exact from {backup}",
-                failure.step, failure.reason
-            ))
+            match tx.restore() {
+                Ok(restored) => {
+                    steps.push(step_ok("restore"));
+                    let report = failure_report(
+                        plan,
+                        "rolled-back",
+                        &failure.reason,
+                        steps,
+                        before,
+                        backup.clone(),
+                    );
+                    let message = format!(
+                        "upgrade failed at {}: {}; {restored} file(s) restored byte-exact from {backup}",
+                        failure.step, failure.reason
+                    );
+                    Err(write_failure_report(root, &report, message))
+                }
+                Err(restore_error) => {
+                    let combined =
+                        format!("{}; restore failed: {restore_error}", failure.reason);
+                    steps.push(StepRecord {
+                        name: "restore".into(),
+                        status: "failed".into(),
+                        detail: Some(restore_error.clone()),
+                    });
+                    let report = failure_report(
+                        plan,
+                        "failed",
+                        &combined,
+                        steps,
+                        before,
+                        backup.clone(),
+                    );
+                    let message = format!(
+                        "upgrade failed at {}: {combined} (backup retained at {backup})",
+                        failure.step
+                    );
+                    Err(write_failure_report(root, &report, message))
+                }
+            }
         }
     }
+}
+
+fn failure_report(
+    plan: &UpgradePlan,
+    outcome: &str,
+    failure: &str,
+    steps: Vec<StepRecord>,
+    contract_before: ContractSurface,
+    backup: String,
+) -> UpgradeReport {
+    UpgradeReport {
+        schema: UPGRADE_SCHEMA,
+        project: plan.project.clone(),
+        from: plan.from.resolved.clone().unwrap_or_default(),
+        to: plan.to.resolved.clone().unwrap_or_default(),
+        applied_at: rfc3339_now(),
+        outcome: outcome.into(),
+        steps,
+        contract_before,
+        contract_after: None,
+        accepted_delta: Vec::new(),
+        failure: Some(failure.to_string()),
+        backup,
+        build_verified: false,
+        notes: plan.notes.clone(),
+    }
+}
+
+fn write_failure_report(root: &Path, report: &UpgradeReport, message: String) -> String {
+    match write_json(root, REPORT_FILE, report) {
+        Ok(()) => message,
+        Err(e) => format!("{message}; additionally writing {REPORT_FILE} failed: {e}"),
+    }
+}
+
+fn fail_before_transaction(root: &Path, plan: &UpgradePlan, step: &str, reason: String) -> String {
+    let steps = vec![StepRecord {
+        name: step.to_string(),
+        status: "failed".into(),
+        detail: Some(reason.clone()),
+    }];
+    let report = failure_report(
+        plan,
+        "failed",
+        &reason,
+        steps,
+        plan.contract.clone(),
+        String::new(),
+    );
+    write_failure_report(root, &report, reason)
 }
 
 fn run_steps(
@@ -1647,7 +1841,8 @@ fn run_steps(
 
     if plan.profile.changed {
         fault("profile")?;
-        let raw = std::fs::read_to_string(root.join("eghil.toml"))
+        let profile_file = plan.profile.file.clone();
+        let raw = std::fs::read_to_string(root.join(&profile_file))
             .map_err(|e| ApplyFailure::new("profile", e.to_string()))?;
         if let Some(before_line) = &plan.profile.line_before {
             let current = raw
@@ -1657,7 +1852,7 @@ fn run_steps(
             if current.as_ref() != Some(before_line) {
                 return Err(ApplyFailure::new(
                     "profile",
-                    "eghil.toml changed after the plan was written; re-run the plan",
+                    format!("{profile_file} changed after the plan was written; re-run the plan"),
                 ));
             }
         }
@@ -1667,17 +1862,17 @@ fn run_steps(
         let Some(updated) = content else {
             return Err(ApplyFailure::new(
                 "profile",
-                "eghil.toml did not need the planned rewrite",
+                format!("{profile_file} did not need the planned rewrite"),
             ));
         };
-        tx.write("eghil.toml", updated.as_bytes())
-            .map_err(|e| ApplyFailure::new("profile", e))?;
         if !change.changed {
             return Err(ApplyFailure::new(
                 "profile",
-                "eghil.toml did not need the planned rewrite",
+                format!("{profile_file} did not need the planned rewrite"),
             ));
         }
+        tx.write(&change.file, updated.as_bytes())
+            .map_err(|e| ApplyFailure::new("profile", e))?;
         steps.push(step_ok("profile"));
     }
 
@@ -1737,7 +1932,7 @@ fn touched_files(plan: &UpgradePlan) -> Vec<String> {
         set.insert("Cargo.toml".to_string());
     }
     if plan.profile.changed {
-        set.insert("eghil.toml".to_string());
+        set.insert(plan.profile.file.clone());
     }
     for codemod in &plan.codemods {
         set.insert(codemod.file.clone());
@@ -1762,10 +1957,6 @@ fn breaking_decision(root: &Path, to: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn fail_message(failure: ApplyFailure) -> String {
-    format!("{}: {}", failure.step, failure.reason)
 }
 
 fn step_ok(name: &str) -> StepRecord {
@@ -1843,6 +2034,33 @@ pub fn record_live_rollback(
         detail: Some(reason.to_string()),
     });
     report.steps.push(step_ok("restore"));
+    write_json(root, REPORT_FILE, report)
+}
+
+/// A failed promotion whose file restore also failed: keep the evidence
+/// report honest instead of leaving the previous "applied" report in place.
+pub fn record_live_restore_failure(
+    root: &Path,
+    report: &mut UpgradeReport,
+    promotion_reason: &str,
+    restore_error: &str,
+) -> Result<(), String> {
+    report.outcome = "failed".into();
+    report.contract_after = None;
+    report.accepted_delta.clear();
+    report.failure = Some(format!(
+        "{promotion_reason}; restore failed: {restore_error}"
+    ));
+    report.steps.push(StepRecord {
+        name: "promotion".into(),
+        status: "failed".into(),
+        detail: Some(promotion_reason.to_string()),
+    });
+    report.steps.push(StepRecord {
+        name: "restore".into(),
+        status: "failed".into(),
+        detail: Some(restore_error.to_string()),
+    });
     write_json(root, REPORT_FILE, report)
 }
 
@@ -1985,17 +2203,17 @@ fn hash_files(root: &Path, dirs: &[&str], extensions: &[&str]) -> Result<(String
     Ok((hash_json(&json!(entries)), entries.len()))
 }
 
-fn hash_named_files(root: &Path, files: &[&Path]) -> Result<(String, usize), String> {
+fn hash_project_profile(root: &Path) -> Result<(String, usize), String> {
     let mut entries = BTreeMap::new();
-    for file in files {
-        let path = root.join(file);
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        entries.insert(
-            file.to_string_lossy().replace('\\', "/"),
-            eghil_deployment::sha256_hex(&bytes),
-        );
+    if let Some(path) = eghil_config::project_profile_path(root) {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.insert(rel, eghil_deployment::sha256_hex(&bytes));
     }
     Ok((hash_json(&json!(entries)), entries.len()))
 }
@@ -2013,10 +2231,76 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// Every migration directory a driver can apply from: pair migrations plus the
+/// postgres, mysql and tenant-mysql forward-only trees, and the fused-package
+/// `assets/` twins when a project is laid out that way.
+pub(crate) const MIGRATION_SOURCE_DIRS: &[&str] = &[
+    "database/migrations-pairs",
+    "database/migrations",
+    "database/migrations-mysql",
+    "database/tenant-migrations-mysql",
+    "assets/database/migrations-pairs",
+    "assets/database/migrations",
+    "assets/database/migrations-mysql",
+    "assets/database/tenant-migrations-mysql",
+];
+
+/// Enumerate every migration file the tree ships, not just pair migrations:
+/// pair entries keep their `<ts>_<name>` key; forward-only driver files are
+/// keyed by their root-relative path so postgres, mysql and tenant sets cannot
+/// collide. Used by `eghil build`, `upgrade report` and the upgrade preflight
+/// so drift in any driver tree is visible.
+pub(crate) fn all_migrations(
+    root: &Path,
+) -> Result<Vec<eghil_deployment::ShippedMigration>, String> {
+    let mut out = eghil_deployment::shipped_migrations(root)
+        .map_err(|e| format!("migrations: {}", e.public_message))?;
+    for dir in MIGRATION_SOURCE_DIRS {
+        let base = root.join(dir);
+        if !base.is_dir() {
+            continue;
+        }
+        let mut paths = Vec::new();
+        collect_files(&base, &mut paths)?;
+        paths.sort();
+        for path in paths {
+            if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                continue;
+            }
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            // Every `.up.sql` in `database/migrations-pairs` (postgres and
+            // mysql) is already recorded by deployment under its `<ts>_<name>`
+            // key. Rollback files are recorded too so rewriting a down script
+            // is drift rather than invisible; the fused `assets/` pairs are
+            // not read by deployment, so their `.up.sql` files stay here.
+            if *dir == "database/migrations-pairs" && file_name.ends_with(".up.sql") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            out.push(eghil_deployment::ShippedMigration {
+                name: rel,
+                sha256: eghil_deployment::sha256_hex(&bytes),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 fn migration_inventory(root: &Path) -> Result<(String, usize), String> {
-    let (pairs, pairs_count) = hash_files(root, &["database/migrations-pairs"], &["sql"])?;
-    let (plain, plain_count) = hash_files(root, &["database/migrations"], &["sql"])?;
-    Ok((hash_json(&json!([pairs, plain])), pairs_count + plain_count))
+    let mut parts = Vec::new();
+    let mut total = 0usize;
+    for dir in MIGRATION_SOURCE_DIRS {
+        let (hash, count) = hash_files(root, &[dir], &["sql"])?;
+        parts.push(json!({ "dir": dir, "hash": hash, "count": count }));
+        total += count;
+    }
+    Ok((hash_json(&json!(parts)), total))
 }
 
 fn package_inventory(root: &Path) -> Result<(String, usize, usize), String> {
@@ -2069,7 +2353,7 @@ fn rfc3339_now() -> String {
 pub fn locate_project() -> Result<PathBuf, String> {
     let mut dir = std::env::current_dir().map_err(|e| e.to_string())?;
     loop {
-        if dir.join("eghil.toml").exists() {
+        if eghil_config::project_profile_path(&dir).is_some() {
             return Ok(dir);
         }
         if !dir.pop() {
@@ -2082,7 +2366,7 @@ pub fn locate_project() -> Result<PathBuf, String> {
 /// A framework checkout owns its versions through `[workspace.package]` — the
 /// upgrade engine refuses to rewrite its own lockstep manifests.
 pub fn is_framework_workspace(root: &Path) -> bool {
-    !root.join("eghil.toml").exists()
+    eghil_config::project_profile_path(root).is_none()
         && root.join("framework/eghil/Cargo.toml").exists()
         && read_dependency(root).is_err()
 }
@@ -2529,17 +2813,17 @@ capability = "guest_read"
             );
             assert!(outcome.is_err(), "fault at {step} must fail the upgrade");
             assert_snapshot(fx.path(), &snap);
+            let report = read_report(fx.path()).expect("a failure report exists for every path");
+            assert!(report.failure.is_some(), "fault at {step}");
             match step {
                 "pre-gate" | "backup" => {
-                    assert!(
-                        read_report(fx.path()).is_none(),
-                        "{step} runs before the transaction: no rollback report"
+                    assert_eq!(
+                        report.outcome, "failed",
+                        "{step} runs before the file transaction: failed report, not stale/rolled-back"
                     );
                 }
                 _ => {
-                    let report = read_report(fx.path()).expect("rollback report");
                     assert_eq!(report.outcome, "rolled-back", "fault at {step}");
-                    assert!(report.failure.is_some());
                 }
             }
         }
@@ -2834,6 +3118,141 @@ capability = "guest_read"
         });
         let err = live_preflight(&plan, &promotion).expect_err("stale guest");
         assert!(err.contains("wasm"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_apply_replaces_a_stale_applied_report() {
+        let fx = Fixture::new("stale-report", "0.1.0", "0.1.0");
+        let fresh = plan(fx.path(), &to("0.1.0")).unwrap();
+        let noop = apply(fx.path(), &fresh, &ApplyOptions::default(), &ContractOnly).unwrap();
+        assert_eq!(noop.outcome, "no-op");
+        assert_eq!(read_report(fx.path()).unwrap().outcome, "no-op");
+
+        let breaking = plan(fx.path(), &to("1.0.0")).unwrap();
+        let err = apply(fx.path(), &breaking, &ApplyOptions::default(), &ContractOnly)
+            .expect_err("MAJOR without --allow-breaking refuses");
+        assert!(err.contains("MAJOR"), "{err}");
+        let report = read_report(fx.path()).expect("failed report written");
+        assert_eq!(report.outcome, "failed");
+        assert!(report.failure.as_deref().unwrap_or("").contains("MAJOR"));
+        assert_ne!(report.outcome, "no-op", "the stale report was replaced");
+    }
+
+    #[test]
+    fn legacy_kelson_profile_is_rewritten_and_hashed_in_place() {
+        let fx = Fixture::new("kelson", "0.1.0", "0.1.0");
+        fs::rename(fx.path().join("eghil.toml"), fx.path().join("kelson.toml")).unwrap();
+        let before = ContractSurface::capture(fx.path()).unwrap();
+        assert_ne!(
+            before.profile,
+            eghil_deployment::sha256_hex(b"{}"),
+            "the legacy profile contributes to the contract hash"
+        );
+
+        let plan = plan(fx.path(), &to("0.2.0")).unwrap();
+        assert_eq!(plan.profile.file, "kelson.toml");
+        assert!(plan.profile.changed);
+        let report = apply(fx.path(), &plan, &ApplyOptions::default(), &ContractOnly).unwrap();
+        assert_eq!(report.outcome, "applied");
+        let profile = fs::read_to_string(fx.path().join("kelson.toml")).unwrap();
+        assert!(profile.contains("framework = \"0.2.0\""));
+        assert!(!fx.path().join("eghil.toml").exists(), "legacy name kept");
+    }
+
+    #[test]
+    fn guest_recompile_reads_string_shorthand_and_prefers_path_dependencies() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-guest-recompile-{}-{}",
+            std::process::id(),
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let binary = root.join("guest.wasm");
+        let write_manifest = |body: &str| {
+            fs::write(root.join("Cargo.toml"), body).unwrap();
+        };
+
+        write_manifest(
+            "[package]\nname = \"guest\"\nversion = \"0.1.0\"\n\n\
+             [dependencies]\neghil = \"=0.1.0\"\n",
+        );
+        let (needs, dir, note) = guest_recompile_status(&binary, "guest", "0.2.0").unwrap();
+        assert!(needs, "string shorthand stale pin needs recompile: {note:?}");
+        assert_eq!(dir, Some(root.display().to_string()));
+
+        let vendor = root.join("vendor/eghil");
+        fs::create_dir_all(&vendor).unwrap();
+        fs::write(
+            vendor.join("Cargo.toml"),
+            "[package]\nname = \"eghil\"\nversion = \"0.2.0\"\n",
+        )
+        .unwrap();
+        write_manifest(
+            "[package]\nname = \"guest\"\nversion = \"0.1.0\"\n\n\
+             [dependencies]\neghil = { version = \"=0.1.0\", path = \"vendor/eghil\" }\n",
+        );
+        let (needs, _, note) = guest_recompile_status(&binary, "guest", "0.2.0").unwrap();
+        assert!(!needs, "path dependency wins over stale version pin: {note:?}");
+
+        fs::remove_dir_all(&vendor).unwrap();
+        let (needs, _, note) = guest_recompile_status(&binary, "guest", "0.2.0").unwrap();
+        assert!(needs, "unresolvable path fails closed: {note:?}");
+
+        write_manifest("[package]\nname = \"guest\"\nversion = \"0.1.0\"\n");
+        let (needs, _, note) = guest_recompile_status(&binary, "guest", "0.2.0").unwrap();
+        assert!(needs, "missing eghil dependency fails closed: {note:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migration_drift_covers_mysql_and_forward_only_driver_dirs() {
+        let fx = Fixture::new("migrations", "0.1.0", "0.1.0");
+        fx.write("database/migrations/20260101000001_init.sql", "SELECT 1;\n");
+        fx.write(
+            "database/migrations-mysql/20260101000001_init.sql",
+            "SELECT 2;\n",
+        );
+        let baseline = all_migrations(fx.path()).unwrap();
+        assert!(baseline
+            .iter()
+            .any(|m| m.name == "database/migrations-mysql/20260101000001_init.sql"));
+        let manifest = eghil_deployment::ReleaseManifest {
+            version: "0.1.0".into(),
+            profile: eghil_deployment::BuildProfile::Dev,
+            artifacts: Vec::new(),
+            git_commit: None,
+            git_dirty: None,
+            built_at: time::OffsetDateTime::now_utc(),
+            rustc: "test".into(),
+            migrations: baseline,
+        };
+        eghil_deployment::write_manifest(fx.path(), &manifest)
+            .map_err(|e| e.public_message)
+            .unwrap();
+        let before_inventory = migration_inventory(fx.path()).unwrap().0;
+
+        fx.write(
+            "database/migrations-mysql/20260101000001_init.sql",
+            "SELECT 3;\n",
+        );
+        let inventory_after = migration_inventory(fx.path()).unwrap().0;
+        assert_ne!(before_inventory, inventory_after);
+        let drift_plan = plan(fx.path(), &to("0.2.0")).unwrap();
+        assert!(drift_plan
+            .migrations
+            .changed
+            .contains(&"database/migrations-mysql/20260101000001_init.sql".to_string()));
+        fx.write("storage/framework/promotion.json", "{}");
+        let promotion = fx.path().join("storage/framework/promotion.json");
+        let err = live_preflight(&drift_plan, &promotion).expect_err("mysql drift refuses --live");
+        assert!(err.contains("immutable"), "{err}");
+
+        fx.write("database/migrations/20260102000001_add.sql", "SELECT 4;\n");
+        let next_plan = plan(fx.path(), &to("0.2.0")).unwrap();
+        assert!(next_plan
+            .migrations
+            .added
+            .contains(&"database/migrations/20260102000001_add.sql".to_string()));
     }
 
     #[test]

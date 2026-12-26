@@ -1348,7 +1348,12 @@ fn validate_request_budget(
                 if items.len() > limits.max_collection_items {
                     return Some("request object exceeds the configured member limit");
                 }
-                pending.extend(items.values().map(|item| (item, depth + 1)));
+                for (key, item) in items {
+                    if key.len() > limits.max_string_bytes {
+                        return Some("request object key exceeds the configured byte limit");
+                    }
+                    pending.push((item, depth + 1));
+                }
             }
             Value::String(value) if value.len() > limits.max_string_bytes => {
                 return Some("request string exceeds the configured byte limit");
@@ -1463,12 +1468,28 @@ impl Validator {
             report.push("_", reason);
             return Err(report);
         }
+        let mut expanded_total = 0usize;
         for spec in &self.specs {
             // Phase 4: `items.*.name` expands against the concrete input to
             // `items.0.name`, `items.1.name`, ... — each element validates
             // and reports under its own path. An expansion with no matches
             // (missing parent, empty array) skips the entry, Laravel-style.
-            for field in expand_field(input, &spec.field) {
+            let fields = expand_field(input, &spec.field);
+            expanded_total = expanded_total.saturating_add(fields.len());
+            if expanded_total > self.limits.max_fields {
+                report.push("_", "expanded validation paths exceed the configured field limit");
+                return Err(report);
+            }
+            for field in fields {
+                if field.len() > self.limits.max_field_path_bytes
+                    || field.split('.').count() > self.limits.max_field_path_segments
+                {
+                    report.push(
+                        "_",
+                        "expanded field path exceeds the configured path limit",
+                    );
+                    return Err(report);
+                }
                 let rules = &spec.rules;
                 let json_value = lookup(input, &field);
                 let upload = ctx.upload_for(&field);
@@ -3020,6 +3041,7 @@ mod tests {
     #[test]
     fn current_password_verifies_against_the_principal() {
         let verifier = |candidate: &str| candidate == "hunter2";
+        let principal = eghil_foundation::PrincipalId::new();
         let with = |ctx: ValidationContext<'_>| {
             Validator::new()
                 .field("pw", vec![Rule::CurrentPassword])
@@ -3027,17 +3049,26 @@ mod tests {
         };
 
         let ok = json!({ "pw": "hunter2" });
-        let ctx = ValidationContext::new(&ok).with_verifier(&verifier);
+        let ctx = ValidationContext::new(&ok)
+            .with_principal(principal)
+            .with_verifier(&verifier);
         assert!(with(ctx).is_ok());
 
         let bad = json!({ "pw": "wrong" });
-        let ctx = ValidationContext::new(&bad).with_verifier(&verifier);
+        let ctx = ValidationContext::new(&bad)
+            .with_principal(principal)
+            .with_verifier(&verifier);
         let report = with(ctx).expect_err("wrong password");
         assert_eq!(report.violations[0].message, "is incorrect");
 
         // no verifier wired (anonymous) fails closed with the same shape
-        let plain = ValidationContext::new(&bad);
+        let plain = ValidationContext::new(&bad).with_principal(principal);
         let report = with(plain).expect_err("no verifier");
+        assert_eq!(report.violations[0].message, "is incorrect");
+
+        // a verifier without an authenticated principal fails closed too
+        let anonymous = ValidationContext::new(&ok).with_verifier(&verifier);
+        let report = with(anonymous).expect_err("no principal");
         assert_eq!(report.violations[0].message, "is incorrect");
 
         // absent field: `current_password` is not implicit — it skips
@@ -3593,5 +3624,34 @@ mod kf11_budget_tests {
         assert!(validator
             .validate(&json!({"items": [{"name": "a"}, {"name": "b"}]}))
             .is_ok());
+    }
+
+    #[test]
+    fn wildcard_expansion_is_bounded_and_checks_expanded_path_limits() {
+        let validator = Validator::new().field("items.*.name", vec![Rule::Required]);
+        let too_many: Vec<_> = (0..300).map(|i| json!({ "name": format!("n{i}") })).collect();
+        let report = validator
+            .validate(&json!({ "items": too_many }))
+            .expect_err("expansion beyond max_fields is refused");
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.message.contains("field limit")), "{report:?}");
+
+        let long_key = "k".repeat(64);
+        let mut object = serde_json::Map::new();
+        object.insert(long_key, json!({ "name": "x" }));
+        let report = Validator::new()
+            .with_limits(ValidationLimits {
+                max_field_path_bytes: 32,
+                ..ValidationLimits::default()
+            })
+            .field("items.*.name", vec![Rule::Required])
+            .validate(&json!({ "items": object }))
+            .expect_err("expanded path over the byte limit is refused");
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.message.contains("field path")), "{report:?}");
     }
 }

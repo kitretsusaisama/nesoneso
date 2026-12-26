@@ -338,10 +338,12 @@ async fn dispatch(State(state): State<HttpState>, req: Request) -> Response {
         accepts_html,
     };
 
-    match state.plane.handle(request).await {
+    match state.plane.handle_tracked(request).await {
         Ok(resp) => success_response(resp),
-        Err(err) => {
-            let generation = state.plane.current_generation();
+        Err((err, pinned_generation)) => {
+            // Preserve the generation the request actually pinned; only fall
+            // back to the current generation when failure happened before pin.
+            let generation = pinned_generation.unwrap_or_else(|| state.plane.current_generation());
             error_response(err, generation)
         }
     }
@@ -433,8 +435,32 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+fn handler_status(resp: &ServingResponse) -> Result<StatusCode, Response> {
+    // Only standard final-response status codes are accepted. An out-of-range
+    // handler status is a server defect and must fail closed with 500 rather
+    // than silently becoming 200 OK.
+    let invalid = || {
+        let err = AppError::internal(format!(
+            "Handler returned invalid HTTP status code {}",
+            resp.status
+        ));
+        let err = match resp.correlation_id {
+            Some(correlation_id) => err.with_correlation(correlation_id),
+            None => err,
+        };
+        error_response(err, resp.generation)
+    };
+    if !(100..=599).contains(&resp.status) {
+        return Err(invalid());
+    }
+    StatusCode::from_u16(resp.status).map_err(|_| invalid())
+}
+
 fn success_response(resp: ServingResponse) -> Response {
-    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK);
+    let status = match handler_status(&resp) {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
     let generation = resp.generation.to_string();
     let request_id = resp.correlation_id.map(|c| c.to_string());
     let mut response = match resp.body {

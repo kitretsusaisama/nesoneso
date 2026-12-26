@@ -102,6 +102,7 @@ eghil-storage = { workspace = true, optional = true, features = ["tenant-ports"]
 [dev-dependencies]
 eghil-contracts = { workspace = true }
 eghil-jobs = { workspace = true }
+eghil-query = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

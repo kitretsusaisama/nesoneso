@@ -141,11 +141,19 @@ pub fn redact_str(line: &str, fields: &[String]) -> String {
             }
             // MNC-042: the PHI vocabulary matches on whole words, so a
             // camelCase key (`patientName`) is masked even though no
-            // vocabulary entry is its literal prefix.
+            // vocabulary entry is its literal prefix. Like the normal path,
+            // a PHI key only matches when followed by a key/value separator.
             if matched.is_none() {
                 let key = bare_key(line, i);
                 if !key.is_empty() && eghil_telemetry::is_phi_field(key) {
-                    matched = Some(key.len());
+                    let end = i + key.len();
+                    let after = bytes.get(end).copied();
+                    let sep_ok = matches!(after, Some(b':') | Some(b'='))
+                        || (after == Some(b'"')
+                            && bytes.get(end + 1) == Some(&b':'));
+                    if sep_ok {
+                        matched = Some(key.len());
+                    }
                 }
             }
         }
@@ -379,6 +387,19 @@ mod tests {
         assert!(out.contains("patient=[REDACTED]"), "got: {out}");
         assert!(!out.contains("Jane Doe"), "got: {out}");
         assert!(out.contains("slot=09:00"), "got: {out}");
+    }
+
+    #[test]
+    fn phi_fallback_requires_a_key_value_separator() {
+        let line = r#"{"note":"the patient went home"}"#;
+        let out = redact_str(line, &fields());
+        assert_eq!(out, line, "a bare prose word must not be redacted");
+        let pretty = "visit note: patient left early";
+        assert_eq!(
+            redact_str(pretty, &fields()),
+            pretty,
+            "prose without a key/value separator must pass through"
+        );
     }
 
     #[test]

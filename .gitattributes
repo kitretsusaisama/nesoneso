@@ -1,0 +1,7 @@
+# Migration SQL and manifests are hashed byte-for-byte (tenant shipment
+# sha256 checksums and pair checksums). Pin LF so Windows checkouts with
+# core.autocrlf=true match the checked-in LF hashes.
+*.sql text eol=lf
+*.psql text eol=lf
+database/migrations-pairs/manifest.toml text eol=lf
+database/tenant-migrations-mysql/manifest.toml text eol=lf

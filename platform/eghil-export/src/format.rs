@@ -13,22 +13,24 @@ pub fn sanitize_text(raw: &str) -> String {
 /// processor already masked structured fields).
 pub fn redact_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let lower = line.to_ascii_lowercase();
     let bytes = line.as_bytes();
-    let fields: Vec<&str> = eghil_telemetry::DEFAULT_SECRET_FIELDS.to_vec();
     let mut i = 0usize;
     while i < bytes.len() {
         let boundary = i == 0 || matches!(bytes[i - 1], b'{' | b',' | b'"' | b' ' | b'(');
         let mut matched: Option<usize> = None;
         if boundary {
-            for f in &fields {
-                if i + f.len() < bytes.len() && &lower[i..i + f.len()] == *f {
-                    let after = bytes[i + f.len()];
+            for f in eghil_telemetry::DEFAULT_SECRET_FIELDS {
+                let f = *f;
+                let end = i + f.len();
+                if end < bytes.len()
+                    && bytes
+                        .get(i..end)
+                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(f.as_bytes()))
+                {
+                    let after = bytes[end];
                     let sep_ok = after == b':'
                         || after == b'='
-                        || (after == b'"'
-                            && i + f.len() + 1 < bytes.len()
-                            && bytes[i + f.len() + 1] == b':');
+                        || (after == b'"' && end + 1 < bytes.len() && bytes[end + 1] == b':');
                     if sep_ok {
                         matched = Some(f.len());
                         break;
@@ -237,5 +239,21 @@ mod tests {
         let r2 = redact_line(l2);
         assert!(r2.contains("token=[REDACTED]"), "got {r2}");
         assert!(!r2.contains("abc123"));
+    }
+
+    #[test]
+    fn redact_line_handles_multibyte_without_panicking() {
+        let line = "slow \u{2026} password=hunter2 done \u{5b8c}\u{4e86}";
+        let out = redact_line(line);
+        assert!(out.contains("password=[REDACTED]"), "got {out}");
+        assert!(!out.contains("hunter2"));
+        assert!(out.starts_with("slow \u{2026} "), "got {out}");
+        assert!(out.ends_with(" done \u{5b8c}\u{4e86}"), "got {out}");
+
+        let json = "{\"message\":\"caf\u{e9} \u{2026} ok\",\"token\":\"s3cr3t\"}";
+        let out = redact_line(json);
+        assert!(out.contains(r#""token":"[REDACTED]""#), "got {out}");
+        assert!(!out.contains("s3cr3t"));
+        assert!(out.contains("caf\u{e9}"), "got {out}");
     }
 }

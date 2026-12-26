@@ -37,6 +37,101 @@ const ALLOWED_TENANT_TABLES: &[&str] = &[
     "eghil_tenant_migration_attempts",
 ];
 
+/// Diagnose server/account SQL statements without matching characters inside
+/// comments, string literals or quoted identifiers.
+fn forbidden_sql_statement(sql: &str) -> Option<&'static str> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let current = chars[index];
+        if current == '\'' || current == '"' || current == '`' {
+            let quote = current;
+            index += 1;
+            while index < chars.len() {
+                if chars[index] == '\\' && quote != '`' {
+                    index = (index + 2).min(chars.len());
+                    continue;
+                }
+                if chars[index] == quote {
+                    if chars.get(index + 1) == Some(&quote) {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if current == '#' {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if current == '-'
+            && chars.get(index + 1) == Some(&'-')
+            && matches!(
+                chars.get(index + 2).copied(),
+                None | Some(' ' | '\t' | '\r' | '\n')
+            )
+        {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if current == '/' && chars.get(index + 1) == Some(&'*') {
+            index += 2;
+            while index + 1 < chars.len() {
+                if chars[index] == '*' && chars[index + 1] == '/' {
+                    index += 2;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if current.is_ascii_alphabetic() || current == '_' {
+            let start = index;
+            while index < chars.len()
+                && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
+            {
+                index += 1;
+            }
+            tokens.push(chars[start..index].iter().collect::<String>().to_ascii_uppercase());
+            continue;
+        }
+        index += 1;
+    }
+    for token in &tokens {
+        if token == "USE" {
+            return Some("USE");
+        }
+        if token == "GRANT" {
+            return Some("GRANT");
+        }
+        if token == "REVOKE" {
+            return Some("REVOKE");
+        }
+    }
+    for pair in tokens.windows(2) {
+        match (pair[0].as_str(), pair[1].as_str()) {
+            ("CREATE", "USER") => return Some("CREATE USER"),
+            ("ALTER", "USER") => return Some("ALTER USER"),
+            ("DROP", "USER") => return Some("DROP USER"),
+            ("CREATE", "DATABASE") => return Some("CREATE DATABASE"),
+            ("DROP", "DATABASE") => return Some("DROP DATABASE"),
+            ("SET", "GLOBAL") => return Some("SET GLOBAL"),
+            ("SET", "PERSIST") => return Some("SET PERSIST"),
+            _ => {}
+        }
+    }
+    None
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shipment {
@@ -198,28 +293,21 @@ fn validate_shipment(root: &Path) -> Result<ValidatedShipment, AppError> {
                 "tenant migration shipment exceeds the 16 MiB total SQL limit",
             ));
         }
-        let sql = std::fs::read_to_string(&canonical_file).map_err(|error| {
-            AppError::persistence(format!("tenant migration SQL read failed: {error}"))
-        })?;
+        // Manifest hashes are over LF-normalized SQL. `.gitattributes` pins
+        // `*.sql` to LF, but an existing Windows working copy may still carry
+        // CRLF, so normalize before hashing and execution.
+        let sql = std::fs::read_to_string(&canonical_file)
+            .map_err(|error| {
+                AppError::persistence(format!("tenant migration SQL read failed: {error}"))
+            })?
+            .replace("\r\n", "\n");
         if sql.trim().is_empty() {
             return Err(AppError::validation("tenant migration SQL cannot be blank"));
         }
-        let upper_sql = sql.to_ascii_uppercase();
-        for forbidden in [
-            "GRANT ",
-            "REVOKE ",
-            "CREATE USER",
-            "ALTER USER",
-            "DROP USER",
-            "CREATE DATABASE",
-            "DROP DATABASE",
-            "USE ",
-            "SET GLOBAL",
-            "SET PERSIST",
-        ] {
-            if upper_sql.contains(forbidden) {
-                return Err(AppError::denied(format!("tenant-only migration contains forbidden server/account operation: {forbidden}")));
-            }
+        if let Some(forbidden) = forbidden_sql_statement(&sql) {
+            return Err(AppError::denied(format!(
+                "tenant-only migration contains forbidden server/account operation: {forbidden}"
+            )));
         }
         let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
         if checksum != migration.sha256 {
@@ -387,13 +475,17 @@ async fn validate_existing_ledger(
     )
     .fetch_all(&mut *conn)
     .await
-    .map_err(|_| AppError::persistence("failed to read tenant migration ledger"))?;
+    .map_err(|error| {
+        AppError::persistence(format!("failed to read tenant migration ledger: {error}"))
+    })?;
     let attempts: Vec<(u64, String, String, String)> = sqlx::query_as(
         "SELECT version, name, checksum_sha256, state FROM eghil_tenant_migration_attempts ORDER BY version",
     )
     .fetch_all(&mut *conn)
     .await
-    .map_err(|_| AppError::persistence("failed to read tenant migration attempts"))?;
+    .map_err(|error| {
+        AppError::persistence(format!("failed to read tenant migration attempts: {error}"))
+    })?;
 
     let mut applied = BTreeMap::new();
     for (version, name, checksum) in ledger {
@@ -539,6 +631,20 @@ async fn verify_current_on_connection(
     shipment: &ValidatedShipment,
 ) -> Result<(), AppError> {
     reject_unknown_relations(conn).await?;
+    let ledger_tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() \
+         AND table_name IN ('eghil_tenant_migration_ledger', 'eghil_tenant_migration_attempts')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|error| {
+        AppError::persistence(format!("cannot inspect tenant migration ledger: {error}"))
+    })?;
+    if ledger_tables != 2 {
+        return Err(AppError::conflict(
+            "tenant schema has no migration ledger; apply the tenant migration shipment before verification",
+        ));
+    }
     let applied = validate_existing_ledger(conn, shipment).await?;
     if applied.len() != shipment.migrations.len() {
         return Err(AppError::conflict(
@@ -627,7 +733,7 @@ pub fn workspace_shipment_root(workspace_root: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{expected_schema, validate_shipment};
+    use super::{expected_schema, forbidden_sql_statement, validate_shipment};
     use eghil_foundation::TenantId;
     use std::path::PathBuf;
 
@@ -653,5 +759,33 @@ mod tests {
     #[test]
     fn system_tenant_cannot_resolve_application_schema() {
         assert!(expected_schema(TenantId::system()).is_err());
+    }
+
+    #[test]
+    fn forbidden_statement_scan_ignores_comments_literals_and_substrings() {
+        assert_eq!(
+            forbidden_sql_statement("CREATE TABLE t (x INT); -- USE db"),
+            None
+        );
+        assert_eq!(
+            forbidden_sql_statement("INSERT INTO t VALUES ('GRANT ALL');"),
+            None
+        );
+        assert_eq!(
+            forbidden_sql_statement("CREATE TABLE because (id INT);"),
+            None
+        );
+        assert_eq!(
+            forbidden_sql_statement("GRANT SELECT ON t TO 'app'@'%';"),
+            Some("GRANT")
+        );
+        assert_eq!(
+            forbidden_sql_statement("CREATE USER 'rogue'@'%';"),
+            Some("CREATE USER")
+        );
+        assert_eq!(
+            forbidden_sql_statement("USE tenant_a;"),
+            Some("USE")
+        );
     }
 }

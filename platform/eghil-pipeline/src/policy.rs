@@ -38,6 +38,7 @@ pub enum Value {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     True,
+    False,
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Cmp {
@@ -276,11 +277,7 @@ impl Parser {
                 Ok(inner)
             }
             Some(Token::Bool(true)) => Ok(Expr::True),
-            Some(Token::Bool(false)) => Ok(Expr::Cmp {
-                field: Field::Sampled,
-                op: CmpOp::Eq,
-                value: Value::Bool(false), // always false against any fact? see eval
-            }),
+            Some(Token::Bool(false)) => Ok(Expr::False),
             Some(Token::Ident(name)) => {
                 let field = parse_field(&name)?;
                 let op = match self.next() {
@@ -395,9 +392,9 @@ fn eval_cmp(
     value: &Value,
 ) -> bool {
     if field == Field::Sampled {
-        // `sampled == false` literal support (used only by the parser's
-        // constant-false lowering); runtime sampling lives in the sampler.
-        return matches!((op, value), (CmpOp::Eq, Value::Bool(false)));
+        // Runtime sampling lives in the sampler, not as a policy fact; an
+        // unsupported comparison fails closed.
+        return false;
     }
     if field == Field::Level {
         let Some(actual) = event.payload.level_hint() else {
@@ -431,6 +428,7 @@ fn eval_cmp(
 fn eval_expr(event: &eghil_telemetry::Event, facts: &PolicyFacts, expr: &Expr) -> bool {
     match expr {
         Expr::True => true,
+        Expr::False => false,
         Expr::And(a, b) => eval_expr(event, facts, a) && eval_expr(event, facts, b),
         Expr::Or(a, b) => eval_expr(event, facts, a) || eval_expr(event, facts, b),
         Expr::Cmp { field, op, value } => eval_cmp(event, facts, *field, *op, value),
@@ -540,6 +538,23 @@ mod tests {
         assert!(eval_expr(&ev, &facts(), &e));
         let ok = log_event("production", Level::Info, "x");
         assert!(!eval_expr(&ok, &facts(), &e));
+    }
+
+    #[test]
+    fn boolean_literals_evaluate_to_their_values() {
+        let ev = log_event("production", Level::Info, "x");
+        assert!(eval_expr(&ev, &facts(), &parse_expr("true").unwrap()));
+        assert!(!eval_expr(&ev, &facts(), &parse_expr("false").unwrap()));
+        assert!(!eval_expr(
+            &ev,
+            &facts(),
+            &parse_expr("false && true").unwrap()
+        ));
+        assert!(!eval_expr(
+            &ev,
+            &facts(),
+            &parse_expr("sampled == false").unwrap()
+        ));
     }
 
     #[test]

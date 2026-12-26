@@ -10,7 +10,7 @@ async fn reference_application_holds_all_invariants() {
     assert_eq!(report.graph_operations, 2, "book + list operations");
     assert_eq!(
         report.graph_routes, 2,
-        "POST /api/v1/appointments + GET /api/v1/appointments/{{id}}"
+        "POST /api/v1/appointments + GET /api/v1/appointments"
     );
     assert_eq!(report.graph_events, 1, "appointment.booked");
 

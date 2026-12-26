@@ -163,11 +163,12 @@ impl PromotionPipeline {
                     .await);
             }
             // The release must actually have landed where it claims: a
-            // watermark short of the target means migrations are missing.
+            // watermark short or past the target means migrations moved
+            // beyond what the release was reviewed for.
             match self.executor.migrations().watermark().await {
                 Ok(w) => {
                     if let Some(expected) = release.target.db_version {
-                        if w < expected {
+                        if w != expected {
                             return Err(self.abort(
                                 &release,
                                 &checkpoint,
@@ -555,6 +556,38 @@ mod tests {
         assert_eq!(
             err.meta.get("rolled_back").and_then(|v| v.as_bool()),
             Some(true)
+        );
+        assert_eq!(*h.config.live.lock().unwrap(), 7, "config never activated");
+        assert!(
+            h.trace.under("health.post-traffic").is_empty(),
+            "later stages never ran"
+        );
+    }
+
+    /// A migration watermark past the release's target is also a stage-2
+    /// failure: the database moved beyond what the release was reviewed for.
+    #[tokio::test]
+    async fn overshooting_migrations_refuse_before_the_gate() {
+        let h = Harness::new();
+        // Release expects watermark 6, but the migration path reaches 7.
+        *h.migrations.reachable.lock().unwrap() = 7;
+        let p = pipeline(&h, None);
+
+        let err = p.promote(release()).await.unwrap_err();
+        assert_eq!(err.code, codes::WORKFLOW);
+        assert_eq!(
+            err.meta.get("stage").and_then(|v| v.as_str()),
+            Some("post-migrate"),
+            "refused before stage 2's gate"
+        );
+        assert_eq!(
+            err.meta.get("rolled_back").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            *h.migrations.watermark.lock().unwrap(),
+            5,
+            "watermark restored"
         );
         assert_eq!(*h.config.live.lock().unwrap(), 7, "config never activated");
         assert!(

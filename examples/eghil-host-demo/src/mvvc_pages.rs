@@ -603,25 +603,40 @@ pub fn router() -> Router<AppState> {
 }
 
 /// `GET /mvc/reports/daily` — refresh the read model, query the
-/// projection, carry its staleness, render the report page.
+/// projection, carry its staleness, render the report page. Requires an
+/// authenticated tenant-scoped identity; the projection never uses a fallback
+/// tenant.
 pub async fn daily(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     session: Option<Extension<ResolvedSession>>,
 ) -> axum::response::Response {
+    let tenant = match crate::graph_routes::resolve_identity(&state, &headers, session.as_deref()) {
+        Ok((_, Some(tenant))) => tenant,
+        Ok((_, None)) => {
+            return state.error_response(
+                &AppError::denied("the daily report requires a tenant-scoped session"),
+                &headers,
+                None,
+            );
+        }
+        Err(error) => return state.error_response(&error, &headers, None),
+    };
     let (def, store) = match report_store(&state) {
         Ok(pair) => pair,
         Err(error) => return state.error_response(&error, &headers, None),
     };
-    let tenant = state.default_tenant_id;
-    if let Err(error) = store.refresh(&def, tenant).await {
+    if let Err(error) = store.refresh(&def, Some(tenant)).await {
         return state.error_response(&error, &headers, None);
     }
-    let page = match store.query(&def, tenant, &[], &ListOpts::default()).await {
+    let page = match store
+        .query(&def, Some(tenant), &[], &ListOpts::default())
+        .await
+    {
         Ok(page) => page,
         Err(error) => return state.error_response(&error, &headers, None),
     };
-    let staleness = match store.staleness(&def, tenant).await {
+    let staleness = match store.staleness(&def, Some(tenant)).await {
         Ok(staleness) => staleness,
         Err(error) => return state.error_response(&error, &headers, None),
     };

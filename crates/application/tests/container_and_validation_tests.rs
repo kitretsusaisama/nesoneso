@@ -94,7 +94,7 @@ fn test_typed_validation_rules_and_rfc7807_envelopes() {
     assert!(fields.contains(&"email"));
     assert!(fields.contains(&"age"));
 
-    // DEF-07 / CX-1.5: Success with no rules evaluated is rejected
+    // Success with no rules evaluated is rejected
     let empty_errors = ValidationError::new();
     let no_rules_err = empty_errors
         .into_result()

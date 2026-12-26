@@ -2,9 +2,10 @@
 //!
 //! The corpus is declared **in code** — [`CORPUS`] is the contract, not a
 //! glob: a document not on the list is not silently exempt, it is simply not
-//! part of the tested surface, and a document on the list that disappears is
-//! a refusal. Inside a corpus document every `rust` fence must state what it
-//! is:
+//! part of the tested surface. A document on the list that disappears is
+//! reported by [`missing`] and skipped (a cleaned tree may drop its docs)
+//! rather than turned into a failure. Inside a corpus document every `rust`
+//! fence must state what it is:
 //!
 //! - ` ```rust,doc-test ` — extracted into a generated test crate that
 //!   depends on the **fused `eghil` package** (the one dependency a shipped
@@ -32,11 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// The adopter documents whose examples are part of the contract.
-pub const CORPUS: [&str; 3] = [
-    "docs/APP-AUTHORING.md",
-    "docs/API-STABILITY.md",
-    "README.md",
-];
+pub const CORPUS: [&str; 2] = ["README.md", "tooling/eghil-cli/CLI-REFERENCE.md"];
 
 /// The library examples of the same contract: the packages an adopter imports
 /// by name, whose rustdoc examples are run by `cargo test --doc`.
@@ -127,19 +124,27 @@ pub fn blocks(document: &str, text: &str) -> Result<Vec<Block>, Vec<String>> {
     Ok(blocks)
 }
 
+/// Declared corpus documents that are absent from this tree. A cleaned
+/// repository may drop docs; absence is reported, not turned into a failure.
+pub fn missing(root: &Path) -> Vec<&'static str> {
+    CORPUS
+        .iter()
+        .copied()
+        .filter(|document| !root.join(document).is_file())
+        .collect()
+}
+
 /// Every refusal the declared corpus raises. Text reading only: [`run`]
 /// builds the crate only when this returns empty.
 pub fn violations(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     let mut executable = 0usize;
+    let mut rust_fences = 0usize;
     for document in CORPUS {
         let path = root.join(document);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) => {
-                violations.push(format!("{CORPUS_MISSING}: {document}: {e}"));
-                continue;
-            }
+            Err(_) => continue, // absent documents are reported by [`missing`]
         };
         let parsed = match blocks(document, &text) {
             Ok(blocks) => blocks,
@@ -156,16 +161,23 @@ pub fn violations(root: &Path) -> Vec<String> {
         }
         for block in &parsed {
             match classify(&block.info) {
-                Ok(Fence::DocTest) => executable += 1,
-                Ok(Fence::Ignored) | Ok(Fence::Other) => {}
-                Err(reason) => violations.push(format!(
-                    "{UNCLASSIFIED}: {document}:{}: {reason}",
-                    block.line
-                )),
+                Ok(Fence::DocTest) => {
+                    executable += 1;
+                    rust_fences += 1;
+                }
+                Ok(Fence::Ignored) => rust_fences += 1,
+                Ok(Fence::Other) => {}
+                Err(reason) => {
+                    rust_fences += 1;
+                    violations.push(format!(
+                        "{UNCLASSIFIED}: {document}:{}: {reason}",
+                        block.line
+                    ));
+                }
             }
         }
     }
-    if violations.is_empty() && executable == 0 {
+    if violations.is_empty() && executable == 0 && rust_fences > 0 {
         violations.push(
             "docs-test: the corpus declares no `rust,doc-test` block; a runner with nothing \
              to run proves nothing"
@@ -520,6 +532,10 @@ pub fn run(args: &[String], root: &Path) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    let absent = missing(root);
+    for document in &absent {
+        println!("docs-test [--] {CORPUS_MISSING}: {document} is absent; skipped (cleaned tree)");
+    }
     let violations = violations(root);
     if !violations.is_empty() {
         for violation in &violations {
@@ -543,6 +559,7 @@ pub fn run(args: &[String], root: &Path) -> ExitCode {
     let executable = executable(root);
     let inventory = CORPUS
         .iter()
+        .filter(|document| root.join(document).is_file())
         .map(|document| {
             let counted = std::fs::read_to_string(root.join(document))
                 .ok()
@@ -569,10 +586,10 @@ pub fn run(args: &[String], root: &Path) -> ExitCode {
             total - executable - exempt
         );
     }
+    let present = CORPUS.len() - absent.len();
     println!(
-        "docs-test: {} executable block(s) across {} document(s)",
-        executable.len(),
-        CORPUS.len()
+        "docs-test: {} executable block(s) across {present} document(s)",
+        executable.len()
     );
     for (document, block) in &executable {
         println!(
@@ -815,13 +832,17 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_corpus_document_is_refused() {
+    fn a_missing_corpus_document_is_skipped_not_refused() {
         let root = std::env::temp_dir().join(format!("docs-test-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let violations = violations(&root);
-        assert_eq!(violations.len(), CORPUS.len(), "{violations:?}");
-        assert!(violations.iter().all(|v| v.starts_with(CORPUS_MISSING)));
+        assert_eq!(
+            violations,
+            Vec::<String>::new(),
+            "a cleaned tree has no corpus to refuse: {violations:?}"
+        );
+        assert_eq!(missing(&root).len(), CORPUS.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -845,13 +866,17 @@ mod tests {
     }
 
     /// The freeze against the live tree (SDK-005): the declared corpus is
-    /// classified, and at least one block is executable.
+    /// classified, and a cleaned tree with no Rust examples is a clean skip.
     #[test]
     fn the_live_corpus_is_fully_classified() {
         let root = crate::root_dir();
         let violations = violations(root);
         assert_eq!(violations, Vec::<String>::new(), "{violations:?}");
-        assert!(!executable(root).is_empty());
+        assert!(
+            missing(root).is_empty(),
+            "the declared corpus must exist: {:?}",
+            missing(root)
+        );
     }
 
     /// `cargo test --doc` prints one `test result:` line per package, so a

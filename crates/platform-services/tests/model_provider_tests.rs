@@ -191,6 +191,23 @@ async fn test_residency_violation_rejection() {
         }
         other => panic!("Expected ResidencyViolation, got {:?}", other),
     }
+
+    // Missing allowed region fails closed for a residency-pinned model.
+    let invocation_missing = ModelInvocation {
+        invocation_id: "inv-9005".to_string(),
+        tenant_id: TenantId::new(),
+        model_id: "llama-3-eu-isolated".to_string(),
+        prompt: "Classified EU query".to_string(),
+        temperature: None,
+        max_tokens: None,
+        timeout_millis: 1000,
+        idempotency_key: None,
+    };
+    let err_missing = registry
+        .dispatch(invocation_missing, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_missing, ModelError::ResidencyViolation { .. }));
 }
 
 #[tokio::test]

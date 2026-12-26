@@ -123,8 +123,8 @@ impl RegionalControlPlane for MultiRegionCoordinator {
             return Err(ControlPlaneError::RegionPartitioned(command.region));
         }
 
-        // Epoch fencing
-        if command.epoch.as_u64() < region_record.epoch.as_u64() {
+        // Epoch fencing: commands must carry the current region epoch exactly.
+        if command.epoch.as_u64() != region_record.epoch.as_u64() {
             return Err(ControlPlaneError::StaleEpoch {
                 command_epoch: command.epoch.as_u64(),
                 current_epoch: region_record.epoch.as_u64(),

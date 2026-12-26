@@ -3,6 +3,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use kernel::error::AppError;
+#[cfg(feature = "postgres")]
+use sqlx::Executor;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationScript {
@@ -138,10 +140,25 @@ impl PostgresMigrationRunner {
         self
     }
 
+    /// Validate and quote the bookkeeping table identifier.
+    fn quoted_table(&self) -> Result<String, AppError> {
+        let name = self.table_name.as_str();
+        let mut bytes = name.bytes();
+        let valid = matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && name.len() <= 63;
+        if !valid {
+            return Err(AppError::validation(format!(
+                "invalid migration bookkeeping table name: {name}"
+            )));
+        }
+        Ok(format!("\"{name}\""))
+    }
+
     pub async fn ensure_table(&self) -> Result<(), AppError> {
+        let table = self.quoted_table()?;
         let query = format!(
-            "CREATE TABLE IF NOT EXISTS {} (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
-            self.table_name
+            "CREATE TABLE IF NOT EXISTS {table} (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
         );
         sqlx::query(&query).execute(&self.pool).await.map_err(|e| {
             AppError::persistence(format!("Failed to create migrations table: {e}"))
@@ -154,10 +171,8 @@ impl PostgresMigrationRunner {
 impl MigrationRunner for PostgresMigrationRunner {
     async fn applied_versions(&self) -> Result<Vec<i64>, AppError> {
         self.ensure_table().await?;
-        let query = format!(
-            "SELECT version FROM {} ORDER BY version ASC",
-            self.table_name
-        );
+        let table = self.quoted_table()?;
+        let query = format!("SELECT version FROM {table} ORDER BY version ASC");
         let rows = sqlx::query_as::<_, (i64,)>(&query)
             .fetch_all(&self.pool)
             .await
@@ -167,65 +182,74 @@ impl MigrationRunner for PostgresMigrationRunner {
 
     async fn apply_migration(&self, migration: &MigrationScript) -> Result<(), AppError> {
         self.ensure_table().await?;
-        let mut conn = self
+        let table = self.quoted_table()?;
+        let mut tx = self
             .pool
-            .acquire()
+            .begin()
             .await
-            .map_err(|e| AppError::persistence(format!("Failed to acquire connection: {e}")))?;
+            .map_err(|e| AppError::persistence(format!("Failed to begin migration: {e}")))?;
 
         if !migration.sql_up.trim().is_empty() {
-            let sql = migration.sql_up.clone();
-            sqlx::query(&sql).execute(&mut *conn).await.map_err(|e| {
-                AppError::persistence(format!(
-                    "Failed executing migration up script {}: {e}",
-                    migration.version
-                ))
-            })?;
+            (&mut *tx)
+                .execute(sqlx::raw_sql(&migration.sql_up))
+                .await
+                .map_err(|e| {
+                    AppError::persistence(format!(
+                        "Failed executing migration up script {}: {e}",
+                        migration.version
+                    ))
+                })?;
         }
 
-        let insert_query = format!(
-            "INSERT INTO {} (version, name) VALUES ($1, $2)",
-            self.table_name
-        );
+        let insert_query = format!("INSERT INTO {table} (version, name) VALUES ($1, $2)");
         sqlx::query(&insert_query)
             .bind(migration.version)
             .bind(&migration.name)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(|e| {
                 AppError::persistence(format!("Failed to record migration version: {e}"))
             })?;
 
+        tx.commit()
+            .await
+            .map_err(|e| AppError::persistence(format!("Failed to commit migration: {e}")))?;
         Ok(())
     }
 
     async fn revert_migration(&self, migration: &MigrationScript) -> Result<(), AppError> {
         self.ensure_table().await?;
-        let mut conn = self
+        let table = self.quoted_table()?;
+        let mut tx = self
             .pool
-            .acquire()
+            .begin()
             .await
-            .map_err(|e| AppError::persistence(format!("Failed to acquire connection: {e}")))?;
+            .map_err(|e| AppError::persistence(format!("Failed to begin migration revert: {e}")))?;
 
         if !migration.sql_down.trim().is_empty() {
-            let sql = migration.sql_down.clone();
-            sqlx::query(&sql).execute(&mut *conn).await.map_err(|e| {
-                AppError::persistence(format!(
-                    "Failed executing migration down script {}: {e}",
-                    migration.version
-                ))
-            })?;
+            (&mut *tx)
+                .execute(sqlx::raw_sql(&migration.sql_down))
+                .await
+                .map_err(|e| {
+                    AppError::persistence(format!(
+                        "Failed executing migration down script {}: {e}",
+                        migration.version
+                    ))
+                })?;
         }
 
-        let delete_query = format!("DELETE FROM {} WHERE version = $1", self.table_name);
+        let delete_query = format!("DELETE FROM {table} WHERE version = $1");
         sqlx::query(&delete_query)
             .bind(migration.version)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .map_err(|e| {
                 AppError::persistence(format!("Failed to remove migration version: {e}"))
             })?;
 
+        tx.commit().await.map_err(|e| {
+            AppError::persistence(format!("Failed to commit migration revert: {e}"))
+        })?;
         Ok(())
     }
 }

@@ -19,6 +19,75 @@ use std::sync::Arc;
 /// Maximum directory-prefix length (mirrors the object-key bound).
 pub const MAX_PREFIX_LEN: usize = 1024;
 
+/// Maximum object-key length (bytes).
+pub const MAX_KEY_BYTES: usize = 1024;
+
+/// Maximum bucket-name length (bytes).
+pub const MAX_BUCKET_BYTES: usize = 128;
+
+/// Canonical bucket-name guard: non-empty, bounded, no path separators,
+/// percent signs, whitespace, or dot segments (so URL issuance cannot
+/// introduce prefix ambiguity or path traversal).
+pub fn validate_bucket(bucket: &str) -> Result<(), AppError> {
+    if bucket.is_empty() || bucket.len() > MAX_BUCKET_BYTES {
+        return Err(AppError::validation(format!(
+            "storage bucket must be 1..={MAX_BUCKET_BYTES} characters"
+        )));
+    }
+    if bucket == "." || bucket == ".." {
+        return Err(AppError::validation("storage bucket is not canonical"));
+    }
+    if !bucket
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(AppError::validation(
+            "storage bucket contains an invalid character",
+        ));
+    }
+    Ok(())
+}
+
+/// Canonical object-key guard shared by artifact descriptors and public URL
+/// issuance: relative, bounded, no backslash/colon/control characters, and
+/// no empty, `.` or `..` path segments.
+pub fn validate_object_key(key: &str) -> Result<(), AppError> {
+    if key.is_empty() || key.len() > MAX_KEY_BYTES {
+        return Err(AppError::validation(format!(
+            "storage key must be 1..={MAX_KEY_BYTES} characters"
+        )));
+    }
+    if key.starts_with('/')
+        || key.contains('\\')
+        || key.contains(':')
+        || key.chars().any(char::is_control)
+    {
+        return Err(AppError::validation("storage key is not canonical"));
+    }
+    if key
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err(AppError::validation("storage key is not canonical"));
+    }
+    Ok(())
+}
+
+/// Percent-encode one URL path segment (RFC 3986 unreserved bytes pass
+/// through; everything else becomes `%XX`).
+fn encode_path_segment(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
 /// Wave 6 P2: shared directory-prefix guard for [`StoragePort`]'s directory
 /// ops. One trailing `/` is allowed (directories are addressed like paths);
 /// everything else follows the object-key rules — relative, no dot/empty
@@ -461,11 +530,19 @@ impl DiskRegistry {
                         "public storage disk {disk:?} needs a `url` base for issuance"
                     ))
                 })?;
+                validate_bucket(&obj.bucket)?;
+                validate_object_key(&obj.key)?;
+                let encoded_key = obj
+                    .key
+                    .split('/')
+                    .map(encode_path_segment)
+                    .collect::<Vec<_>>()
+                    .join("/");
                 Ok(format!(
                     "{}/{}/{}",
                     base.trim_end_matches('/'),
-                    obj.bucket,
-                    obj.key
+                    encode_path_segment(&obj.bucket),
+                    encoded_key
                 ))
             }
         }
@@ -544,6 +621,79 @@ mod tests {
             assert!(
                 validate_dir_prefix(bad).is_err(),
                 "prefix accepted: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_key_and_bucket_validators_are_canonical() {
+        for ok in ["a", "2026/q3.png", "tenant/abc/x y.pdf", "a/b/c"] {
+            validate_object_key(ok).unwrap_or_else(|e| panic!("{ok}: {}", e.public_message));
+        }
+        for bad in [
+            "", "/abs", "a\\b", "a:b", "a/../b", "a//b", "./a", "a/./b", "..", "a/",
+            "a\nb",
+        ] {
+            assert!(
+                validate_object_key(bad).is_err(),
+                "key accepted: {bad:?}"
+            );
+        }
+        for ok in ["uploads", "eghil-artifacts", "a_b.c"] {
+            validate_bucket(ok).unwrap_or_else(|e| panic!("{ok}: {}", e.public_message));
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "a b", "a%b", "a\\b", "a:b"] {
+            assert!(validate_bucket(bad).is_err(), "bucket accepted: {bad:?}");
+        }
+    }
+
+    /// Public URL issuance validates canonical bucket/key rules (no traversal
+    /// smuggling) and percent-encodes each path segment.
+    #[test]
+    fn public_url_validates_and_percent_encodes_segments() {
+        let mut registry = DiskRegistry::new("cdn");
+        registry
+            .register(
+                "cdn",
+                DiskEntry {
+                    port: Arc::new(Signed),
+                    visibility: Visibility::Public,
+                    base_url: Some("https://cdn.example.com/".into()),
+                },
+            )
+            .unwrap();
+
+        let encoded = ObjectRef {
+            bucket: "uploads".into(),
+            key: "2026/q3 final#1?.png".into(),
+        };
+        assert_eq!(
+            registry.url_for("cdn", &encoded, 60).unwrap(),
+            "https://cdn.example.com/uploads/2026/q3%20final%231%3F.png"
+        );
+
+        for bad in [
+            ObjectRef {
+                bucket: "uploads".into(),
+                key: "../secret".into(),
+            },
+            ObjectRef {
+                bucket: "uploads".into(),
+                key: "a//b".into(),
+            },
+            ObjectRef {
+                bucket: "up loads".into(),
+                key: "a.png".into(),
+            },
+            ObjectRef {
+                bucket: "up/loads".into(),
+                key: "a.png".into(),
+            },
+        ] {
+            assert_eq!(
+                registry.url_for("cdn", &bad, 60).unwrap_err().code,
+                eghil_foundation::codes::VALIDATION,
+                "url_for accepted noncanonical {bad:?}"
             );
         }
     }

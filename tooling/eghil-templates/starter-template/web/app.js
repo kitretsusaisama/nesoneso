@@ -1,5 +1,5 @@
 // SPA-first starter (__PROJECT_NAME__).
-// Auth model: same-origin cookie session for the browser (kelson_session),
+// Auth model: same-origin cookie session for the browser (eghil_session),
 // hashed PAT for non-browser API clients. The session cookie is HttpOnly;
 // no token handling in JS for the web flow.
 //

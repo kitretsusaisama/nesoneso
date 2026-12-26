@@ -126,9 +126,7 @@ impl McpRuntimeHost {
         let tools_lock = self.tools.read().await;
         let caps_lock = self.tenant_capabilities.read().await;
         let empty = Vec::new();
-        let user_caps = caps_lock
-            .get(&(tenant_id, *principal_id))
-            .unwrap_or(&empty);
+        let user_caps = caps_lock.get(&(tenant_id, *principal_id)).unwrap_or(&empty);
 
         let tools: Vec<serde_json::Value> = tools_lock
             .values()
@@ -195,9 +193,7 @@ impl McpRuntimeHost {
         {
             let caps_lock = self.tenant_capabilities.read().await;
             let empty = Vec::new();
-            let caps = caps_lock
-                .get(&(tenant_id, principal_id))
-                .unwrap_or(&empty);
+            let caps = caps_lock.get(&(tenant_id, principal_id)).unwrap_or(&empty);
 
             if !caps.contains(&required_cap) {
                 return Err(AppError::new(

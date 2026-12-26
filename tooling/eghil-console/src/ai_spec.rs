@@ -19,7 +19,7 @@ use eghil_codegen::ai_spec::{self, Finding};
 /// Run the command. `out` is the directory the accepted spec lands in;
 /// `print` writes nothing and prints instead.
 pub fn run(
-    requirement: &str,
+    requirement: Option<&str>,
     from_json: Option<&str>,
     out: Option<&str>,
     print: bool,
@@ -31,7 +31,12 @@ pub fn run(
                 .map_err(|e| anyhow::anyhow!("ai:spec: cannot read {path}: {e}"))?;
             ai_spec::candidate_from_json(&raw).map_err(|e| anyhow::anyhow!("ai:spec: {e}"))?
         }
-        None => ai_spec::author_locally(requirement),
+        None => {
+            let requirement = requirement.ok_or_else(|| {
+                anyhow::anyhow!("ai:spec: a requirement is required unless --from-json is given")
+            })?;
+            ai_spec::author_locally(requirement)
+        }
     };
 
     let mut findings = ai_spec::gate(&candidate);
@@ -133,7 +138,7 @@ mod tests {
         );
         assert!(candidate.is_ok());
         let code = run(
-            "ignored",
+            None,
             Some(dir.join("candidate.json").to_str().unwrap()),
             Some(dir.join("out").to_str().unwrap()),
             false,
@@ -149,13 +154,22 @@ mod tests {
     }
 
     #[test]
+    fn a_requirement_is_required_without_from_json() {
+        let error = run(None, None, None, true, false).unwrap_err();
+        assert!(
+            format!("{error}").contains("requirement is required"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn an_accepted_spec_is_written_both_ways() {
         let dir =
             std::env::temp_dir().join(format!("eghil-ai-spec-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("out");
         let code = run(
-            "register a patient with an email",
+            Some("register a patient with an email"),
             None,
             Some(out.to_str().unwrap()),
             false,

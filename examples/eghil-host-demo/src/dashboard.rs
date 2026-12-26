@@ -192,11 +192,10 @@ pub async fn ops_dashboard(
             eghil_foundation::AppError::not_found("dashboard disabled (enable flag app.dashboard)");
         return state.error_json(&err).into_response();
     }
-    if let Err(err) = crate::graph_routes::resolve_identity(&state, &headers, session.as_deref()) {
-        return state.error_json(&err).into_response();
-    }
     // MNC-043: identity alone is not enough — the ops surface (queue depths,
-    // schedule, traces) requires the revocable `platform.ops.read`.
+    // schedule, traces) requires the revocable `platform.ops.read`. The
+    // `OPS_META_PUBLIC` hatch skips identity entirely, matching the sibling
+    // `/_dashboard` and `/meta/*` routes.
     if !state.ops_meta_public {
         let identity = crate::graph_routes::resolve_identity(&state, &headers, session.as_deref());
         match identity {

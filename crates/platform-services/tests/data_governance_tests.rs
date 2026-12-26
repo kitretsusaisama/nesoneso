@@ -104,6 +104,23 @@ fn test_data_access_residency_enforcement() {
     let dec = engine.evaluate_access(&req_us, &pinned_resource, DataClassification::Restricted);
     assert!(!dec.allowed);
     assert!(dec.reason.contains("Residency violation"));
+
+    // A caller with no declared region cannot bypass a pinned resource.
+    let req_unspecified = DataAccessRequest {
+        principal_id: principal,
+        tenant_id: tenant,
+        resource_id: "db/eu-customers".to_string(),
+        requested_classification: DataClassification::Restricted,
+        operation: "QUERY".to_string(),
+        caller_region: None,
+    };
+    let dec_missing = engine.evaluate_access(
+        &req_unspecified,
+        &pinned_resource,
+        DataClassification::Restricted,
+    );
+    assert!(!dec_missing.allowed);
+    assert!(dec_missing.reason.contains("Residency violation"));
 }
 
 #[tokio::test]

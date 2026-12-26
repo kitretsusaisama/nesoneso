@@ -274,11 +274,15 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-/// `eghil.toml` records the project's intent, so an explicit
+/// The project profile records the project's intent, so an explicit
 /// `[runtime] realtime = true` keeps the feature even before the first
-/// import is written.
+/// import is written. Legacy `kelson.toml` resolves through the same helper
+/// the rest of the framework uses.
 fn profile_realtime(project: &Path) -> bool {
-    std::fs::read_to_string(project.join("eghil.toml"))
+    let Some(profile) = eghil_config::project_profile_path(project) else {
+        return false;
+    };
+    std::fs::read_to_string(profile)
         .ok()
         .and_then(|raw| raw.parse::<toml::Value>().ok())
         .and_then(|parsed| {
@@ -466,12 +470,25 @@ pub fn rewrite_dependency(raw: &str, features: &[String]) -> anyhow::Result<Stri
                 entries.join(", "),
                 ending_of(line)
             )
-        } else if value.starts_with('"') {
+        } else if value.starts_with('"') || value.starts_with('\'') {
             match &literal {
-                Some(literal) => format!(
-                    "{indent}eghil = {{ version = {value}, {literal} }}{}",
-                    ending_of(line)
-                ),
+                Some(literal) => {
+                    let (version_literal, tail) = split_string_and_tail(value).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "the eghil version string is unterminated; refusing to rewrite it"
+                        )
+                    })?;
+                    let tail = tail.trim_start();
+                    let tail = if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {tail}")
+                    };
+                    format!(
+                        "{indent}eghil = {{ version = {version_literal}, {literal} }}{tail}{}",
+                        ending_of(line)
+                    )
+                }
                 None => continue,
             }
         } else {
@@ -491,6 +508,32 @@ pub fn rewrite_dependency(raw: &str, features: &[String]) -> anyhow::Result<Stri
         return Ok(out);
     }
     anyhow::bail!("no `eghil` entry under [dependencies] to rewrite")
+}
+
+/// Split a quoted TOML string from any trailing comment/whitespace.
+fn split_string_and_tail(value: &str) -> Option<(&str, &str)> {
+    let quote = value.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let mut escaped = false;
+    for (index, ch) in value.char_indices().skip(1) {
+        if quote == '"' {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+        }
+        if ch == quote {
+            let end = index + ch.len_utf8();
+            return Some((&value[..end], &value[end..]));
+        }
+    }
+    None
 }
 
 /// Split an inline table body on top-level commas, respecting strings,
@@ -729,6 +772,13 @@ mod tests {
         assert!(profile_realtime(&root));
         let after = minimal_features(&features(&[]), &ImportEvidence::default(), true, &[]);
         assert_eq!(after, features(&["realtime"]));
+        std::fs::remove_file(root.join("eghil.toml")).unwrap();
+        write(
+            &root,
+            "kelson.toml",
+            "[project]\nname = \"app\"\n\n[runtime]\nrealtime = true\n",
+        );
+        assert!(profile_realtime(&root), "legacy kelson.toml profile resolves");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -782,6 +832,20 @@ mod tests {
         let parsed: toml::Value = rewritten.parse().unwrap();
         assert_eq!(
             features_of(&parsed["dependencies"]["eghil"]),
+            features(&["realtime"])
+        );
+    }
+
+    #[test]
+    fn a_version_shorthand_preserves_a_trailing_comment() {
+        let raw = "[dependencies]\neghil = \"=0.1.0\" # pinned\n";
+        let rewritten = rewrite_dependency(raw, &features(&["realtime"])).unwrap();
+        assert_eq!(
+            rewritten,
+            "[dependencies]\neghil = { version = \"=0.1.0\", features = [\"realtime\"] } # pinned\n"
+        );
+        assert_eq!(
+            features_of(&rewritten.parse::<toml::Value>().unwrap()["dependencies"]["eghil"]),
             features(&["realtime"])
         );
     }

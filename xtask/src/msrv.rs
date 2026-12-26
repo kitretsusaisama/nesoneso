@@ -90,15 +90,53 @@ fn extract_toolchain_pin(wf: &Path) -> Result<Option<String>, String> {
     let raw =
         std::fs::read_to_string(wf).map_err(|e| format!("cannot read {}: {e}", wf.display()))?;
     for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("toolchain:") {
-            let pin = rest.trim().trim_matches('"').trim_matches('\'');
-            if pin.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                return Ok(Some(pin.to_string()));
-            }
+        if let Some(pin) = toolchain_pin_in_line(line) {
+            return Ok(Some(pin));
         }
     }
     Ok(None)
+}
+
+/// Extract a numeric toolchain pin from one workflow line. Covers the shapes
+/// the workflows actually use: a `toolchain:` key, `dtolnay/rust-toolchain@<ver>`,
+/// `rustup toolchain install <ver>`, and `RUSTUP_TOOLCHAIN: <ver>` / `= <ver>`.
+fn toolchain_pin_in_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("toolchain:") {
+        if let Some(pin) = numeric_pin(rest) {
+            return Some(pin);
+        }
+    }
+    if let Some((_, rest)) = trimmed.split_once("dtolnay/rust-toolchain@") {
+        if let Some(pin) = rest.split_whitespace().next().and_then(numeric_pin) {
+            return Some(pin);
+        }
+    }
+    if let Some(pos) = trimmed.find("rustup toolchain install") {
+        let rest = &trimmed[pos + "rustup toolchain install".len()..];
+        if let Some(pin) = rest.split_whitespace().find_map(numeric_pin) {
+            return Some(pin);
+        }
+    }
+    if let Some(pos) = trimmed.find("RUSTUP_TOOLCHAIN") {
+        let rest = trimmed[pos + "RUSTUP_TOOLCHAIN".len()..].trim_start();
+        if let Some(rest) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('=')) {
+            if let Some(pin) = numeric_pin(rest) {
+                return Some(pin);
+            }
+        }
+    }
+    None
+}
+
+fn numeric_pin(raw: &str) -> Option<String> {
+    let token = raw.split_whitespace().next()?;
+    let token = token.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+    if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        Some(token.to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +179,79 @@ mod tests {
         .unwrap();
         let err = check(&dir).unwrap_err();
         assert!(err.contains("MSRV drift"), "unexpected err: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pin_of(tag: &str, workflow: &str) -> Option<String> {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil_msrv_pin_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workflow.yml");
+        std::fs::write(&path, workflow).unwrap();
+        let pin = extract_toolchain_pin(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        pin
+    }
+
+    #[test]
+    fn extract_toolchain_pin_reads_every_workflow_pin_shape() {
+        assert_eq!(
+            pin_of("key", "with:\n  toolchain: \"1.92.0\"\n"),
+            Some("1.92.0".to_string())
+        );
+        assert_eq!(
+            pin_of("dtolnay", "      - uses: dtolnay/rust-toolchain@1.92.0\n"),
+            Some("1.92.0".to_string())
+        );
+        assert_eq!(
+            pin_of(
+                "rustup",
+                "          rustup toolchain install 1.92.0 --profile minimal --component clippy\n"
+            ),
+            Some("1.92.0".to_string())
+        );
+        assert_eq!(
+            pin_of("env_yaml", "    env:\n      RUSTUP_TOOLCHAIN: 1.92.0\n"),
+            Some("1.92.0".to_string())
+        );
+        assert_eq!(
+            pin_of("env_assign", "export RUSTUP_TOOLCHAIN=1.92.0\n"),
+            Some("1.92.0".to_string())
+        );
+        assert_eq!(
+            pin_of("non_numeric", "      - uses: dtolnay/rust-toolchain@stable\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_mismatched_workflow_pin_fails_the_msrv_check() {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil_msrv_workflow_bad_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nrust-version = \"1.92\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.92.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "jobs:\n  build:\n    steps:\n      - uses: dtolnay/rust-toolchain@1.89.0\n",
+        )
+        .unwrap();
+        let err = check(&dir).unwrap_err();
+        assert!(err.contains("1.89.0"), "unexpected err: {err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

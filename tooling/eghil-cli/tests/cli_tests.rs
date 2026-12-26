@@ -12,7 +12,7 @@ use eghil_cli::{
     cmd_check, cmd_dev_classes, cmd_doctor, cmd_explain, cmd_new, generate_agent,
     generate_contract, generate_controller, generate_event, generate_form, generate_job,
     generate_mcp, generate_migration, generate_model, generate_module, generate_policy,
-    generate_test, generate_tool, CLI_OUTPUT_SCHEMA,
+    generate_seeder, generate_test, generate_tool, CLI_OUTPUT_SCHEMA,
 };
 
 #[test]
@@ -110,6 +110,8 @@ fn cli_dev_doctor_and_explain_surfaces_work_offline() {
     // lookup can resolve: the miss is reported, never fabricated.
     let missing = cmd_explain(root, "0001").expect_err("no ADR corpus is present");
     assert!(missing.what.contains("no ADR or gate matched"));
+    assert_eq!(missing.evidence, "ERR_NOT_FOUND");
+    assert!(missing.why.contains("no ADR directory exists"));
 }
 
 #[tokio::test]
@@ -129,6 +131,10 @@ fn test_cli_generators_controller_model_migration_job_event() {
     let dry_ctrl = generate_controller(&base, "UserController", true, true).unwrap();
     assert!(dry_ctrl.dry_run);
     assert!(!base.join("controllers/usercontroller.rs").exists());
+
+    let dry_migration = generate_migration(&base, "create_dry_run_table", true).unwrap();
+    assert!(dry_migration.dry_run);
+    assert!(!base.join("database/migrations-pairs").exists());
 
     // 2. Resource Controller generation
     let ctrl = generate_controller(&base, "UserController", true, false).unwrap();
@@ -152,21 +158,56 @@ fn test_cli_generators_controller_model_migration_job_event() {
     // 4. Direct migration generation
     let direct_mig = generate_migration(&base, "add_status_column", false).unwrap();
     assert!(!direct_mig.dry_run);
-    assert!(direct_mig.data.path.contains("add_status_column.sql"));
+    assert!(direct_mig.data.path.contains("add_status_column.up.sql"));
+    assert!(direct_mig.data.path.contains("add_status_column.mysql.up.sql"));
 
-    // 5. Migration directory created
-    let migrations_dir = base.join("migrations");
+    // 5. Migration pair directory created, with the manifest the runtime reads
+    let migrations_dir = base.join("database/migrations-pairs");
     assert!(migrations_dir.exists());
-    let migration_files: Vec<_> = std::fs::read_dir(&migrations_dir)
+    assert!(migrations_dir.join("manifest.toml").exists());
+    let manifest = std::fs::read_to_string(migrations_dir.join("manifest.toml")).unwrap();
+    assert!(manifest.contains("schema_version = 1"));
+    assert!(manifest.contains("add_status_column"));
+    assert_eq!(
+        std::fs::read_dir(&migrations_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("sql"))
+            .count(),
+        8,
+        "two migrations x four SQL files each: postgres up/down and mysql up/down"
+    );
+    let pg_files: Vec<String> = std::fs::read_dir(&migrations_dir)
         .unwrap()
-        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .filter(|c| c.contains("CREATE TABLE IF NOT EXISTS"))
         .collect();
-    assert!(migration_files
+    assert!(pg_files
         .iter()
         .any(|c| c.contains("CREATE TABLE IF NOT EXISTS create_invoice_table")));
-    assert!(migration_files
-        .iter()
-        .all(|c| c.contains("ROW LEVEL SECURITY")));
+    let pg_up: Vec<String> = std::fs::read_dir(&migrations_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.ends_with(".up.sql") && !name.ends_with(".mysql.up.sql")
+        })
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(
+        pg_up.iter().all(|c| c.contains("ROW LEVEL SECURITY")),
+        "PostgreSQL up migrations keep the tenant RLS policy"
+    );
+    let mysql_up: Vec<String> = std::fs::read_dir(&migrations_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".mysql.up.sql"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(
+        mysql_up.iter().all(|c| !c.contains("ROW LEVEL SECURITY")),
+        "MySQL up migrations must not carry PostgreSQL-only RLS SQL"
+    );
 
     // 5. Job generation
     let job = generate_job(&base, "ProcessPayment", false).unwrap();
@@ -205,6 +246,9 @@ fn test_cli_generators_controller_model_migration_job_event() {
     let domain_code = std::fs::read_to_string(mod_dir.join("src/domain/mod.rs")).unwrap();
     assert!(domain_code.contains("pub struct OrdersAggregate"));
     assert!(domain_code.contains("impl AggregateRoot for OrdersAggregate"));
+    assert!(domain_code.contains("fn pending_events(&self) -> &[Box<dyn DomainEvent>]"));
+    assert!(domain_code.contains("fn occurred_at(&self) -> i64"));
+    assert!(domain_code.contains("fn version(&self) -> u64"));
 
     let store_code = std::fs::read_to_string(mod_dir.join("src/store/mod.rs")).unwrap();
     assert!(store_code.contains("pub struct OrdersStore"));
@@ -265,6 +309,10 @@ fn test_cli_generators_controller_model_migration_job_event() {
         .contains("pub fn view(tenant: &TenantId, principal: &PrincipalId, resource_id: &str)"));
     assert!(policy_content
         .contains("pub fn delete(tenant: &TenantId, principal: &PrincipalId, resource_id: &str)"));
+    assert!(
+        !policy_content.contains("Ok(true)"),
+        "generated policies must deny by default:\n{policy_content}"
+    );
 
     // 10. Form generation (HTML bridged & API)
     let html_form = generate_form(&base, "CreatePostForm", Some("Post"), false, false).unwrap();
@@ -287,7 +335,7 @@ fn test_cli_generators_controller_model_migration_job_event() {
     // 11. Test generation (unit, integration, e2e)
     let unit_test = generate_test(&base, "PostServiceTest", "unit", false).unwrap();
     assert!(!unit_test.dry_run);
-    let unit_test_file = base.join("tests/unit/postservicetest.rs");
+    let unit_test_file = base.join("tests/postservicetest_unit.rs");
     assert!(unit_test_file.exists());
     let unit_content = std::fs::read_to_string(&unit_test_file).unwrap();
     assert!(unit_content.contains("fn test_postservicetest_unit()"));
@@ -295,17 +343,20 @@ fn test_cli_generators_controller_model_migration_job_event() {
     let integration_test =
         generate_test(&base, "PostRepositoryTest", "integration", false).unwrap();
     assert!(!integration_test.dry_run);
-    let int_test_file = base.join("tests/integration/postrepositorytest.rs");
+    let int_test_file = base.join("tests/postrepositorytest_integration.rs");
     assert!(int_test_file.exists());
     let int_content = std::fs::read_to_string(&int_test_file).unwrap();
     assert!(int_content.contains("async fn test_postrepositorytest_integration()"));
 
     let e2e_test = generate_test(&base, "PostBrowserTest", "e2e", false).unwrap();
     assert!(!e2e_test.dry_run);
-    let e2e_test_file = base.join("tests/e2e/postbrowsertest.rs");
+    let e2e_test_file = base.join("tests/postbrowsertest_e2e.rs");
     assert!(e2e_test_file.exists());
     let e2e_content = std::fs::read_to_string(&e2e_test_file).unwrap();
     assert!(e2e_content.contains("async fn test_postbrowsertest_e2e_flow()"));
+
+    let invalid_test = generate_test(&base, "PostServiceTest", "smoke", false).unwrap_err();
+    assert_eq!(invalid_test.evidence, "ERR_UNKNOWN_ARGUMENT");
 
     // 12. Contract generation (synchronized Rust + TypeScript)
     let dry_contract = generate_contract(&base, "Order", true).unwrap();
@@ -370,7 +421,11 @@ fn test_p61_make_agent_generator_safety_and_conflict_handling() {
     assert!(code.contains("pub struct TriageAgent;"));
     assert!(code.contains("claude-3-7-sonnet"));
     assert!(code.contains("agent.execute.triageagent"));
-    assert!(code.contains("ctx.has_capability"));
+    assert!(code.contains("ctx.tenant_id()"));
+    assert!(
+        !code.contains("has_capability"),
+        "the generated handler must use the ExecutionContext API that exists"
+    );
 
     // 3. Conflict detection: re-running without force fails closed
     let conflict_err = generate_agent(&base, "TriageAgent", None, &[], false, false).unwrap_err();
@@ -439,6 +494,25 @@ fn test_p61_generator_path_traversal_refusal() {
 
     assert_eq!(traversal_err.evidence, "ERR_PATH_TRAVERSAL");
     assert!(traversal_err.what.contains("Path traversal rejected"));
+
+    // Every generator validates the name, not only the two that used
+    // write_artifact_safe, and no generator writes anything on refusal.
+    for err in [
+        generate_controller(&base, "../evil", false, false).unwrap_err(),
+        generate_model(&base, "../evil", false, false).unwrap_err(),
+        generate_module(&base, "../evil", false).unwrap_err(),
+        generate_migration(&base, "../evil", false).unwrap_err(),
+        generate_seeder(&base, "../evil", false).unwrap_err(),
+        generate_test(&base, "../evil", "unit", false).unwrap_err(),
+    ] {
+        assert_eq!(err.evidence, "ERR_PATH_TRAVERSAL");
+        assert!(err.what.contains("Path traversal rejected"));
+    }
+    assert_eq!(
+        std::fs::read_dir(&base).unwrap().count(),
+        0,
+        "refused generators must not create anything"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }

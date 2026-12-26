@@ -132,21 +132,9 @@ pub fn qualifies_for_instant(alter: &str) -> bool {
         None => return false,
     };
     let (column, rest) = if next.eq_ignore_ascii_case("IF") {
-        let (not, after_not) = match take_ddl_word(rest) {
-            Some(value) => value,
-            None => return false,
-        };
-        let (exists, after_exists) = match take_ddl_word(after_not) {
-            Some(value) => value,
-            None => return false,
-        };
-        if !not.eq_ignore_ascii_case("NOT") || !exists.eq_ignore_ascii_case("EXISTS") {
-            return false;
-        }
-        match take_ddl_word(after_exists) {
-            Some(value) => value,
-            None => return false,
-        }
+        // `ADD COLUMN IF NOT EXISTS` is MariaDB syntax, not MySQL 8; never
+        // classify it as an instant MySQL change.
+        return false;
     } else {
         (next, rest)
     };
@@ -199,6 +187,20 @@ pub fn qualifies_for_instant(alter: &str) -> bool {
     if !ALLOWED_TYPES.contains(&type_name.as_str()) {
         return false;
     }
+    // The online path appends `, ALGORITHM=INSTANT` itself. Reject clauses
+    // that already select an algorithm or position the column: `AFTER`/`FIRST`
+    // are only INSTANT on servers >= 8.0.29 and the caller has no version
+    // here, so fail closed instead of emitting an invalid or non-INSTANT DDL.
+    if remainder
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| {
+            word.eq_ignore_ascii_case("AFTER")
+                || word.eq_ignore_ascii_case("FIRST")
+                || word.eq_ignore_ascii_case("ALGORITHM")
+        })
+    {
+        return false;
+    }
 
     // The ALTER tail is migration-authored SQL, but it still crosses a DDL
     // string-construction boundary. Reject statement splitting, comments,
@@ -248,8 +250,9 @@ fn valid_identifier(value: &str) -> bool {
         && value.len() <= 64
 }
 
-/// Apply only the engine's instant DDL. Non-INSTANT changes fail closed; no
-/// live shadow-copy fallback is permitted until writes can be fenced/captured.
+/// Apply only the engine's instant DDL. Other changes are handed off by the
+/// migration runner to ordinary (non-transactional) SQL; no shadow-copy
+/// fallback is permitted here until writes can be fenced/captured.
 pub async fn apply_online<'a, A>(
     acquire: A,
     change: &OnlineChange,
@@ -359,9 +362,11 @@ mod tests {
         assert!(!qualifies_for_instant("ADD COLUMN `x` INT"));
         assert!(!qualifies_for_instant("ADD COLUMN x UNKNOWN_TYPE"));
         assert!(qualifies_for_instant("ADD COLUMN ADD INT NULL"));
-        assert!(qualifies_for_instant(
+        assert!(!qualifies_for_instant(
             "ADD COLUMN IF NOT EXISTS x VARCHAR(191) NULL"
         ));
+        assert!(!qualifies_for_instant("ADD COLUMN x INT AFTER y"));
+        assert!(!qualifies_for_instant("ADD COLUMN x INT ALGORITHM=INSTANT"));
     }
 
     #[test]

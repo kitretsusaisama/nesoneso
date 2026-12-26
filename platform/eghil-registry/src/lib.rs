@@ -3322,5 +3322,5 @@ sunset = "Wed, 11 Nov 2026 00:00:00 GMT"
 pub mod application_plan;
 pub use application_plan::{
     application_plan_path, ApplicationPlan, PlanError, PlanModule, PlanService,
-    APPLICATION_PLAN_SCHEMA,
+    APPLICATION_PLAN_SCHEMA, LEGACY_APPLICATION_PLAN_SCHEMA,
 };

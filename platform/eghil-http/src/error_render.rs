@@ -155,10 +155,56 @@ impl ErrorRenderRegistry {
 /// `application/json` selects the Envelope. Otherwise the deployment default
 /// (`[http] problem_json`) applies.
 pub fn wants_problem(accept: Option<&str>, deployment_default: bool) -> bool {
-    match accept {
-        Some(a) if a.contains(PROBLEM_JSON) => true,
-        Some(a) if a.contains("application/json") => false,
-        _ => deployment_default,
+    let Some(header) = accept else {
+        return deployment_default;
+    };
+    let mut problem_ok = false;
+    let mut json_ok = false;
+    let mut explicit_error_type = false;
+    for entry in header.split(',') {
+        let mut parts = entry.split(';');
+        let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        let is_problem = essence == PROBLEM_JSON;
+        let is_json = essence == "application/json";
+        if !is_problem && !is_json {
+            continue;
+        }
+        explicit_error_type = true;
+        let acceptable = parts.all(|param| {
+            let Some((name, value)) = param.split_once('=') else {
+                return true;
+            };
+            if !name.trim().eq_ignore_ascii_case("q") {
+                return true;
+            }
+            // `q=0` explicitly rejects the media type; an unparseable q is
+            // ignored (RFC 9110 invalid parameter).
+            value
+                .trim()
+                .trim_matches('"')
+                .parse::<f64>()
+                .map(|q| q > 0.0)
+                .unwrap_or(true)
+        });
+        if acceptable {
+            if is_problem {
+                problem_ok = true;
+            } else {
+                json_ok = true;
+            }
+        }
+    }
+    if problem_ok {
+        true
+    } else if json_ok {
+        false
+    } else if explicit_error_type {
+        // The client named one of our error media types but rejected it with
+        // q=0: honour that and fall back to the Envelope, not the deployment
+        // default it just refused.
+        false
+    } else {
+        deployment_default
     }
 }
 
@@ -289,6 +335,16 @@ mod tests {
             Some("text/html, application/problem+json;q=0.9"),
             true
         ));
+
+        // q=0 rejects the type even when the other media type is absent.
+        assert!(!wants_problem(Some("application/problem+json;q=0"), true));
+        assert!(!wants_problem(
+            Some("application/problem+json;q=0, application/json"),
+            true
+        ));
+        // Media types are case-insensitive.
+        assert!(wants_problem(Some("Application/Problem+JSON"), false));
+        assert!(!wants_problem(Some("Application/JSON"), true));
     }
 
     #[test]

@@ -31,7 +31,7 @@ its synopsis, its flags, the exit codes it can return, and its
 | 2 | `USAGE` | Bad command line: unknown command, missing argument, bad flag. |
 | 3 | `NOT_IMPLEMENTED_OR_NOT_FOUND` | Recognised command with no behaviour behind it, or the named thing does not exist. |
 | 4 | `REFUSED` | Refused to act: unsafe name, destination escaping the parent, or a non-empty destination without --force. |
-| 5 | `DEPENDENCY_MISSING` | A prerequisite is absent or malformed: toolchain, wasm target, application.toml, DATABASE_URL, APP_KEY. |
+| 5 | `DEPENDENCY_MISSING` | A prerequisite is absent or malformed: toolchain, wasm target, application.toml, EGHIL_DATABASE_URL, EGHIL_SECRET_APP_KEY. |
 | 6 | `VERIFICATION_FAILED` | Verification ran and failed: signature, digest, or trust root. |
 
 ## `implementation_status` vocabulary
@@ -66,7 +66,7 @@ eghil new <name> [--profile <p>] [--starter <s@channel>] [--force] [--dry-run]
 
 - **Flags:** --profile, --starter, --force, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:controller`
 
@@ -78,7 +78,7 @@ eghil make:controller <Name> [--resource] [--dry-run]
 
 - **Flags:** --resource, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:model`
 
@@ -90,7 +90,7 @@ eghil make:model <Name> [--migration|-m] [--dry-run]
 
 - **Flags:** --migration, -m, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:module`
 
@@ -102,7 +102,7 @@ eghil make:module <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:migration`
 
@@ -114,7 +114,7 @@ eghil make:migration <name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:job`
 
@@ -126,7 +126,7 @@ eghil make:job <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:event`
 
@@ -138,7 +138,7 @@ eghil make:event <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:policy`
 
@@ -150,7 +150,7 @@ eghil make:policy <Name> [--model <M>] [--resource <r>] [--dry-run]
 
 - **Flags:** --model, --resource, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:form`
 
@@ -162,7 +162,7 @@ eghil make:form <Name> [--model <M>] [--api] [--dry-run]
 
 - **Flags:** --model, --api, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:test`
 
@@ -174,7 +174,7 @@ eghil make:test <Name> [--type unit|integration|e2e] [--dry-run]
 
 - **Flags:** --type, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:contract`
 
@@ -186,7 +186,7 @@ eghil make:contract <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:agent`
 
@@ -198,7 +198,7 @@ eghil make:agent <Name> [--model <M>] [--force] [--dry-run]
 
 - **Flags:** --model, --force, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:tool`
 
@@ -210,7 +210,7 @@ eghil make:tool <Name> [--operation <o>] [--capability <c>] [--force] [--dry-run
 
 - **Flags:** --operation, --capability, --force, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:mcp`
 
@@ -222,7 +222,7 @@ eghil make:mcp <Name> [--force] [--dry-run]
 
 - **Flags:** --force, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:middleware`
 
@@ -234,7 +234,7 @@ eghil make:middleware <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `make:seeder`
 
@@ -246,7 +246,7 @@ eghil make:seeder <Name> [--dry-run]
 
 - **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 4, 5
 
 ### `check`
 
@@ -258,7 +258,7 @@ eghil check
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `doctor`
 
@@ -270,7 +270,7 @@ eghil doctor
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 5
 
 ### `explain`
 
@@ -282,7 +282,7 @@ eghil explain <id>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3
 
 ### `config:show`
 
@@ -294,7 +294,7 @@ eghil config:show
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `release verify`
 
@@ -306,7 +306,7 @@ eghil release verify <install-manifest.json>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 6
 
 ### `release:inspect`
 
@@ -318,19 +318,19 @@ eghil release:inspect <manifest.json>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3
 
 ### `migrate`
 
 Apply pending database migrations for the configured driver.
 
 ```
-eghil migrate
+eghil migrate [--dry-run]
 ```
 
-- **Flags:** global flags only
+- **Flags:** --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `migrate:status`
 
@@ -342,7 +342,7 @@ eghil migrate:status
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `migrate:rollback`
 
@@ -354,7 +354,7 @@ eghil migrate:rollback [--step <n>] [--dry-run]
 
 - **Flags:** --step, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `about`
 
@@ -366,7 +366,7 @@ eghil about
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 5
 
 ### `dev`
 
@@ -390,7 +390,7 @@ eghil route:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `serve`
 
@@ -402,7 +402,7 @@ eghil serve [--host <h>] [--port <p>] [--dry-run]
 
 - **Flags:** --host, --port, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `queue:work`
 
@@ -414,7 +414,7 @@ eghil queue:work [--queue <name>] [--dry-run]
 
 - **Flags:** --queue, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `event:replay`
 
@@ -426,7 +426,7 @@ eghil event:replay [--mode rebuild|dead-letter|all] [--tenant <t>] [--dry-run]
 
 - **Flags:** --mode, --tenant, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `worker:drain`
 
@@ -438,7 +438,7 @@ eghil worker:drain [--worker <id>] [--dry-run]
 
 - **Flags:** --worker, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `agent:list`
 
@@ -450,7 +450,7 @@ eghil agent:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `tool:list`
 
@@ -462,7 +462,7 @@ eghil tool:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `workflow:list`
 
@@ -474,7 +474,7 @@ eghil workflow:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `generation:list`
 
@@ -486,7 +486,7 @@ eghil generation:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `rollout:status`
 
@@ -498,7 +498,7 @@ eghil rollout:status
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `rollout:rollback`
 
@@ -510,7 +510,7 @@ eghil rollout:rollback [--environment <env>] [--dry-run]
 
 - **Flags:** --environment, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `infra:providers`
 
@@ -522,7 +522,7 @@ eghil infra:providers
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `infra:inventory`
 
@@ -534,7 +534,7 @@ eghil infra:inventory
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `placement:explain`
 
@@ -546,7 +546,7 @@ eghil placement:explain <workload>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `edge:list`
 
@@ -558,7 +558,7 @@ eghil edge:list
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `data:catalog`
 
@@ -570,7 +570,7 @@ eghil data:catalog
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `data:products`
 
@@ -582,7 +582,7 @@ eghil data:products
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `query:explain`
 
@@ -594,7 +594,7 @@ eghil query:explain <query-or-table>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `lineage:trace`
 
@@ -606,7 +606,7 @@ eghil lineage:trace <artifact>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 5
 
 ### `extension:list`
 
@@ -630,7 +630,7 @@ eghil extension:inspect <id>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 4
 
 ### `extension:permissions`
 
@@ -642,5 +642,5 @@ eghil extension:permissions <id>
 
 - **Flags:** global flags only
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
-- **Exit codes:** 0, 2
+- **Exit codes:** 0, 2, 3, 4
 

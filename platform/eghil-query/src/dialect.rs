@@ -562,7 +562,10 @@ impl Dialect for MySqlDialect {
     fn render_json_has_key(&self, column: &str, key: &str) -> String {
         // The key already passed `JsonPath`-grade validation upstream (it is
         // an identifier-shaped token), so it cannot end the literal.
-        format!("JSON_CONTAINS_PATH({column}, 'one', '$.{key}')")
+        format!(
+            "JSON_CONTAINS_PATH({column}, 'one', '$.{}')",
+            crate::json::render_mysql_key(key)
+        )
     }
 
     /// `MATCH(cols) AGAINST ($n IN BOOLEAN MODE)`.

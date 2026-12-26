@@ -28,6 +28,9 @@ impl MeteringEngine {
     }
 
     /// Records resource consumption and validates budget headroom.
+    ///
+    /// Prospective spend is validated with checked arithmetic *before* the
+    /// record is persisted, so a rejected usage never inflates tenant spend.
     pub fn record_usage(
         &mut self,
         tenant_id: TenantId,
@@ -35,9 +38,15 @@ impl MeteringEngine {
         now: SystemTime,
     ) -> Result<BudgetStatus, MeteringError> {
         let record = MeteringRecord::new(tenant_id, resource, now);
+        let current_spend = self.try_tenant_spend_micros(&tenant_id)?;
+        let prospective_spend = current_spend
+            .checked_add(record.cost_micros)
+            .ok_or_else(|| MeteringError::UsageOverflow {
+                tenant_id: tenant_id.to_string(),
+            })?;
+        let status = self.budget_status_for(&tenant_id, prospective_spend)?;
         self.records.push(record);
-
-        self.assert_budget_headroom(&tenant_id)
+        Ok(status)
     }
 
     /// Calculates total spend in micro-dollars for a tenant across all records.
@@ -45,8 +54,19 @@ impl MeteringEngine {
         self.records
             .iter()
             .filter(|r| &r.tenant_id == tenant_id)
-            .map(|r| r.cost_micros)
-            .sum()
+            .fold(0u64, |total, r| total.saturating_add(r.cost_micros))
+    }
+
+    fn try_tenant_spend_micros(&self, tenant_id: &TenantId) -> Result<u64, MeteringError> {
+        let mut total = 0u64;
+        for record in self.records.iter().filter(|r| &r.tenant_id == tenant_id) {
+            total = total.checked_add(record.cost_micros).ok_or_else(|| {
+                MeteringError::UsageOverflow {
+                    tenant_id: tenant_id.to_string(),
+                }
+            })?;
+        }
+        Ok(total)
     }
 
     /// Asserts that the tenant has not breached their hard budget cap.
@@ -54,8 +74,15 @@ impl MeteringEngine {
         &self,
         tenant_id: &TenantId,
     ) -> Result<BudgetStatus, MeteringError> {
-        let usage_micros = self.calculate_tenant_spend_micros(tenant_id);
+        let usage_micros = self.try_tenant_spend_micros(tenant_id)?;
+        self.budget_status_for(tenant_id, usage_micros)
+    }
 
+    fn budget_status_for(
+        &self,
+        tenant_id: &TenantId,
+        usage_micros: u64,
+    ) -> Result<BudgetStatus, MeteringError> {
         if let Some(budget) = self.budgets.get(tenant_id) {
             let status = budget.evaluate(usage_micros);
             if let BudgetStatus::HardCapExceeded { cap_micros, .. } = status {

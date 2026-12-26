@@ -245,11 +245,13 @@ async fn test_phase10_independent_enterprise_platform_conformance_lifecycle() {
     // =========================================================================
     let mut catalog = MarketplaceCatalog::new();
     let publisher_id = PublisherId::new();
+    let publisher_key = eghil_integrity::signature::SigningKey::from_seed(&[77u8; 32])
+        .expect("fixture Ed25519 key");
 
     let pub_record = PublisherRecord::new(
         publisher_id,
         "Veritas Security Solutions".to_string(),
-        "ed25519_veritas_key".to_string(),
+        publisher_key.public_key_hex(),
         "secops@veritas.io".to_string(),
         sys_now,
     );
@@ -267,6 +269,7 @@ async fn test_phase10_independent_enterprise_platform_conformance_lifecycle() {
     };
 
     let wasm_bytes = b"\x00asm\x01\x00\x00\x00_threat_guard_payload".to_vec();
+    let signature = publisher_key.sign("publisher", &wasm_bytes).sig;
 
     let release = catalog
         .publish_extension(
@@ -274,7 +277,7 @@ async fn test_phase10_independent_enterprise_platform_conformance_lifecycle() {
             "veritas.threat-guard".to_string(),
             "3.4.0".to_string(),
             &wasm_bytes,
-            "sig_veritas_valid_token".to_string(),
+            signature,
             manifest,
             sys_now,
         )
@@ -342,12 +345,13 @@ async fn test_phase10_independent_enterprise_platform_conformance_lifecycle() {
         RemediationError::DualControlRequired { .. }
     ));
 
-    // Supplying verified dual-control token executes successfully
+    // Supplying an engine-issued dual-control token executes successfully
+    let remediation_token = remediation_engine.grant_dual_control_approval(&isolate_action);
     let remediation_rec = remediation_engine
         .execute_remediation(
             &split_brain_signal,
             isolate_action,
-            Some("dual_approved_token_sre_lead"),
+            Some(&remediation_token),
             sys_now,
         )
         .expect("Authorized destructive remediation must succeed");

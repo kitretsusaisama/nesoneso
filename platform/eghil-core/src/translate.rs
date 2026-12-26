@@ -231,10 +231,11 @@ pub const CHOICE_BUCKETS: [&str; 6] = ["zero", "one", "two", "few", "many", "oth
 /// `n` is the absolute-count convention (CLDR evaluates |n|).
 pub fn plural_bucket(locale: &str, n: i64) -> &'static str {
     let language = locale.split('-').next().unwrap_or(locale);
+    let magnitude = n.unsigned_abs();
     match language {
         // CLDR en: `one` for |n| == 1.
         "en" => {
-            if n == 1 || n == -1 {
+            if magnitude == 1 {
                 "one"
             } else {
                 "other"
@@ -243,18 +244,18 @@ pub fn plural_bucket(locale: &str, n: i64) -> &'static str {
         // fr (hand-rolled): `zero` for 0 so "Aucun rendez-vous" reads
         // correctly — CLDR groups 0 with `one`, which would render
         // "Un rendez-vous" at zero; 1 and the rest follow CLDR.
-        "fr" => match n {
+        "fr" => match magnitude {
             0 => "zero",
             1 => "one",
             _ => "other",
         },
         // CLDR ar: zero 0 · one 1 · two 2 · few n%100 in 3..=10 ·
         // many n%100 in 11..=99 · other (100, 101, ...).
-        "ar" => match n {
+        "ar" => match magnitude {
             0 => "zero",
             1 => "one",
             2 => "two",
-            _ => match n % 100 {
+            _ => match magnitude % 100 {
                 3..=10 => "few",
                 11..=99 => "many",
                 _ => "other",
@@ -473,6 +474,9 @@ mod tests {
         assert_eq!(plural_bucket("ar", 100), "other");
         assert_eq!(plural_bucket("ar", 103), "few");
         assert_eq!(plural_bucket("ar", 111), "many");
+        assert_eq!(plural_bucket("ar", -3), "few");
+        assert_eq!(plural_bucket("ar", -11), "many");
+        assert_eq!(plural_bucket("fr", -1), "one");
         // Unsupported locales fall back to `other`.
         assert_eq!(plural_bucket("de", 1), "other");
         assert_eq!(plural_bucket("de-CH", 0), "other");

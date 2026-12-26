@@ -13,4 +13,7 @@ pub enum MeteringError {
 
     #[error("Invalid budget definition: {0}")]
     InvalidBudgetDefinition(String),
+
+    #[error("Metered usage arithmetic overflow for tenant {tenant_id}")]
+    UsageOverflow { tenant_id: String },
 }

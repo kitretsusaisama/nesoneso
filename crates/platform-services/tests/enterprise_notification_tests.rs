@@ -132,7 +132,65 @@ async fn test_notification_idempotent_deduplication() {
     // 2nd transmission (e.g. queue worker retry) is detected as duplicate and suppressed
     let r2 = engine.dispatch(msg, Vec::new()).await.unwrap();
     assert!(r2.deduplicated);
-    assert_eq!(r2.delivery_id, "dedup-invoice-9012-dispatch");
+    assert!(r2.delivery_id.starts_with("dedup-"));
+    assert!(r2.delivery_id.contains("invoice-9012-dispatch"));
+}
+
+#[tokio::test]
+async fn test_notification_idempotency_is_namespaced_by_tenant_principal_channel() {
+    let consent_reg = Arc::new(ConsentRegistry::new());
+    let engine = NotificationEngine::new(consent_reg.clone());
+
+    let tenant_a = TenantId::new();
+    let tenant_b = TenantId::new();
+    let principal = PrincipalId::new();
+
+    for tenant in [tenant_a, tenant_b] {
+        consent_reg
+            .grant_consent(tenant, principal.clone(), NotificationChannel::Email)
+            .await;
+        consent_reg
+            .grant_consent(tenant, principal.clone(), NotificationChannel::Sms)
+            .await;
+    }
+
+    let make_msg = |tenant: TenantId, channel: NotificationChannel| NotificationMessage {
+        tenant_id: tenant,
+        principal_id: principal.clone(),
+        channel,
+        category: NotificationCategory::CriticalTransactional,
+        recipient: "recipient@example.com".into(),
+        subject: "Alert".into(),
+        body: "Body".into(),
+        idempotency_key: Some("shared-key".into()),
+    };
+
+    let a_email = engine
+        .dispatch(make_msg(tenant_a, NotificationChannel::Email), Vec::new())
+        .await
+        .unwrap();
+    assert!(!a_email.deduplicated);
+
+    // Same opaque key in another tenant must not collide with tenant A.
+    let b_email = engine
+        .dispatch(make_msg(tenant_b, NotificationChannel::Email), Vec::new())
+        .await
+        .unwrap();
+    assert!(!b_email.deduplicated);
+
+    // Same key on a different channel must not collide either.
+    let a_sms = engine
+        .dispatch(make_msg(tenant_a, NotificationChannel::Sms), Vec::new())
+        .await
+        .unwrap();
+    assert!(!a_sms.deduplicated);
+
+    // The exact same tenant/principal/channel/key is deduplicated.
+    let duplicate = engine
+        .dispatch(make_msg(tenant_a, NotificationChannel::Email), Vec::new())
+        .await
+        .unwrap();
+    assert!(duplicate.deduplicated);
 }
 
 #[tokio::test]

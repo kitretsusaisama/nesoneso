@@ -50,6 +50,10 @@ impl NodeRegistry {
         self.nodes.values().filter(|n| n.is_healthy).collect()
     }
 
+    pub fn all_node_ids(&self) -> Vec<String> {
+        self.nodes.keys().cloned().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }

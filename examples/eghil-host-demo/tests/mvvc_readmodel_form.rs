@@ -233,8 +233,9 @@ async fn the_read_model_page_projects_booked_appointments() {
     let fx = fixture();
     seed(&fx, "A. Patient", "2026-11-15T10:00:00Z");
     let router = router(&fx);
+    let cookie = register(&router, "daily-readmodel@example.test").await;
 
-    let reply = get(&router, "/mvc/reports/daily", None).await;
+    let reply = get(&router, "/mvc/reports/daily", Some(&cookie)).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(
@@ -284,9 +285,21 @@ async fn the_read_model_page_projects_booked_appointments() {
 }
 
 #[tokio::test]
+async fn the_daily_page_refuses_anonymous_requests() {
+    let fx = fixture();
+    let router = router(&fx);
+
+    let reply = get(&router, "/mvc/reports/daily", None).await;
+
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    assert!(reply.body.contains(r#""ok":false"#), "{}", reply.body);
+}
+
+#[tokio::test]
 async fn the_daily_page_degrades_honestly_without_a_store() {
     let fx = fixture();
     seed(&fx, "A. Patient", "2026-11-15T10:00:00Z");
+    let cookie = register(&router(&fx), "daily-storeless@example.test").await;
 
     // A boot that registered the def but installed no projection store
     // (no model backend): the page must REFUSE, never render rows it never
@@ -295,7 +308,7 @@ async fn the_daily_page_degrades_honestly_without_a_store() {
     state.read_models = std::sync::Arc::new(eghil_models::ReadModelRegistry::new());
     let router = router_with(state, &fx.graph);
 
-    let reply = get(&router, "/mvc/reports/daily", None).await;
+    let reply = get(&router, "/mvc/reports/daily", Some(&cookie)).await;
 
     assert_eq!(
         reply.status,

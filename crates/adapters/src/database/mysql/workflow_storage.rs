@@ -894,7 +894,7 @@ impl WorkflowExecutionLeaseStore for MySqlWorkflowStorage {
                 "lease TTL",
             )?;
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
-            let updated=sqlx::query("UPDATE platform_workflow_execution_leases SET lease_expires_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? MICROSECOND),updated_at=UTC_TIMESTAMP(6) WHERE scope_kind=? AND tenant_scope_id=? AND instance_id=? AND lease_id=? AND owner_id=? AND fence_generation=? AND lease_expires_at>UTC_TIMESTAMP(6) AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=platform_workflow_execution_leases.scope_kind AND i.tenant_scope_id=platform_workflow_execution_leases.tenant_scope_id AND i.instance_id=platform_workflow_execution_leases.instance_id AND i.deadline_at>UTC_TIMESTAMP(6) AND i.state NOT IN ('completed','failed','cancelled','quarantined'))")
+            let updated=sqlx::query("UPDATE platform_workflow_execution_leases SET lease_expires_at=GREATEST(lease_expires_at,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? MICROSECOND)),updated_at=UTC_TIMESTAMP(6) WHERE scope_kind=? AND tenant_scope_id=? AND instance_id=? AND lease_id=? AND owner_id=? AND fence_generation=? AND lease_expires_at>UTC_TIMESTAMP(6) AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=platform_workflow_execution_leases.scope_kind AND i.tenant_scope_id=platform_workflow_execution_leases.tenant_scope_id AND i.instance_id=platform_workflow_execution_leases.instance_id AND i.deadline_at>UTC_TIMESTAMP(6) AND i.state NOT IN ('completed','failed','cancelled','quarantined'))")
                 .bind(ttl_us).bind(cols.kind).bind(cols.tenant_scope_id).bind(lease.instance_id.0).bind(lease.lease_id).bind(lease.owner_id.as_str()).bind(db_i64(lease.fence_generation.get(),"fence generation")?)
                 .execute(&mut *tx).await.map_err(mysql_error)?;
             if updated.rows_affected() != 1 {
@@ -1996,12 +1996,24 @@ impl TimerStore for MySqlWorkflowStorage {
             // the instance -> timer order used by state transitions.
             sqlx::query("UPDATE platform_workflow_timers t SET status='cancelled',remaining_ms=NULL,lease_id=NULL,owner_id=NULL,lease_expires_at=NULL WHERE t.scope_kind=? AND t.tenant_scope_id=? AND t.status IN ('pending','claimed') AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=t.scope_kind AND i.tenant_scope_id=t.tenant_scope_id AND i.instance_id=t.instance_id AND (i.run_generation<>t.run_generation OR i.state IN ('completed','failed','cancelled','quarantined','suspended') OR i.deadline_at<=UTC_TIMESTAMP(6)))")
                 .bind(cols.kind).bind(cols.tenant_scope_id).execute(&mut *tx).await.map_err(mysql_error)?;
-            // Keep the locking read on timer rows only.
-            let rows = sqlx::query("SELECT t.timer_id,t.instance_id,t.record_payload,t.fence_generation,CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',t.due_at) DIV 1000 AS SIGNED) AS due_at_ms FROM platform_workflow_timers t WHERE t.scope_kind=? AND t.tenant_scope_id=? AND t.due_at<=UTC_TIMESTAMP(6) AND (t.status='pending' OR (t.status='claimed' AND t.lease_expires_at<=UTC_TIMESTAMP(6))) AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=t.scope_kind AND i.tenant_scope_id=t.tenant_scope_id AND i.instance_id=t.instance_id AND i.run_generation=t.run_generation AND i.state<>'suspended' AND i.state NOT IN ('completed','failed','cancelled','quarantined') AND i.deadline_at>UTC_TIMESTAMP(6)) ORDER BY t.due_at,t.timer_id LIMIT ? FOR UPDATE SKIP LOCKED")
-                .bind(cols.kind).bind(cols.tenant_scope_id).bind(i64::try_from(limit).map_err(|_|WorkflowPortError::InvalidPageSize)?)
+            // Read a bounded candidate batch unlocked, then lock/claim each
+            // timer by primary key so a concurrent worker skips locked rows
+            // without hitting MySQL's filesort/SKIP LOCKED starvation.
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
+            let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT t.timer_id FROM platform_workflow_timers t WHERE t.scope_kind=? AND t.tenant_scope_id=? AND t.due_at<=UTC_TIMESTAMP(6) AND (t.status='pending' OR (t.status='claimed' AND t.lease_expires_at<=UTC_TIMESTAMP(6))) AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=t.scope_kind AND i.tenant_scope_id=t.tenant_scope_id AND i.instance_id=t.instance_id AND i.run_generation=t.run_generation AND i.state<>'suspended' AND i.state NOT IN ('completed','failed','cancelled','quarantined') AND i.deadline_at>UTC_TIMESTAMP(6)) ORDER BY t.due_at,t.timer_id LIMIT ?")
+                .bind(cols.kind).bind(cols.tenant_scope_id)
+                .bind(i64::try_from(candidate_limit).map_err(|_|WorkflowPortError::InvalidPageSize)?)
                 .fetch_all(&mut *tx).await.map_err(mysql_error)?;
-            let mut claims = Vec::with_capacity(rows.len());
-            for row in rows {
+            let mut claims = Vec::with_capacity(limit.min(candidate_ids.len()));
+            for candidate_id in candidate_ids {
+                if claims.len() >= limit {
+                    break;
+                }
+                let row = sqlx::query("SELECT t.timer_id,t.instance_id,t.record_payload,t.fence_generation,CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',t.due_at) DIV 1000 AS SIGNED) AS due_at_ms FROM platform_workflow_timers t WHERE t.scope_kind=? AND t.tenant_scope_id=? AND t.timer_id=? AND t.due_at<=UTC_TIMESTAMP(6) AND (t.status='pending' OR (t.status='claimed' AND t.lease_expires_at<=UTC_TIMESTAMP(6))) AND EXISTS (SELECT 1 FROM platform_workflow_instances i WHERE i.scope_kind=t.scope_kind AND i.tenant_scope_id=t.tenant_scope_id AND i.instance_id=t.instance_id AND i.run_generation=t.run_generation AND i.state<>'suspended' AND i.state NOT IN ('completed','failed','cancelled','quarantined') AND i.deadline_at>UTC_TIMESTAMP(6)) FOR UPDATE SKIP LOCKED")
+                    .bind(cols.kind).bind(cols.tenant_scope_id).bind(candidate_id)
+                    .fetch_optional(&mut *tx).await.map_err(mysql_error)?;
+                let Some(row) = row else { continue };
                 let timer_id: Uuid = row.try_get("timer_id").map_err(mysql_error)?;
                 let stored_instance_id: Uuid = row.try_get("instance_id").map_err(mysql_error)?;
                 let payload: serde_json::Value =
@@ -2073,7 +2085,7 @@ impl TimerStore for MySqlWorkflowStorage {
                 tx.rollback().await.map_err(mysql_error)?;
                 return Err(WorkflowPortError::LeaseLost);
             }
-            let changed = sqlx::query("UPDATE platform_workflow_timers SET lease_expires_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? MICROSECOND) WHERE scope_kind=? AND tenant_scope_id=? AND timer_id=? AND instance_id=? AND status='claimed' AND lease_id=? AND owner_id=? AND fence_generation=? AND lease_expires_at>UTC_TIMESTAMP(6)")
+            let changed = sqlx::query("UPDATE platform_workflow_timers SET lease_expires_at=GREATEST(lease_expires_at,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? MICROSECOND)) WHERE scope_kind=? AND tenant_scope_id=? AND timer_id=? AND instance_id=? AND status='claimed' AND lease_id=? AND owner_id=? AND fence_generation=? AND lease_expires_at>UTC_TIMESTAMP(6)")
                 .bind(ttl).bind(cols.kind).bind(cols.tenant_scope_id).bind(claim.timer.timer_id).bind(claim.timer.instance_id.0).bind(claim.lease_id).bind(claim.owner_id.as_str()).bind(db_i64(claim.fence_generation.get(),"timer fence generation")?)
                 .execute(&mut *tx).await.map_err(mysql_error)?;
             if changed.rows_affected() != 1 {
@@ -3296,21 +3308,25 @@ impl WorkflowEventWaitStore for MySqlWorkflowStorage {
         Box::pin(async move {
             validate_page_size(limit)?;
             let cols = self.columns(scope)?;
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
             let rows = sqlx::query(
                 "SELECT signal_id,record_payload FROM platform_workflow_signals
                  WHERE scope_kind=? AND tenant_scope_id=? AND status='pending'
                    AND expires_at<=UTC_TIMESTAMP(6)
-                 ORDER BY expires_at,signal_id LIMIT ? FOR UPDATE SKIP LOCKED",
+                 ORDER BY expires_at,signal_id LIMIT ?",
             )
             .bind(cols.kind)
             .bind(cols.tenant_scope_id)
-            .bind(i64::try_from(limit).map_err(|_| WorkflowPortError::InvalidPageSize)?)
+            .bind(i64::try_from(candidate_limit).map_err(|_| WorkflowPortError::InvalidPageSize)?)
             .fetch_all(&mut *tx)
             .await
             .map_err(mysql_error)?;
             let mut expired = 0usize;
             for row in rows {
+                if expired >= limit {
+                    break;
+                }
                 let signal_id: Uuid = row.try_get("signal_id").map_err(mysql_error)?;
                 let payload: serde_json::Value =
                     row.try_get("record_payload").map_err(mysql_error)?;

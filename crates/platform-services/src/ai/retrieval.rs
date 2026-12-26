@@ -87,12 +87,12 @@ impl GovernedRetrievalEngine {
                 continue;
             }
 
-            // 4. Geographic residency check
-            if let (Some(doc_region), Some(caller_region)) =
-                (&doc.residency_region, &query.caller_region)
-            {
-                if doc_region != caller_region {
-                    continue;
+            // 4. Geographic residency check (fail closed if the document is
+            // pinned and the caller does not present a matching region)
+            if let Some(doc_region) = &doc.residency_region {
+                match &query.caller_region {
+                    Some(caller_region) if caller_region == doc_region => {}
+                    _ => continue,
                 }
             }
 

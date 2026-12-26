@@ -591,6 +591,13 @@ impl ChainSpec {
         if self.jobs.is_empty() {
             return Err(AppError::validation("chain requires at least one job"));
         }
+        let mut ids: Vec<_> = self.jobs.iter().map(|j| j.id).collect();
+        let before = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != before {
+            return Err(AppError::validation("chain job ids must be unique"));
+        }
         if self.jobs.iter().any(|j| j.status != JobStatus::Pending) {
             return Err(AppError::validation("chain members must start pending"));
         }
@@ -710,6 +717,50 @@ pub trait JobStore: Send + Sync {
         Err(AppError::internal(
             "JobStore::fail_claim must be implemented with claim fencing",
         ))
+    }
+
+    /// Optional admin view of this same store. Default `None` keeps external
+    /// `JobStore` implementations compiling; stores that also implement
+    /// [`JobStoreAdmin`] can expose it so runtimes can resolve member state.
+    fn as_admin(&self) -> Option<&dyn JobStoreAdmin> {
+        None
+    }
+
+    /// Optional tenant-scoped view of this same store. Default `None` keeps
+    /// external implementations compiling; [`enqueue_for_tenant`] falls back
+    /// to stamping the job and calling [`enqueue`].
+    ///
+    /// [`enqueue_for_tenant`]: JobStore::enqueue_for_tenant
+    /// [`enqueue`]: JobStore::enqueue
+    fn as_tenant_store(&self) -> Option<&dyn TenantJobStore> {
+        None
+    }
+
+    /// Tenant-scoped enqueue for framework runtimes holding only a
+    /// [`JobStore`] handle. Uses the tenant port when the store exposes one,
+    /// otherwise stamps the tenant and writes through [`JobStore::enqueue`].
+    fn enqueue_for_tenant(
+        &self,
+        tenant: TenantId,
+        mut job: DurableJob,
+    ) -> Result<Uuid, AppError> {
+        if matches!(job.tenant_id, Some(set) if set != tenant) {
+            return Err(AppError::validation(
+                "job tenant does not match the enqueue tenant",
+            ));
+        }
+        job.tenant_id = Some(tenant);
+        if let Some(scoped) = self.as_tenant_store() {
+            return scoped.enqueue_for(tenant, job);
+        }
+        self.enqueue(job)
+    }
+
+    /// Compensate a partially-completed multi-job enqueue (batch dispatch).
+    /// Default is a no-op so external implementations keep compiling; stores
+    /// that support it should remove only the still-pending jobs in `ids`.
+    fn rollback_enqueued(&self, _ids: &[Uuid]) -> Result<(), AppError> {
+        Ok(())
     }
 }
 
@@ -1145,6 +1196,25 @@ impl JobStore for InMemoryJobStore {
         }
         Ok(next)
     }
+
+    fn as_admin(&self) -> Option<&dyn JobStoreAdmin> {
+        Some(self)
+    }
+
+    fn as_tenant_store(&self) -> Option<&dyn TenantJobStore> {
+        Some(self)
+    }
+
+    fn rollback_enqueued(&self, ids: &[Uuid]) -> Result<(), AppError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.retain(|job| {
+            !(ids.contains(&job.id) && job.status == JobStatus::Pending && job.attempt == 0)
+        });
+        Ok(())
+    }
 }
 
 impl TenantJobStore for InMemoryJobStore {
@@ -1157,7 +1227,11 @@ impl TenantJobStore for InMemoryJobStore {
         job.tenant_id = Some(tenant);
         job.validate_enqueue_state()?;
         let id = job.id;
-        self.jobs.lock().unwrap().push(job);
+        let mut jobs = self.jobs.lock().unwrap();
+        if jobs.iter().any(|existing| existing.id == id) {
+            return Err(AppError::conflict("job id already exists"));
+        }
+        jobs.push(job);
         Ok(id)
     }
 
@@ -1292,7 +1366,17 @@ impl JobStoreAdmin for InMemoryJobStore {
         // monotonic (it is a fencing epoch, never reset); `attempt` is the
         // budget, and the budget is what the operator is granting.
         job.attempt = 0;
-        job.available_at = OffsetDateTime::now_utc();
+        let now = OffsetDateTime::now_utc();
+        if job.deadline <= now {
+            let timeout = job.deadline - job.enqueued_at;
+            let timeout = if timeout > Duration::ZERO {
+                timeout
+            } else {
+                Duration::seconds(default_timeout_secs() as i64)
+            };
+            job.deadline = now + timeout;
+        }
+        job.available_at = now;
         job.claimed_by = None;
         job.claimed_at = None;
         job.lease_expires_at = None;
@@ -1470,6 +1554,10 @@ pub struct BatchRun {
     pub dead: Vec<Uuid>,
     /// Job name to enqueue when every member finished.
     pub on_complete: Option<String>,
+    /// Uniform tenant of the batch's members (F-26); propagated to the
+    /// completion job so it stays inside the same tenant scope.
+    #[serde(default)]
+    pub tenant_id: Option<TenantId>,
 }
 
 impl BatchRun {
@@ -1502,6 +1590,16 @@ pub struct BatchRecord {
     pub finished_at: Option<OffsetDateTime>,
 }
 
+/// Per-member completion progress tracked by a durable ledger so a worker
+/// process that did not dispatch a batch can still drive it to completion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchMemberProgress {
+    pub outstanding: Vec<Uuid>,
+    pub dead: Vec<Uuid>,
+    /// True only on the transition that emptied `outstanding`.
+    pub completed_now: bool,
+}
+
 /// Wave 6 P9 (B-32): the durable batch ledger behind `batch.status` /
 /// `batch.cancel` / `batch.retry`, `queue:retry-batch` and
 /// `queue:prune-batches`. [`MemoryBatchLedger`] covers degraded boots
@@ -1518,12 +1616,51 @@ pub trait BatchLedger: Send + Sync {
     /// Delete records finished strictly before the cutoff. Returns how many
     /// were deleted; unfinished records are never pruned.
     fn prune(&self, finished_before: OffsetDateTime) -> Result<u64, AppError>;
+
+    /// Save a record together with its uniform tenant scope. Default keeps
+    /// external ledger implementations compiling by delegating to `save`.
+    fn save_scoped(
+        &self,
+        record: &BatchRecord,
+        _tenant: Option<TenantId>,
+    ) -> Result<(), AppError> {
+        self.save(record)
+    }
+
+    /// The tenant saved with [`save_scoped`](BatchLedger::save_scoped).
+    fn tenant_id(&self, _id: Uuid) -> Result<Option<TenantId>, AppError> {
+        Ok(None)
+    }
+
+    /// Record one member finish durably. `None` = unsupported by this ledger
+    /// (the runtime falls back to its local run / live job store).
+    fn record_member_finished(
+        &self,
+        _batch_id: Uuid,
+        _job_id: Uuid,
+        _dead: bool,
+    ) -> Result<Option<BatchMemberProgress>, AppError> {
+        Ok(None)
+    }
+
+    /// Current durable member progress, if tracked.
+    fn member_progress(&self, _batch_id: Uuid) -> Result<Option<BatchMemberProgress>, AppError> {
+        Ok(None)
+    }
+
+    /// Remove a record whose dispatch was rolled back. Default no-op keeps
+    /// external ledger implementations compiling.
+    fn delete(&self, _id: Uuid) -> Result<(), AppError> {
+        Ok(())
+    }
 }
 
 /// Degraded-boot ledger (D-52): same semantics, no durability.
 #[derive(Debug, Default)]
 pub struct MemoryBatchLedger {
     records: Mutex<HashMap<Uuid, BatchRecord>>,
+    tenants: Mutex<HashMap<Uuid, TenantId>>,
+    progress: Mutex<HashMap<Uuid, BatchMemberProgress>>,
 }
 
 impl MemoryBatchLedger {
@@ -1539,6 +1676,25 @@ impl BatchLedger for MemoryBatchLedger {
             .unwrap()
             .insert(record.id, record.clone());
         Ok(())
+    }
+
+    fn save_scoped(
+        &self,
+        record: &BatchRecord,
+        tenant: Option<TenantId>,
+    ) -> Result<(), AppError> {
+        self.save(record)?;
+        let mut tenants = self.tenants.lock().unwrap();
+        if let Some(tenant) = tenant {
+            tenants.insert(record.id, tenant);
+        } else {
+            tenants.remove(&record.id);
+        }
+        Ok(())
+    }
+
+    fn tenant_id(&self, id: Uuid) -> Result<Option<TenantId>, AppError> {
+        Ok(self.tenants.lock().unwrap().get(&id).copied())
     }
 
     fn get(&self, id: Uuid) -> Result<Option<BatchRecord>, AppError> {
@@ -1560,13 +1716,69 @@ impl BatchLedger for MemoryBatchLedger {
 
     fn prune(&self, finished_before: OffsetDateTime) -> Result<u64, AppError> {
         let mut records = self.records.lock().unwrap();
-        let before = records.len();
+        let removed: Vec<Uuid> = records
+            .iter()
+            .filter(|(_, record)| {
+                record
+                    .finished_at
+                    .is_some_and(|finished| finished < finished_before)
+            })
+            .map(|(id, _)| *id)
+            .collect();
         records.retain(|_, record| {
             record
                 .finished_at
                 .is_none_or(|finished| finished >= finished_before)
         });
-        Ok((before - records.len()) as u64)
+        let removed_count = removed.len() as u64;
+        drop(records);
+        if !removed.is_empty() {
+            let mut tenants = self.tenants.lock().unwrap();
+            let mut progress = self.progress.lock().unwrap();
+            for id in &removed {
+                tenants.remove(id);
+                progress.remove(id);
+            }
+        }
+        Ok(removed_count)
+    }
+
+    fn record_member_finished(
+        &self,
+        batch_id: Uuid,
+        job_id: Uuid,
+        dead: bool,
+    ) -> Result<Option<BatchMemberProgress>, AppError> {
+        let records = self.records.lock().unwrap();
+        let Some(record) = records.get(&batch_id) else {
+            return Ok(None);
+        };
+        let mut progress = self.progress.lock().unwrap();
+        let entry = progress
+            .entry(batch_id)
+            .or_insert_with(|| BatchMemberProgress {
+                outstanding: record.members.clone(),
+                dead: Vec::new(),
+                completed_now: false,
+            });
+        let was_finished = entry.outstanding.is_empty();
+        entry.outstanding.retain(|id| *id != job_id);
+        if dead && !entry.dead.contains(&job_id) {
+            entry.dead.push(job_id);
+        }
+        entry.completed_now = !was_finished && entry.outstanding.is_empty();
+        Ok(Some(entry.clone()))
+    }
+
+    fn member_progress(&self, batch_id: Uuid) -> Result<Option<BatchMemberProgress>, AppError> {
+        Ok(self.progress.lock().unwrap().get(&batch_id).cloned())
+    }
+
+    fn delete(&self, id: Uuid) -> Result<(), AppError> {
+        self.records.lock().unwrap().remove(&id);
+        self.tenants.lock().unwrap().remove(&id);
+        self.progress.lock().unwrap().remove(&id);
+        Ok(())
     }
 }
 
@@ -1602,35 +1814,118 @@ impl BatchRuntime {
 
     /// Enqueue every member of a validated batch; returns the batch run id.
     /// The ledger record is written BEFORE the enqueue side effects, so a
-    /// ledger refusal aborts dispatch with nothing enqueued.
+    /// ledger refusal aborts dispatch with nothing enqueued. If a later
+    /// enqueue fails, the already-enqueued members and ledger record are
+    /// rolled back so no half-batch is left behind.
     pub fn dispatch(&self, spec: BatchSpec) -> Result<Uuid, AppError> {
         spec.validate()?;
-        let id = spec.id;
-        let outstanding: Vec<Uuid> = spec.jobs.iter().map(|j| j.id).collect();
-        self.ledger.save(&BatchRecord {
+        let BatchSpec {
             id,
-            name: spec.name.clone(),
+            name,
+            jobs,
+            on_complete,
+        } = spec;
+        let outstanding: Vec<Uuid> = jobs.iter().map(|j| j.id).collect();
+        let tenant = jobs.first().and_then(|j| j.tenant_id);
+        let record = BatchRecord {
+            id,
+            name: name.clone(),
             members: outstanding.clone(),
-            on_complete: spec.on_complete.clone(),
+            on_complete: on_complete.clone(),
             created_at: OffsetDateTime::now_utc(),
             finished_at: None,
-        })?;
-        for job in spec.jobs {
-            self.store.enqueue(job)?;
+        };
+        self.ledger.save_scoped(&record, tenant)?;
+        let mut enqueued = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let job_id = job.id;
+            if let Err(error) = self.enqueue_job(job) {
+                let _ = self.store.rollback_enqueued(&enqueued);
+                let _ = self.ledger.delete(id);
+                return Err(error);
+            }
+            enqueued.push(job_id);
         }
         let run = BatchRun {
             id,
-            name: spec.name,
+            name,
             outstanding,
             dead: Vec::new(),
-            on_complete: spec.on_complete,
+            on_complete,
+            tenant_id: tenant,
         };
         self.runs.lock().unwrap().insert(id, run);
         Ok(id)
     }
 
+    fn enqueue_job(&self, job: DurableJob) -> Result<Uuid, AppError> {
+        if let Some(tenant) = job.tenant_id {
+            self.store.enqueue_for_tenant(tenant, job)
+        } else {
+            self.store.enqueue(job)
+        }
+    }
+
+    fn tenant_from_members(&self, members: &[Uuid]) -> Result<Option<TenantId>, AppError> {
+        let Some(admin) = self.store.as_admin() else {
+            return Ok(None);
+        };
+        for member in members {
+            if let Some(job) = admin.get(*member)? {
+                if job.tenant_id.is_some() {
+                    return Ok(job.tenant_id);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn hydrate_run(
+        &self,
+        record: &BatchRecord,
+        progress: Option<BatchMemberProgress>,
+    ) -> Result<BatchRun, AppError> {
+        let tenant_id = match self.ledger.tenant_id(record.id)? {
+            Some(tenant) => Some(tenant),
+            None => self.tenant_from_members(&record.members)?,
+        };
+        let (outstanding, dead) = if let Some(progress) = progress {
+            (progress.outstanding, progress.dead)
+        } else if let Some(admin) = self.store.as_admin() {
+            let mut outstanding = Vec::new();
+            let mut dead = Vec::new();
+            for member in &record.members {
+                match admin.get(*member)? {
+                    None => {}
+                    Some(job) => match job.status {
+                        JobStatus::Succeeded => {}
+                        JobStatus::Dead => dead.push(*member),
+                        JobStatus::Pending | JobStatus::Running | JobStatus::Failed => {
+                            outstanding.push(*member)
+                        }
+                    },
+                }
+            }
+            (outstanding, dead)
+        } else if record.finished_at.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            (record.members.clone(), Vec::new())
+        };
+        Ok(BatchRun {
+            id: record.id,
+            name: record.name.clone(),
+            outstanding,
+            dead,
+            on_complete: record.on_complete.clone(),
+            tenant_id,
+        })
+    }
+
     /// Worker hook: a member finished. `dead` = it exhausted its retries.
-    /// Returns the completed `BatchRun` when the last member lands.
+    /// Returns the completed `BatchRun` when the last member lands. Works
+    /// against the durable ledger when this process did not dispatch the
+    /// batch (another worker process / after a restart).
     pub fn member_finished(
         &self,
         batch_id: Uuid,
@@ -1638,22 +1933,62 @@ impl BatchRuntime {
         dead: bool,
     ) -> Result<Option<BatchRun>, AppError> {
         let mut runs = self.runs.lock().unwrap();
-        let Some(run) = runs.get_mut(&batch_id) else {
+        if let Some(run) = runs.get_mut(&batch_id) {
+            run.outstanding.retain(|id| *id != job_id);
+            if dead && !run.dead.contains(&job_id) {
+                run.dead.push(job_id);
+            }
+            // Mirror progress into the ledger so another process (or one
+            // started after a restart) sees the same membership state.
+            let _ = self
+                .ledger
+                .record_member_finished(batch_id, job_id, dead)?;
+            if !run.finished() {
+                return Ok(None);
+            }
+            let finished = run.clone();
+            // Wave 6 P9: stamp the terminal time so `queue:prune-batches` can
+            // age the record out (an id the ledger does not know is a no-op).
+            self.ledger
+                .mark_finished(batch_id, OffsetDateTime::now_utc())?;
+            return Ok(Some(finished));
+        }
+
+        let Some(record) = self.ledger.get(batch_id)? else {
             return Err(AppError::not_found(format!("batch {batch_id}")));
         };
-        run.outstanding.retain(|id| *id != job_id);
-        if dead {
-            run.dead.push(job_id);
-        }
-        if !run.finished() {
+        if record.finished_at.is_some() {
             return Ok(None);
         }
-        let finished = run.clone();
-        // Wave 6 P9: stamp the terminal time so `queue:prune-batches` can
-        // age the record out (an id the ledger does not know is a no-op).
+        let progress = self
+            .ledger
+            .record_member_finished(batch_id, job_id, dead)?;
+        let run = match progress {
+            Some(progress) => {
+                let completed_now = progress.completed_now;
+                let run = self.hydrate_run(&record, Some(progress))?;
+                if run.finished() && !completed_now {
+                    return Ok(None);
+                }
+                run
+            }
+            None => {
+                let mut run = self.hydrate_run(&record, None)?;
+                run.outstanding.retain(|id| *id != job_id);
+                if dead && !run.dead.contains(&job_id) {
+                    run.dead.push(job_id);
+                }
+                run
+            }
+        };
+        let finished = run.finished();
+        runs.insert(batch_id, run.clone());
+        if !finished {
+            return Ok(None);
+        }
         self.ledger
             .mark_finished(batch_id, OffsetDateTime::now_utc())?;
-        Ok(Some(finished))
+        Ok(Some(run))
     }
 
     /// Convenience: run the `on_complete` job when a batch finished ok.
@@ -1670,12 +2005,24 @@ impl BatchRuntime {
             return Ok(None);
         };
         let payload = serde_json::json!({ "batch_id": run.id, "name": run.name });
-        let job = registry.build(name, payload, now)?;
-        self.store.enqueue(job).map(Some)
+        let mut job = registry.build(name, payload, now)?;
+        job.tenant_id = run.tenant_id;
+        self.enqueue_job(job).map(Some)
     }
 
     pub fn run(&self, batch_id: Uuid) -> Option<BatchRun> {
-        self.runs.lock().unwrap().get(&batch_id).cloned()
+        if let Some(hit) = self.runs.lock().unwrap().get(&batch_id) {
+            return Some(hit.clone());
+        }
+        let record = self.ledger.get(batch_id).ok().flatten()?;
+        let progress = self.ledger.member_progress(batch_id).ok().flatten();
+        let run = self.hydrate_run(&record, progress).ok()?;
+        self.runs
+            .lock()
+            .unwrap()
+            .entry(batch_id)
+            .or_insert_with(|| run.clone());
+        Some(run)
     }
 
     /// Worker convenience: find the batch containing `job_id` (if any) and
@@ -1688,6 +2035,15 @@ impl BatchRuntime {
             .iter()
             .find(|(_, run)| run.outstanding.contains(&job_id))
             .map(|(id, _)| *id);
+        if let Some(batch_id) = containing {
+            return self.member_finished(batch_id, job_id, dead);
+        }
+        let containing = self
+            .ledger
+            .list()?
+            .into_iter()
+            .find(|record| record.members.contains(&job_id) && record.finished_at.is_none())
+            .map(|record| record.id);
         match containing {
             Some(batch_id) => self.member_finished(batch_id, job_id, dead),
             None => Ok(None),
@@ -1913,16 +2269,20 @@ impl ChainRuntime {
             if arm.status == ChainStatus::Completed {
                 return Ok(None);
             }
-            arm.position += 1;
-            let Some(next) = arm.jobs.get(arm.position).cloned() else {
+            let next_position = arm.position + 1;
+            let Some(next) = arm.jobs.get(next_position).cloned() else {
+                arm.position = next_position;
                 arm.status = ChainStatus::Completed;
                 return Ok(None);
             };
+            // Enqueue BEFORE mutating position/status: if the store refuses the
+            // next step the chain stays on the current position and remains
+            // resumable instead of silently skipping a job.
+            self.store.enqueue(next.clone())?;
+            arm.position = next_position;
             // A revived member (`queue:retry` on the dead failure) resumes
             // the chain — the halt record is revocable on success.
             arm.status = ChainStatus::Running;
-            // Enqueue while holding the lock to keep order deterministic.
-            self.store.enqueue(next.clone())?;
             return Ok(Some(next.id));
         }
         // Failure records THIS position as the failure site; later members
@@ -2066,6 +2426,16 @@ pub trait JobMiddleware: Send + Sync {
     ) -> BoxFuture<'a, Result<(), AppError>> {
         Box::pin(async { Ok(()) })
     }
+    /// Called when a LATER layer short-circuits `before` with Hold/Abort (or
+    /// an error) after this layer returned [`Control::Proceed`]. `after` only
+    /// runs when the handler ran, so resource-acquiring layers (unique locks)
+    /// must release here. Default is a no-op.
+    fn on_short_circuit<'a>(
+        &'a self,
+        _job: &'a DurableJob,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The ordered middleware of one job type: built-ins (admission) first,
@@ -2096,13 +2466,40 @@ impl MiddlewareStack {
 
     /// Pre-hooks in stack order; short-circuits on the first decision.
     pub async fn before(&self, job: &DurableJob) -> Result<Control, AppError> {
+        let mut proceeded: Vec<&Arc<dyn JobMiddleware>> = Vec::new();
         for layer in &self.layers {
-            match layer.before(job).await? {
-                Control::Proceed => {}
-                other => return Ok(other),
+            match layer.before(job).await {
+                Ok(Control::Proceed) => proceeded.push(layer),
+                Ok(decision) => {
+                    Self::release_proceeded(&proceeded, job).await?;
+                    return Ok(decision);
+                }
+                Err(error) => {
+                    // Best-effort cleanup must not mask the admission error.
+                    let _ = Self::release_proceeded(&proceeded, job).await;
+                    return Err(error);
+                }
             }
         }
         Ok(Control::Proceed)
+    }
+
+    async fn release_proceeded(
+        layers: &[&Arc<dyn JobMiddleware>],
+        job: &DurableJob,
+    ) -> Result<(), AppError> {
+        let mut first_error = None;
+        for layer in layers.iter().rev() {
+            if let Err(error) = layer.on_short_circuit(job).await {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Post-hooks in reverse order (only called when the handler ran).
@@ -2259,6 +2656,23 @@ impl UniqueMiddleware {
             leases: Mutex::new(HashMap::new()),
         }
     }
+
+    fn release_local_lease(&self, job_id: uuid::Uuid) -> Result<(), AppError> {
+        let lease = self
+            .leases
+            .lock()
+            .map_err(|_| AppError::internal("unique middleware lease map poisoned"))?
+            .remove(&job_id);
+        if let Some((lease, _)) = lease {
+            let released = self.lock.release(&lease)?;
+            if !released {
+                return Err(AppError::conflict(
+                    "unique-job lease was lost or superseded before release",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl JobMiddleware for UniqueMiddleware {
@@ -2297,25 +2711,20 @@ impl JobMiddleware for UniqueMiddleware {
     ) -> BoxFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
             if result.is_ok() {
-                let lease = self
-                    .leases
-                    .lock()
-                    .map_err(|_| AppError::internal("unique middleware lease map poisoned"))?
-                    .remove(&job.id);
-                if let Some((lease, _)) = lease {
-                    let released = self.lock.release(&lease)?;
-                    if !released {
-                        return Err(AppError::conflict(
-                            "unique-job lease was lost or superseded before release",
-                        ));
-                    }
-                }
+                self.release_local_lease(job.id)?;
             }
             // On failure retain the handle only until the configured TTL; a
             // later `before` pass purges expired local metadata. Backend TTL
             // remains the crash/retry valve.
             Ok(())
         })
+    }
+
+    fn on_short_circuit<'a>(
+        &'a self,
+        job: &'a DurableJob,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move { self.release_local_lease(job.id) })
     }
 }
 
@@ -2467,7 +2876,8 @@ impl JobMiddlewareStacks {
     /// rate-limit → retry-limit, each present only when the def configures
     /// it), then the module layers. Unknown names get module layers alone.
     pub fn for_job(&self, name: &str, def: Option<&JobDef>) -> Arc<MiddlewareStack> {
-        if let Some(hit) = self.built.lock().unwrap().get(name) {
+        let mut built = self.built.lock().unwrap();
+        if let Some(hit) = built.get(name) {
             return hit.clone();
         }
         let mut stack = MiddlewareStack::new();
@@ -2493,10 +2903,7 @@ impl JobMiddlewareStacks {
             }
         }
         let stack = Arc::new(stack);
-        self.built
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), stack.clone());
+        built.insert(name.to_string(), stack.clone());
         stack
     }
 }
@@ -4672,6 +5079,312 @@ mod tests {
         assert!(
             registry.register_migrator(Arc::new(ZeroMigrator)).is_err(),
             "version 0 refused"
+        );
+    }
+
+    #[test]
+    fn chain_validation_rejects_duplicate_job_ids() {
+        let mut a = job(0, 3);
+        a.status = JobStatus::Pending;
+        let spec = ChainSpec {
+            id: Uuid::now_v7(),
+            jobs: vec![a.clone(), a],
+        };
+        let err = spec.validate().unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::VALIDATION);
+    }
+
+    #[test]
+    fn chain_step_finished_keeps_position_when_next_enqueue_fails() {
+        let store = Arc::new(InMemoryJobStore::new());
+        let runtime = ChainRuntime::new(store.clone());
+        let mut a = job(0, 3);
+        a.status = JobStatus::Pending;
+        let mut b = job(0, 3);
+        b.status = JobStatus::Pending;
+        let chain_id = Uuid::now_v7();
+        let id = runtime
+            .dispatch(ChainSpec {
+                id: chain_id,
+                jobs: vec![a, b.clone()],
+            })
+            .unwrap();
+        // Pre-existing duplicate makes the next enqueue fail.
+        store.enqueue(b).unwrap();
+        let err = runtime.step_finished(id, true).unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::CONFLICT);
+        assert_eq!(runtime.position(id), Some(0));
+        assert_eq!(runtime.status(id), Some(ChainStatus::Running));
+    }
+
+    #[test]
+    fn in_memory_enqueue_for_rejects_duplicate_id() {
+        let store = InMemoryJobStore::new();
+        let tenant = TenantId::new();
+        let queued = queued_job(0, 3);
+        let id = queued.id;
+        store.enqueue_for(tenant, queued.clone()).unwrap();
+        assert!(store.enqueue_for(tenant, queued).is_err());
+        assert_eq!(
+            store
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|item| item.id == id)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn in_memory_requeue_refreshes_expired_deadline() {
+        let store = InMemoryJobStore::new();
+        let expired = queued_job(0, 1);
+        let id = store.enqueue(expired).unwrap();
+        let claimed = store.claim("w1").unwrap().unwrap();
+        assert_eq!(claimed.id, id);
+        assert_eq!(
+            store
+                .fail_claim(id, claimed.claim_generation, "w1", "fatal")
+                .unwrap(),
+            JobStatus::Dead
+        );
+        // Simulate operator retry after the row's deadline has elapsed.
+        {
+            let mut jobs = store.jobs.lock().unwrap();
+            let row = jobs.iter_mut().find(|j| j.id == id).unwrap();
+            row.deadline = OffsetDateTime::now_utc() - Duration::seconds(5);
+        }
+        store.requeue(id).unwrap();
+        let row = store.get(id).unwrap().unwrap();
+        assert!(row.deadline > OffsetDateTime::now_utc());
+        let reclaimed = store.claim("w2").unwrap().unwrap();
+        assert_eq!(reclaimed.id, id);
+    }
+
+    #[test]
+    fn batch_dispatch_rolls_back_partial_enqueue_failure() {
+        let store = Arc::new(InMemoryJobStore::new());
+        let ledger = Arc::new(MemoryBatchLedger::new());
+        let runtime = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        let mut first = job(0, 3);
+        first.status = JobStatus::Pending;
+        let mut conflict = job(0, 3);
+        conflict.status = JobStatus::Pending;
+        store.enqueue(conflict.clone()).unwrap();
+        let batch_id = Uuid::now_v7();
+        let err = runtime
+            .dispatch(BatchSpec {
+                id: batch_id,
+                name: "rollback".into(),
+                jobs: vec![first.clone(), conflict.clone()],
+                on_complete: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::CONFLICT);
+        assert!(
+            store.get(first.id).unwrap().is_none(),
+            "already-enqueued member rolled back"
+        );
+        assert!(
+            store.get(conflict.id).unwrap().is_some(),
+            "pre-existing job untouched"
+        );
+        assert!(
+            ledger.get(batch_id).unwrap().is_none(),
+            "ledger record rolled back"
+        );
+    }
+
+    #[test]
+    fn batch_completion_uses_durable_ledger_across_runtimes() {
+        let store = Arc::new(InMemoryJobStore::new());
+        let ledger = Arc::new(MemoryBatchLedger::new());
+        let dispatcher = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        let mut first = job(0, 3);
+        first.status = JobStatus::Pending;
+        let mut second = job(0, 3);
+        second.status = JobStatus::Pending;
+        let batch_id = dispatcher
+            .dispatch(BatchSpec {
+                id: Uuid::now_v7(),
+                name: "durable".into(),
+                jobs: vec![first.clone(), second.clone()],
+                on_complete: Some("batch.done".into()),
+            })
+            .unwrap();
+        let worker_one = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        let worker_two = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        assert!(worker_one
+            .member_finished(batch_id, first.id, false)
+            .unwrap()
+            .is_none());
+        let done = worker_two
+            .member_finished(batch_id, second.id, false)
+            .unwrap()
+            .expect("another runtime completes the durable batch");
+        assert!(done.finished() && done.ok());
+        assert!(ledger
+            .get(batch_id)
+            .unwrap()
+            .unwrap()
+            .finished_at
+            .is_some());
+
+        let mut third = job(0, 3);
+        third.status = JobStatus::Pending;
+        let mut fourth = job(0, 3);
+        fourth.status = JobStatus::Pending;
+        dispatcher
+            .dispatch(BatchSpec {
+                id: Uuid::now_v7(),
+                name: "by-job".into(),
+                jobs: vec![third.clone(), fourth.clone()],
+                on_complete: None,
+            })
+            .unwrap();
+        let fresh = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        assert!(fresh.finish_by_job(third.id, false).unwrap().is_none());
+        let done = fresh
+            .finish_by_job(fourth.id, false)
+            .unwrap()
+            .expect("finish_by_job resolves membership from the ledger");
+        assert!(done.finished());
+    }
+
+    #[test]
+    fn batch_tenant_is_propagated_to_run_ledger_and_completion_job() {
+        let store = Arc::new(InMemoryJobStore::new());
+        let ledger = Arc::new(MemoryBatchLedger::new());
+        let runtime = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        let tenant = TenantId::new();
+        let other = TenantId::new();
+        let mut member = job(0, 3);
+        member.status = JobStatus::Pending;
+        member.tenant_id = Some(tenant);
+        let batch_id = runtime
+            .dispatch(BatchSpec {
+                id: Uuid::now_v7(),
+                name: "tenant".into(),
+                jobs: vec![member.clone()],
+                on_complete: Some("batch.done".into()),
+            })
+            .unwrap();
+        assert_eq!(runtime.run(batch_id).unwrap().tenant_id, Some(tenant));
+        assert_eq!(ledger.tenant_id(batch_id).unwrap(), Some(tenant));
+
+        let claimed = store.claim_for(tenant, "w").unwrap().unwrap();
+        assert_eq!(claimed.id, member.id);
+        store
+            .complete_claim_for(tenant, claimed.id, claimed.claim_generation, "w")
+            .unwrap();
+        let done = runtime
+            .member_finished(batch_id, member.id, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.tenant_id, Some(tenant));
+
+        let mut registry = JobRegistry::new();
+        registry.register(JobDef::new("batch.done")).unwrap();
+        let completion_id = runtime
+            .maybe_run_completion(&registry, &done, OffsetDateTime::now_utc())
+            .unwrap()
+            .unwrap();
+        assert!(store.claim_for(other, "w").unwrap().is_none());
+        let completion = store
+            .get(completion_id)
+            .unwrap()
+            .expect("completion job stored");
+        assert_eq!(completion.tenant_id, Some(tenant));
+        let claimed_completion = store
+            .claim_for(tenant, "w")
+            .unwrap()
+            .expect("tenant-scoped enqueue");
+        assert_eq!(claimed_completion.id, completion_id);
+        assert_eq!(claimed_completion.tenant_id, Some(tenant));
+
+        let fresh = BatchRuntime::with_ledger(store.clone(), ledger.clone());
+        assert_eq!(fresh.run(batch_id).unwrap().tenant_id, Some(tenant));
+    }
+
+    #[tokio::test]
+    async fn unique_middleware_releases_lease_on_later_hold_and_abort() {
+        let lock = Arc::new(MemoryUniqueLock::new());
+        let key = unique_lock_key("demo.job", "row-1");
+        let trace = Arc::new(Mutex::new(Vec::new()));
+
+        let mut hold_stack = MiddlewareStack::new();
+        hold_stack.push(Arc::new(UniqueMiddleware::new(
+            lock.clone(),
+            key.clone(),
+            Duration::seconds(60),
+            Duration::seconds(UNIQUE_POLL_SECS as i64),
+        )));
+        hold_stack.push(Arc::new(Recorder {
+            tag: "hold",
+            trace: trace.clone(),
+            hold: Some(Duration::seconds(5)),
+        }));
+        let held_job = job(1, 3);
+        assert!(matches!(
+            hold_stack.before(&held_job).await.unwrap(),
+            Control::Hold(_)
+        ));
+        let probe = lock
+            .try_acquire(&key, Duration::seconds(5))
+            .unwrap()
+            .expect("unique lease released when a later layer Holds");
+        lock.release(&probe).unwrap();
+
+        let mut abort_stack = MiddlewareStack::new();
+        abort_stack.push(Arc::new(UniqueMiddleware::new(
+            lock.clone(),
+            key.clone(),
+            Duration::seconds(60),
+            Duration::seconds(UNIQUE_POLL_SECS as i64),
+        )));
+        abort_stack.push(Arc::new(RetryLimitMiddleware::new(1)));
+        let aborted_job = job(3, 3);
+        assert_eq!(
+            abort_stack.before(&aborted_job).await.unwrap(),
+            Control::Abort(RETRY_LIMIT_ABORT)
+        );
+        let probe = lock
+            .try_acquire(&key, Duration::seconds(5))
+            .unwrap()
+            .expect("unique lease released when a later layer Aborts");
+        lock.release(&probe).unwrap();
+    }
+
+    #[test]
+    fn job_middleware_stacks_build_once_under_concurrency() {
+        let stacks = Arc::new(JobMiddlewareStacks::new(Arc::new(MemoryUniqueLock::new())));
+        let mut def = JobDef::new("demo.concurrent");
+        def.rate_limit = Some(RateLimit {
+            capacity: 1,
+            refill_per_sec: 1.0,
+        });
+        let def = Arc::new(def);
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let stacks = stacks.clone();
+                let def = def.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    stacks.for_job("demo.concurrent", Some(&def))
+                })
+            })
+            .collect();
+        let built: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert!(
+            built.iter().all(|stack| Arc::ptr_eq(stack, &built[0])),
+            "concurrent for_job calls must share one composed stack"
         );
     }
 

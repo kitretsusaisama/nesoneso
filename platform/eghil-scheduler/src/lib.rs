@@ -20,13 +20,17 @@ use eghil_foundation::{AppError, TenantId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
-use time::{Date, Duration, OffsetDateTime, Time, Weekday};
+use time::{Duration, OffsetDateTime, Time, Weekday};
+
+/// Upper bound for interval schedules: prevents timestamp casts and calendar
+/// arithmetic from overflowing into negative/unsupported durations.
+pub const MAX_INTERVAL_SECS: u64 = 10 * 365 * 24 * 60 * 60;
 
 /// Declarative schedule. All times UTC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleSpec {
-    /// Every N seconds (min 10 to avoid hot loops).
+    /// Every N seconds (min 10 to avoid hot loops, max [`MAX_INTERVAL_SECS`]).
     Interval { secs: u64 },
     /// Daily at HH:MM.
     Daily { hour: u8, minute: u8 },
@@ -39,6 +43,11 @@ impl ScheduleSpec {
         match self {
             ScheduleSpec::Interval { secs } if *secs < 10 => {
                 Err(AppError::validation("interval schedules must be >= 10s"))
+            }
+            ScheduleSpec::Interval { secs } if *secs > MAX_INTERVAL_SECS => {
+                Err(AppError::validation(format!(
+                    "interval schedules must be <= {MAX_INTERVAL_SECS}s"
+                )))
             }
             ScheduleSpec::Daily { hour, minute } | ScheduleSpec::Weekly { hour, minute, .. }
                 if *hour > 23 || *minute > 59 =>
@@ -54,19 +63,25 @@ impl ScheduleSpec {
         self.validate()?;
         let utc = from.to_offset(time::UtcOffset::UTC);
         match self {
-            ScheduleSpec::Interval { secs } => Ok(utc + Duration::seconds(*secs as i64)),
+            ScheduleSpec::Interval { secs } => {
+                let secs = i64::try_from(*secs).map_err(|_| {
+                    AppError::validation("interval schedule exceeds supported range")
+                })?;
+                utc.checked_add(Duration::seconds(secs)).ok_or_else(|| {
+                    AppError::validation("interval schedule exceeds supported date range")
+                })
+            }
             ScheduleSpec::Daily { hour, minute } => {
                 let at = Time::from_hms(*hour, *minute, 0)
                     .map_err(|_| AppError::validation("bad time"))?;
-                let today = Date::from_calendar_date(utc.year(), utc.month(), utc.day())
-                    .unwrap()
-                    .with_time(at)
-                    .assume_utc();
-                Ok(if today > utc {
-                    today
+                let today = utc.date().with_time(at).assume_utc();
+                if today > utc {
+                    Ok(today)
                 } else {
-                    today + Duration::days(1)
-                })
+                    today.checked_add(Duration::days(1)).ok_or_else(|| {
+                        AppError::validation("daily schedule exceeds supported date range")
+                    })
+                }
             }
             ScheduleSpec::Weekly { day, hour, minute } => {
                 let at = Time::from_hms(*hour, *minute, 0)
@@ -76,7 +91,9 @@ impl ScheduleSpec {
                     if cand > utc && cand.weekday() == *day {
                         return Ok(cand);
                     }
-                    cand += Duration::days(1);
+                    cand = cand.checked_add(Duration::days(1)).ok_or_else(|| {
+                        AppError::validation("weekly schedule exceeds supported date range")
+                    })?;
                 }
                 Err(AppError::internal("weekly schedule: unreachable"))
             }
@@ -1078,15 +1095,52 @@ pub fn load_state(root: &std::path::Path) -> Result<Vec<(String, OffsetDateTime)
         .collect())
 }
 
-/// Wave 6 P4: persist the full doc (last-fired + failures).
+/// Serializes in-process writers of the schedule state file (including the
+/// `save_state` read-modify-write) so one writer cannot clobber another's
+/// just-written snapshot.
+static STATE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn state_write_guard() -> std::sync::MutexGuard<'static, ()> {
+    STATE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Wave 6 P4: persist the full doc (last-fired + failures) atomically: write
+/// a uniquely named sibling temp file, then rename over the target.
 pub fn save_state_doc(root: &std::path::Path, doc: &SchedulerStateDoc) -> Result<(), AppError> {
+    let _guard = state_write_guard();
+    save_state_doc_locked(root, doc)
+}
+
+fn save_state_doc_locked(
+    root: &std::path::Path,
+    doc: &SchedulerStateDoc,
+) -> Result<(), AppError> {
     let path = state_path(root);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::internal(format!("schedule state dir: {e}")))?;
     }
     let raw = serde_json::to_string_pretty(doc).map_err(|e| AppError::internal(e.to_string()))?;
-    std::fs::write(&path, raw).map_err(|e| AppError::internal(format!("schedule state write: {e}")))
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("schedule-state.json");
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    if let Err(error) = std::fs::write(&tmp, raw) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::internal(format!("schedule state write: {error}")));
+    }
+    if let Err(error) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::internal(format!("schedule state rename: {error}")));
+    }
+    Ok(())
 }
 
 /// Persist last-fired state while preserving failures already on disk (the
@@ -1096,13 +1150,14 @@ pub fn save_state(
     root: &std::path::Path,
     last_fired: &[(String, OffsetDateTime)],
 ) -> Result<(), AppError> {
+    let _guard = state_write_guard();
     let mut doc = load_state_doc(root).unwrap_or_default();
     doc.last_fired = last_fired
         .iter()
         .cloned()
         .map(|(name, at)| FiredEntry { name, at })
         .collect();
-    save_state_doc(root, &doc)
+    save_state_doc_locked(root, &doc)
 }
 
 #[cfg(test)]
@@ -1168,6 +1223,27 @@ mod tests {
     #[test]
     fn interval_floor_enforced() {
         assert!(ScheduleSpec::Interval { secs: 5 }.validate().is_err());
+    }
+
+    #[test]
+    fn interval_upper_bound_and_calendar_overflow_are_rejected() {
+        assert!(ScheduleSpec::Interval {
+            secs: MAX_INTERVAL_SECS
+        }
+        .validate()
+        .is_ok());
+        assert!(ScheduleSpec::Interval {
+            secs: MAX_INTERVAL_SECS + 1
+        }
+        .validate()
+        .is_err());
+        let huge = ScheduleSpec::Interval { secs: u64::MAX };
+        assert!(huge.validate().is_err());
+        assert!(huge.next_run(datetime!(2026-08-19 10:00:00 UTC)).is_err());
+        // A valid interval near the end of the supported calendar returns an
+        // error instead of panicking on datetime overflow.
+        let edge = ScheduleSpec::Interval { secs: 60 };
+        assert!(edge.next_run(datetime!(9999-12-31 23:59:00 UTC)).is_err());
     }
 
     #[test]
@@ -1319,6 +1395,53 @@ mod tests {
         save_state(&root, &state).unwrap();
         let loaded = load_state(&root).unwrap();
         assert_eq!(loaded, state);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn save_state_doc_is_atomic_serialized_and_leaves_no_temp_files() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-sched-atomic-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut handles = Vec::new();
+        for worker in 0..8u64 {
+            let root = root.clone();
+            handles.push(std::thread::spawn(move || {
+                for iteration in 0..10u64 {
+                    let doc = SchedulerStateDoc {
+                        last_fired: vec![FiredEntry {
+                            name: format!("worker-{worker}"),
+                            at: datetime!(2026-08-19 10:00:00 UTC),
+                        }],
+                        failures: vec![FailureEntry {
+                            name: format!("worker-{worker}-{iteration}"),
+                            at: datetime!(2026-08-19 10:00:00 UTC),
+                            error: "boom".into(),
+                        }],
+                    };
+                    save_state_doc(&root, &doc).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let loaded = load_state_doc(&root).unwrap();
+        assert_eq!(loaded.last_fired.len(), 1);
+        assert_eq!(loaded.failures.len(), 1);
+        let target = state_path(&root);
+        let mut entries: Vec<String> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec!["schedule-state.json".to_string()],
+            "no temp files may remain after atomic saves"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

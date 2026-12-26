@@ -125,64 +125,189 @@ pub fn materialize_due(
             break;
         }
         due.push(cursor);
-        let seconds = i64::try_from(cursor / 1000)
-            .map_err(|_| ScheduleStoreError::new("schedule timestamp overflow"))?;
-        let from = time::OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
-            ScheduleStoreError::new("schedule timestamp is outside supported range")
-        })?;
-        let next = item
-            .next_run(from)
-            .map_err(|error| ScheduleStoreError::new(error.public_message))?;
-        let next_ms = u64::try_from(next.unix_timestamp())
-            .ok()
-            .and_then(|s| s.checked_mul(1000))
-            .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
-        if next_ms <= cursor {
-            return Err(ScheduleStoreError::new(
-                "schedule next-run function did not advance",
-            ));
-        }
-        cursor = next_ms;
+        cursor = next_occurrence_ms(item, cursor)?;
     }
+    // The loop only stops early when the cursor has advanced past `now`.
+    // Otherwise the 10k safety cap was reached with due occurrences remaining.
+    let cap_hit = cursor <= now_ms;
     let mut emit: Vec<u64> = match item.misfire_policy {
+        MisfirePolicy::Skip { grace_ms } if cap_hit => {
+            let latest = latest_due_ms(item, cursor, now_ms)?;
+            cursor = next_occurrence_ms(item, latest)?;
+            occurrences_in_grace(item, latest, now_ms, grace_ms)?
+        }
         MisfirePolicy::Skip { grace_ms } => due
             .into_iter()
             .filter(|at| now_ms.saturating_sub(*at) <= grace_ms)
             .collect(),
+        MisfirePolicy::FireOnce if cap_hit => {
+            let latest = latest_due_ms(item, cursor, now_ms)?;
+            cursor = next_occurrence_ms(item, latest)?;
+            vec![latest]
+        }
         MisfirePolicy::FireOnce => due.last().copied().into_iter().collect(),
         MisfirePolicy::CatchUp { max_occurrences } => {
-            due.into_iter().take(max_occurrences as usize).collect()
+            let emit: Vec<u64> = due.into_iter().take(max_occurrences as usize).collect();
+            // If we hit the per-scan emission limit, resume right after the
+            // last emitted occurrence. Otherwise keep the cursor already
+            // computed by the scan (next occurrence after the scanned window
+            // or the first unmaterialized occurrence when the 10k cap hit).
+            if emit.len() >= max_occurrences as usize {
+                if let Some(last) = emit.last() {
+                    cursor = next_occurrence_ms(item, *last)?;
+                }
+            }
+            emit
         }
     };
-    // For catch-up, preserve the first unmaterialized due occurrence as the next
-    // cursor. For Skip/FireOnce, advance past the outage, even if the scan cap was hit.
-    if let MisfirePolicy::CatchUp { max_occurrences } = item.misfire_policy {
-        if emit.len() < max_occurrences as usize && cursor <= now_ms {
-            // More than 10,000 occurrences remain; resume at this cursor next pass.
-        } else if emit.len() >= max_occurrences as usize {
-            cursor = emit.last().copied().unwrap_or(cursor);
-            let seconds = i64::try_from(cursor / 1000)
-                .map_err(|_| ScheduleStoreError::new("schedule timestamp overflow"))?;
-            let from = time::OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
-                ScheduleStoreError::new("schedule timestamp is outside supported range")
-            })?;
-            cursor = u64::try_from(
-                item.next_run(from)
-                    .map_err(|e| ScheduleStoreError::new(e.public_message))?
-                    .unix_timestamp(),
-            )
-            .ok()
-            .and_then(|s| s.checked_mul(1000))
-            .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
-        }
-    }
-    if cursor <= now_ms && !matches!(item.misfire_policy, MisfirePolicy::CatchUp { .. }) {
-        // The 10k safety cap was reached. Continue from the current cursor on the
-        // next tick rather than dropping unscanned occurrence history.
-    }
     emit.sort_unstable();
     emit.dedup();
     Ok((emit, cursor))
+}
+
+/// The fixed millisecond step of a plain interval schedule anchored at its
+/// first occurrence, or `None` for wall-clock/cron schedules whose
+/// occurrences are absolute (independent of the previous cursor).
+fn interval_step_ms(item: &ScheduleItem) -> Result<Option<u64>, ScheduleStoreError> {
+    match (&item.cron, &item.spec) {
+        (None, crate::ScheduleSpec::Interval { secs }) => {
+            let step = secs
+                .checked_mul(1000)
+                .ok_or_else(|| ScheduleStoreError::new("schedule interval overflow"))?;
+            if step == 0 {
+                return Err(ScheduleStoreError::new(
+                    "schedule next-run function did not advance",
+                ));
+            }
+            Ok(Some(step))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// First schedule occurrence strictly after `at_ms`.
+fn next_after_ms(item: &ScheduleItem, at_ms: u64) -> Result<u64, ScheduleStoreError> {
+    let seconds = i64::try_from(at_ms / 1000)
+        .map_err(|_| ScheduleStoreError::new("schedule timestamp overflow"))?;
+    let from = time::OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
+        ScheduleStoreError::new("schedule timestamp is outside supported range")
+    })?;
+    let next = item
+        .next_run(from)
+        .map_err(|error| ScheduleStoreError::new(error.public_message))?;
+    u64::try_from(next.unix_timestamp())
+        .ok()
+        .and_then(|s| s.checked_mul(1000))
+        .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))
+}
+
+/// Next occurrence after an existing occurrence `at_ms`; rejects a schedule
+/// transition that fails to advance.
+fn next_occurrence_ms(item: &ScheduleItem, at_ms: u64) -> Result<u64, ScheduleStoreError> {
+    let next_ms = next_after_ms(item, at_ms)?;
+    if next_ms <= at_ms {
+        return Err(ScheduleStoreError::new(
+            "schedule next-run function did not advance",
+        ));
+    }
+    Ok(next_ms)
+}
+
+/// Latest occurrence at or before `now_ms`, given a known occurrence
+/// `known_ms <= now_ms`. Finds it without walking the whole outage: interval
+/// schedules step arithmetically; wall-clock/cron schedules binary-search the
+/// monotone `next_run` grid.
+fn latest_due_ms(
+    item: &ScheduleItem,
+    known_ms: u64,
+    now_ms: u64,
+) -> Result<u64, ScheduleStoreError> {
+    if let Some(step_ms) = interval_step_ms(item)? {
+        let steps = (now_ms - known_ms) / step_ms;
+        let delta = steps
+            .checked_mul(step_ms)
+            .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
+        return known_ms
+            .checked_add(delta)
+            .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"));
+    }
+    let next = next_after_ms(item, known_ms)?;
+    if next > now_ms {
+        return Ok(known_ms);
+    }
+    // For an absolute grid, `next_run(s)` is the first occurrence strictly
+    // after second `s`; it is <= now iff some occurrence lies in (s, now].
+    // That predicate is monotone, so the largest true `s` is one second
+    // before the last due occurrence.
+    let mut lo = known_ms / 1000;
+    let mut hi = now_ms / 1000;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if next_after_ms(item, mid * 1000)? <= now_ms {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let latest = next_after_ms(item, lo * 1000)?;
+    if latest > now_ms {
+        return Err(ScheduleStoreError::new(
+            "schedule latest-occurrence search failed",
+        ));
+    }
+    Ok(latest)
+}
+
+/// Occurrences within the Skip grace window `[now_ms - grace_ms, now_ms]`.
+/// Used when the 10k scan cap was hit, so the grace window lies beyond the
+/// scanned prefix.
+fn occurrences_in_grace(
+    item: &ScheduleItem,
+    latest_ms: u64,
+    now_ms: u64,
+    grace_ms: u64,
+) -> Result<Vec<u64>, ScheduleStoreError> {
+    let threshold_ms = now_ms.saturating_sub(grace_ms);
+    if let Some(step_ms) = interval_step_ms(item)? {
+        if latest_ms < threshold_ms {
+            return Ok(Vec::new());
+        }
+        let back = (latest_ms - threshold_ms) / step_ms;
+        let start = latest_ms
+            .checked_sub(
+                back.checked_mul(step_ms)
+                    .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?,
+            )
+            .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
+        let mut out = Vec::with_capacity(back as usize + 1);
+        let mut at = start;
+        loop {
+            out.push(at);
+            if at == latest_ms {
+                break;
+            }
+            at = at
+                .checked_add(step_ms)
+                .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
+        }
+        return Ok(out);
+    }
+    // Absolute grid: first candidate >= threshold (occurrences are second
+    // aligned), then walk forward through the grace window.
+    let ceil_sec = threshold_ms / 1000 + u64::from(threshold_ms % 1000 != 0);
+    let from_ms = ceil_sec
+        .saturating_sub(1)
+        .checked_mul(1000)
+        .ok_or_else(|| ScheduleStoreError::new("next schedule timestamp overflow"))?;
+    let mut at = next_after_ms(item, from_ms)?;
+    let mut out = Vec::new();
+    while at <= now_ms {
+        if at >= threshold_ms {
+            out.push(at);
+        }
+        at = next_occurrence_ms(item, at)?;
+    }
+    Ok(out)
 }
 
 pub fn occurrence_identity(
@@ -242,6 +367,40 @@ mod tests {
         .unwrap();
         assert_eq!(emit, vec![21_000, 31_000]);
         assert_eq!(next, 41_000);
+    }
+
+    #[test]
+    fn fire_once_cap_jumps_cursor_to_latest_due_occurrence() {
+        // 10,001 occurrences (0..=100_000_000 by 10s) exceed the 10k scan cap.
+        let (emit, next) =
+            materialize_due(&item(MisfirePolicy::FireOnce), 0, 100_000_000).unwrap();
+        assert_eq!(emit, vec![100_000_000], "must not emit a stale capped occurrence");
+        assert_eq!(next, 100_010_000, "cursor must jump past the outage");
+    }
+
+    #[test]
+    fn skip_cap_emits_grace_window_including_post_cap_occurrences() {
+        let (emit, next) = materialize_due(
+            &item(MisfirePolicy::Skip { grace_ms: 15_000 }),
+            0,
+            100_000_000,
+        )
+        .unwrap();
+        // Both the newest scanned occurrence and the cap-reaching occurrence
+        // fall inside [now - 15s, now].
+        assert_eq!(emit, vec![99_990_000, 100_000_000]);
+        assert_eq!(next, 100_010_000);
+    }
+
+    #[test]
+    fn fire_once_cap_jumps_on_an_absolute_daily_grid() {
+        let mut daily = item(MisfirePolicy::FireOnce);
+        daily.spec = ScheduleSpec::Daily { hour: 0, minute: 0 };
+        let day_ms = 86_400_000u64;
+        let now = 10_500 * day_ms;
+        let (emit, next) = materialize_due(&daily, 0, now).unwrap();
+        assert_eq!(emit, vec![now]);
+        assert_eq!(next, 10_501 * day_ms);
     }
 
     #[test]

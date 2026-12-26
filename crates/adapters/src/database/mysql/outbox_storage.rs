@@ -449,6 +449,10 @@ impl OutboxStorage for MySqlOutboxStorage {
         let worker_id = worker_id.to_string();
         Box::pin(async move {
             let mut tx = pool.begin().await.map_err(mysql_error)?;
+            // Read a bounded candidate batch unlocked, then lock candidates one
+            // at a time by primary key so a concurrent worker can skip locked
+            // rows without hitting MySQL's filesort/SKIP LOCKED starvation.
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
             let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT o.id
                    FROM platform_outbox o
@@ -474,17 +478,33 @@ impl OutboxStorage for MySqlOutboxStorage {
                             COALESCE(o.aggregate_id, ''),
                             COALESCE(o.event_sequence, 9223372036854775807),
                             o.id
-                   LIMIT ?
-                   FOR UPDATE SKIP LOCKED"#,
+                   LIMIT ?"#,
             )
             .bind(scope_tenant)
-            .bind(limit)
+            .bind(candidate_limit)
             .fetch_all(&mut *tx)
             .await
             .map_err(mysql_error)?;
 
-            let mut records = Vec::with_capacity(candidate_ids.len());
+            let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut records = Vec::with_capacity(limit_usize.min(candidate_ids.len()));
             for id in candidate_ids {
+                if records.len() >= limit_usize {
+                    break;
+                }
+                let locked: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM platform_outbox
+                     WHERE id = ? AND tenant_scope_id = COALESCE(?, tenant_scope_id)
+                     FOR UPDATE SKIP LOCKED",
+                )
+                .bind(id)
+                .bind(scope_tenant)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(mysql_error)?;
+                if locked.is_none() {
+                    continue;
+                }
                 let token = Uuid::now_v7();
                 let updated = sqlx::query(
                     "UPDATE platform_outbox
@@ -556,6 +576,7 @@ impl OutboxStorage for MySqlOutboxStorage {
         let topic = topic.to_string();
         Box::pin(async move {
             let mut tx = pool.begin().await.map_err(mysql_error)?;
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
             let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT o.id
                    FROM platform_outbox o
@@ -581,17 +602,34 @@ impl OutboxStorage for MySqlOutboxStorage {
                             COALESCE(o.aggregate_id, ''),
                             COALESCE(o.event_sequence, 9223372036854775807),
                             o.id
-                   LIMIT ?
-                   FOR UPDATE SKIP LOCKED"#
+                   LIMIT ?"#
             )
             .bind(scope_tenant)
             .bind(&topic)
-            .bind(limit)
+            .bind(candidate_limit)
             .fetch_all(&mut *tx)
             .await
             .map_err(mysql_error)?;
-            let mut records = Vec::with_capacity(candidate_ids.len());
+            let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut records = Vec::with_capacity(limit_usize.min(candidate_ids.len()));
             for id in candidate_ids {
+                if records.len() >= limit_usize {
+                    break;
+                }
+                let locked: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM platform_outbox
+                     WHERE id = ? AND tenant_scope_id = COALESCE(?, tenant_scope_id) AND topic = ?
+                     FOR UPDATE SKIP LOCKED",
+                )
+                .bind(id)
+                .bind(scope_tenant)
+                .bind(&topic)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(mysql_error)?;
+                if locked.is_none() {
+                    continue;
+                }
                 let token = Uuid::now_v7();
                 let updated = sqlx::query(
                     "UPDATE platform_outbox
@@ -658,6 +696,7 @@ impl OutboxStorage for MySqlOutboxStorage {
         let worker_id = worker_id.to_string();
         Box::pin(async move {
             let mut tx = pool.begin().await.map_err(mysql_error)?;
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
             let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM platform_outbox
                  WHERE delivery_status = 'indeterminate'
@@ -665,16 +704,34 @@ impl OutboxStorage for MySqlOutboxStorage {
                    AND lease_expires_at_epoch_ms <= CAST(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(6)) DIV 1000 AS SIGNED)
                    AND tenant_scope_id = COALESCE(?, tenant_scope_id)
                  ORDER BY created_at_epoch_ms, id
-                 LIMIT ? FOR UPDATE SKIP LOCKED",
+                 LIMIT ?",
             )
             .bind(scope_tenant)
-            .bind(limit)
+            .bind(candidate_limit)
             .fetch_all(&mut *tx)
             .await
             .map_err(mysql_error)?;
 
-            let mut records = Vec::with_capacity(candidate_ids.len());
+            let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut records = Vec::with_capacity(limit_usize.min(candidate_ids.len()));
             for id in candidate_ids {
+                if records.len() >= limit_usize {
+                    break;
+                }
+                let locked: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM platform_outbox
+                     WHERE id = ? AND tenant_scope_id = COALESCE(?, tenant_scope_id)
+                       AND delivery_status = 'indeterminate'
+                     FOR UPDATE SKIP LOCKED",
+                )
+                .bind(id)
+                .bind(scope_tenant)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(mysql_error)?;
+                if locked.is_none() {
+                    continue;
+                }
                 let token = Uuid::now_v7();
                 let updated = sqlx::query(
                     "UPDATE platform_outbox
@@ -741,6 +798,7 @@ impl OutboxStorage for MySqlOutboxStorage {
         let topic = topic.to_string();
         Box::pin(async move {
             let mut tx = pool.begin().await.map_err(mysql_error)?;
+            let candidate_limit = limit.saturating_mul(4).max(32).min(2000);
             let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT o.id
                    FROM platform_outbox o
@@ -749,17 +807,35 @@ impl OutboxStorage for MySqlOutboxStorage {
                      AND o.delivery_status = 'indeterminate'
                      AND o.lease_expires_at_epoch_ms <= CAST(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(6)) DIV 1000 AS SIGNED)
                    ORDER BY o.created_at_epoch_ms, o.id
-                   LIMIT ?
-                   FOR UPDATE SKIP LOCKED"#,
+                   LIMIT ?"#,
             )
             .bind(scope_tenant)
             .bind(&topic)
-            .bind(limit)
+            .bind(candidate_limit)
             .fetch_all(&mut *tx)
             .await
             .map_err(mysql_error)?;
-            let mut records = Vec::with_capacity(candidate_ids.len());
+            let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut records = Vec::with_capacity(limit_usize.min(candidate_ids.len()));
             for id in candidate_ids {
+                if records.len() >= limit_usize {
+                    break;
+                }
+                let locked: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM platform_outbox
+                     WHERE id = ? AND tenant_scope_id = COALESCE(?, tenant_scope_id)
+                       AND topic = ? AND delivery_status = 'indeterminate'
+                     FOR UPDATE SKIP LOCKED",
+                )
+                .bind(id)
+                .bind(scope_tenant)
+                .bind(&topic)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(mysql_error)?;
+                if locked.is_none() {
+                    continue;
+                }
                 let token = Uuid::now_v7();
                 let updated = sqlx::query(
                     "UPDATE platform_outbox

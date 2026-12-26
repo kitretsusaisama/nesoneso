@@ -133,14 +133,17 @@ impl ActionRegistry {
             }
         }
 
-        // 4. Capture before state for diff calculation
+        // 4. Capture before state and execute against a copy: a handler that
+        // mutates then fails must not leave the caller's state half-updated.
         let before = state.clone();
+        let mut next = state.clone();
 
         // 5. Execute typed handler
-        let response = (spec.handler)(state, &action.payload)?;
+        let response = (spec.handler)(&mut next, &action.payload)?;
 
-        // 6. Compute minimal wire diff
-        let diff = state_diff(&before, state);
+        // 6. Compute minimal wire diff and commit atomically on success.
+        let diff = state_diff(&before, &next);
+        *state = next;
 
         Ok(MvvcActionResult {
             action_id: action.action_id.clone(),

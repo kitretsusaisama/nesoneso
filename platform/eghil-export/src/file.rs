@@ -72,13 +72,14 @@ impl FileExporter {
         }
     }
 
-    fn rotate_if_needed(&self) -> std::io::Result<()> {
-        let Ok(len) = self.sink.metadata_len(&self.cfg.path) else {
-            return Ok(());
-        };
-        if len < self.cfg.max_bytes {
-            return Ok(());
+    fn needs_rotation(&self) -> bool {
+        match self.sink.metadata_len(&self.cfg.path) {
+            Ok(len) => len >= self.cfg.max_bytes,
+            Err(_) => false,
         }
+    }
+
+    fn rotate(&self) -> std::io::Result<()> {
         for i in (1..self.cfg.keep_rotations).rev() {
             let from = rotation_path(&self.cfg.path, i);
             let to = rotation_path(&self.cfg.path, i + 1);
@@ -111,9 +112,15 @@ impl Exporter for FileExporter {
 
     fn export(&self, batch: &[Event]) -> Result<ExportOk, ExportError> {
         let mut handle = self.handle.lock().expect("file exporter poisoned");
-        if handle.is_none() {
-            self.rotate_if_needed()
+        // Check size on every batch, not only when the handle is first opened:
+        // a long-lived handle would otherwise grow without bound.
+        if self.needs_rotation() {
+            // Close the handle before renaming (required on Windows).
+            *handle = None;
+            self.rotate()
                 .map_err(|e| ExportError::Transport(format!("rotate: {e}")))?;
+        }
+        if handle.is_none() {
             *handle = Some(
                 self.sink
                     .open_append(&self.cfg.path)
@@ -160,5 +167,54 @@ mod tests {
             rotation_path(&p, 1),
             PathBuf::from("/var/log/eghil/app.1.log")
         );
+    }
+
+    fn log_event(msg: &str) -> Event {
+        use eghil_foundation::TelemetryContext;
+        use eghil_telemetry::{
+            EventEnvelope, Fields, Level, LogPayload, ServiceIdentity, TelemetryPayload,
+            SCHEMA_LOG, SCHEMA_LOG_VERSION,
+        };
+        EventEnvelope::new(
+            SCHEMA_LOG,
+            SCHEMA_LOG_VERSION,
+            ServiceIdentity::new("t", "dev"),
+            TelemetryContext::root(),
+            TelemetryPayload::Log(LogPayload {
+                level: Level::Info,
+                message: msg.into(),
+                target: None,
+                fields: Fields::new(),
+                extra: Fields::new(),
+            }),
+        )
+    }
+
+    #[test]
+    fn rotates_between_exports_not_only_on_first_open() {
+        let dir = std::env::temp_dir().join(format!("eghil-export-rotate-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("app.jsonl");
+        let mut cfg = FileExporterConfig::new(&path);
+        cfg.max_bytes = 16;
+        cfg.keep_rotations = 2;
+        let exporter = FileExporter::new(cfg);
+        let first = log_event("first-event");
+        let second = log_event("second-event");
+        exporter
+            .export(std::slice::from_ref(&first))
+            .expect("first export");
+        exporter
+            .export(std::slice::from_ref(&second))
+            .expect("second export");
+
+        let rotated = dir.join("app.1.jsonl");
+        assert!(rotated.exists(), "second export must rotate the first file");
+        let rotated_content = std::fs::read_to_string(&rotated).unwrap();
+        assert!(rotated_content.contains("first-event"));
+        let current = std::fs::read_to_string(&path).unwrap();
+        assert!(current.contains("second-event"));
+        assert!(!current.contains("first-event"));
+        drop(exporter);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

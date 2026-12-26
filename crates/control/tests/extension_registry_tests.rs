@@ -26,7 +26,7 @@ fn test_extension_registry_publication_and_immutability() {
     assert!(registry.publish_package(pkg.clone()).is_ok());
 
     // 1. Fetch package successfully
-    let fetched = registry.get_package(&ext_id, &version).unwrap();
+    let fetched = registry.get_package(&ext_id, &version).unwrap().clone();
     assert_eq!(fetched.manifest.name, "SAML Authentication Extension");
 
     // 2. Immutability violation: Publishing same version with different digest MUST FAIL
@@ -38,6 +38,18 @@ fn test_extension_registry_publication_and_immutability() {
     let err = registry.publish_package(tampered_pkg);
     assert!(err.is_err());
     assert!(err
+        .unwrap_err()
+        .to_string()
+        .contains("Package immutability violation"));
+
+    // 2b. Republishing the same digest but overwriting package metadata/signature
+    // is also rejected as an immutability violation.
+    let mut changed_metadata = fetched.clone();
+    changed_metadata.signature_hex = "sig_replaced".to_string();
+    changed_metadata.certified = true;
+    let err_metadata = registry.publish_package(changed_metadata);
+    assert!(err_metadata.is_err());
+    assert!(err_metadata
         .unwrap_err()
         .to_string()
         .contains("Package immutability violation"));

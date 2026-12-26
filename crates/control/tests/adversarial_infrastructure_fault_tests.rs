@@ -91,4 +91,12 @@ fn test_adversarial_credential_revocation_race() {
         }
         other => panic!("Expected PermissionDenied, got {:?}", other),
     }
+
+    // Re-issuing a credential for a revoked agent must not clear revocation.
+    let reissued = security.issue_credential("agent-compromised-99", "workload-id", 3600_000, now + 200);
+    let reauth = security.authenticate("agent-compromised-99", &reissued.token, now + 300);
+    assert!(matches!(
+        reauth,
+        Err(InfrastructureError::PermissionDenied { .. })
+    ));
 }

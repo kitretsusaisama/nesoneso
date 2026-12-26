@@ -1,0 +1,11 @@
+# Eghil dev configuration for the your-app workspace.
+[app]
+name = "my-app"
+env = "dev"
+listen = "127.0.0.1:8081"
+debug = true
+
+[database]
+url = "postgres://eghil:eghil_dev_only@localhost:5432/eghil"
+max_connections = 8
+run_migrations = true

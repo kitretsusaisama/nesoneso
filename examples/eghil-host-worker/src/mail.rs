@@ -2,7 +2,7 @@
 
 use eghil_foundation::{codes, AppError, ErrorCategory, Retryability, Severity};
 use eghil_jobs::{BoxFuture, DurableJob, JobHandler};
-use eghil_notifications::{Mailable, ResolvedMailAttachment};
+use eghil_notifications::{Mailable, ResolvedMailAttachment, DEFAULT_MAX_ATTACHMENT_BYTES};
 use eghil_storage::StoragePort;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -217,7 +217,150 @@ impl JobHandler for MailSendHandler {
         MAIL_SEND_JOB
     }
 
-    fn handle<'a>(&'a self, _job: &'a DurableJob) -> BoxFuture<'a, Result<(), AppError>> {
-        Box::pin(async move { Ok(()) })
+    fn handle<'a>(&'a self, job: &'a DurableJob) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            let mail: Mailable = serde_json::from_value(job.payload.clone()).map_err(|error| {
+                AppError::validation(format!("mail.send payload is not a valid Mailable: {error}"))
+            })?;
+            mail.validate()?;
+            let attachments = match &self.storage {
+                Some(storage) => {
+                    mail.resolve_attachments(storage.as_ref(), DEFAULT_MAX_ATTACHMENT_BYTES)?
+                }
+                None if mail.attachments.is_empty() => Vec::new(),
+                None => {
+                    return Err(AppError::validation(
+                        "mail.send attachment resolution requires a configured storage disk",
+                    ));
+                }
+            };
+            self.chain.send_mailable(&mail, &attachments)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eghil_jobs::{build_from_def, JobDef};
+    use eghil_notifications::MailAttachment;
+    use eghil_storage::ObjectRef;
+    use time::OffsetDateTime;
+
+    fn sample_mail() -> Mailable {
+        Mailable {
+            to: vec!["patient@example.test".into()],
+            cc: vec![],
+            bcc: vec![],
+            from: None,
+            reply_to: None,
+            subject: "Appointment reminder".into(),
+            text: Some("Your appointment is booked.".into()),
+            html: None,
+            headers: vec![],
+            attachments: vec![],
+        }
+    }
+
+    fn job_for(mail: &Mailable) -> DurableJob {
+        build_from_def(
+            &JobDef::new(MAIL_SEND_JOB),
+            serde_json::to_value(mail).expect("mail serializes"),
+            OffsetDateTime::now_utc(),
+        )
+    }
+
+    #[tokio::test]
+    async fn mail_send_handler_delivers_the_deserialized_mailable_through_the_chain() {
+        let chain = MailChain::new("log", vec![]).expect("built-in log chain");
+        let handler = MailSendHandler::new(chain, None);
+        let mail = sample_mail();
+        let job = job_for(&mail);
+
+        handler.handle(&job).await.expect("the mailable delivers");
+
+        let recorded = match &handler.chain.entries["log"].mailer {
+            BuiltMailer::Log(sandbox) => sandbox.mailables.lock().unwrap().clone(),
+            BuiltMailer::Smtp => panic!("the built-in log mailer must stay a log transport"),
+        };
+        assert_eq!(recorded.len(), 1, "the chain recorded exactly one delivery");
+        assert_eq!(recorded[0].subject, mail.subject);
+        assert_eq!(recorded[0].to, mail.to);
+        assert_eq!(recorded[0].text, mail.text);
+    }
+
+    #[tokio::test]
+    async fn mail_send_handler_refuses_malformed_payloads_and_invalid_mailables() {
+        let chain = MailChain::new("log", vec![]).expect("built-in log chain");
+        let handler = MailSendHandler::new(chain, None);
+
+        let malformed = build_from_def(
+            &JobDef::new(MAIL_SEND_JOB),
+            serde_json::json!({ "not": "a mailable" }),
+            OffsetDateTime::now_utc(),
+        );
+        let error = handler
+            .handle(&malformed)
+            .await
+            .expect_err("missing fields are refused");
+        assert!(error.public_message.contains("payload"), "{}", error.public_message);
+
+        let mut invalid = sample_mail();
+        invalid.to.clear();
+        let error = handler
+            .handle(&job_for(&invalid))
+            .await
+            .expect_err("a recipientless mailable is refused");
+        assert!(error.public_message.contains("recipient"), "{}", error.public_message);
+    }
+
+    #[tokio::test]
+    async fn mail_send_handler_resolves_storage_attachments_and_refuses_missing_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-worker-mail-handler-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let disk = Arc::new(
+            crate::local_disk::LocalDisk::new(root.clone()).expect("local disk is created"),
+        );
+        let object = disk
+            .put("uploads", "note.txt", b"attachment bytes".to_vec())
+            .expect("attachment object is stored");
+        let storage: Arc<dyn StoragePort> = disk.clone();
+        let chain = MailChain::new("log", vec![]).expect("built-in log chain");
+        let handler = MailSendHandler::new(chain, Some(storage));
+
+        let mut mail = sample_mail();
+        mail.attachments.push(MailAttachment {
+            filename: "note.txt".into(),
+            content_type: "text/plain".into(),
+            object: object.clone(),
+        });
+        handler
+            .handle(&job_for(&mail))
+            .await
+            .expect("stored attachment resolves and sends");
+
+        mail.attachments[0].object = ObjectRef {
+            bucket: "uploads".into(),
+            key: "missing.txt".into(),
+        };
+        let error = handler
+            .handle(&job_for(&mail))
+            .await
+            .expect_err("a missing attachment fails the attempt");
+        assert!(error.public_message.contains("missing.txt"), "{}", error.public_message);
+
+        let no_storage = MailSendHandler::new(
+            MailChain::new("log", vec![]).expect("built-in log chain"),
+            None,
+        );
+        let error = no_storage
+            .handle(&job_for(&mail))
+            .await
+            .expect_err("attachments without a storage port are refused");
+        assert!(error.public_message.contains("storage"), "{}", error.public_message);
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

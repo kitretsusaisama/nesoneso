@@ -123,43 +123,11 @@ impl Exporter for OtlpExporter {
     }
 
     fn export(&self, batch: &[Event]) -> Result<ExportOk, ExportError> {
-        let mut log_records: Vec<serde_json::Value> = Vec::new();
-        let mut spans: Vec<serde_json::Value> = Vec::new();
-        for event in batch {
-            match &event.payload {
-                TelemetryPayload::Log(l) => {
-                    log_records.push(log_record(event, l.message.clone(), l.level));
-                }
-                TelemetryPayload::Exception(x) => {
-                    log_records.push(log_record(
-                        event,
-                        format!("{}: {}", x.type_name, x.message),
-                        Level::Error,
-                    ));
-                }
-                TelemetryPayload::Span(s) => {
-                    let start_nanos = time_unix_nano(&s.started_at);
-                    let end_nanos = start_nanos + (s.duration_ms * 1_000_000.0) as i128;
-                    spans.push(serde_json::json!({
-                        "traceId": hex_16(event.context.trace_id.as_uuid()),
-                        "spanId": hex_8(s.span_id.as_uuid()),
-                        "parentSpanId": s.parent_span_id.map(|p| hex_8(p.as_uuid())),
-                        "name": s.name,
-                        "startTimeUnixNano": start_nanos,
-                        "endTimeUnixNano": end_nanos,
-                        "status": {
-                            "code": match s.status {
-                                SpanStatus::Ok => 1,
-                                _ => 2,
-                            }
-                        },
-                    }));
-                }
-                _ => {}
-            }
-        }
+        let (log_records, spans) = collect_records(batch);
+        let log_count = log_records.len();
+        let span_count = spans.len();
         let mut total = 0usize;
-        if !log_records.is_empty() {
+        if log_count > 0 {
             let body = serde_json::json!({
                 "resourceLogs": [{
                     "resource": { "attributes": [
@@ -171,7 +139,7 @@ impl Exporter for OtlpExporter {
             });
             total += self.post("/v1/logs", &body)?;
         }
-        if !spans.is_empty() {
+        if span_count > 0 {
             let body = serde_json::json!({
                 "resourceSpans": [{
                     "resource": { "attributes": [
@@ -184,19 +152,115 @@ impl Exporter for OtlpExporter {
         }
         Ok(ExportOk {
             bytes: total,
-            events: batch.len(),
+            events: log_count + span_count,
         })
     }
+}
+
+fn collect_records(
+    batch: &[Event],
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let mut log_records: Vec<serde_json::Value> = Vec::new();
+    let mut spans: Vec<serde_json::Value> = Vec::new();
+    for event in batch {
+        match &event.payload {
+            TelemetryPayload::Log(l) => {
+                log_records.push(log_record(event, l.message.clone(), l.level));
+            }
+            TelemetryPayload::Exception(x) => {
+                log_records.push(log_record(
+                    event,
+                    format!("{}: {}", x.type_name, x.message),
+                    Level::Error,
+                ));
+            }
+            TelemetryPayload::Span(s) => {
+                let start_nanos = time_unix_nano(&s.started_at);
+                let end_nanos = start_nanos + (s.duration_ms * 1_000_000.0) as i128;
+                spans.push(serde_json::json!({
+                    "traceId": hex_16(event.context.trace_id.as_uuid()),
+                    "spanId": hex_8(s.span_id.as_uuid()),
+                    "parentSpanId": s.parent_span_id.map(|p| hex_8(p.as_uuid())),
+                    "name": s.name,
+                    "startTimeUnixNano": start_nanos,
+                    "endTimeUnixNano": end_nanos,
+                    "status": {
+                        "code": match s.status {
+                            SpanStatus::Ok => 1,
+                            _ => 2,
+                        }
+                    },
+                }));
+            }
+            TelemetryPayload::Metric(m) => {
+                log_records.push(log_record(
+                    event,
+                    format!("metric {}={}", m.name, m.value),
+                    Level::Info,
+                ));
+            }
+            TelemetryPayload::Audit(a) => {
+                log_records.push(log_record(
+                    event,
+                    format!("audit {} {} -> {:?}", a.action, a.resource, a.outcome),
+                    Level::Notice,
+                ));
+            }
+            TelemetryPayload::Lifecycle(l) => {
+                log_records.push(log_record(
+                    event,
+                    format!("lifecycle.{}", l.kind),
+                    Level::Notice,
+                ));
+            }
+            TelemetryPayload::Security(s) => {
+                log_records.push(log_record(
+                    event,
+                    format!("security.{}", s.kind),
+                    Level::Warn,
+                ));
+            }
+        }
+    }
+    (log_records, spans)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eghil_foundation::TelemetryContext;
+    use eghil_telemetry::{
+        EventEnvelope, Fields, MetricKind, MetricPayload, ServiceIdentity, SCHEMA_METRIC,
+        SCHEMA_METRIC_VERSION,
+    };
 
     #[test]
     fn hex_widths() {
         let u = uuid::Uuid::nil();
         assert_eq!(hex_16(&u).len(), 32);
         assert_eq!(hex_8(&u).len(), 16);
+    }
+
+    #[test]
+    fn every_payload_family_is_translated_or_counted() {
+        let event = EventEnvelope::new(
+            SCHEMA_METRIC,
+            SCHEMA_METRIC_VERSION,
+            ServiceIdentity::new("t", "dev"),
+            TelemetryContext::root(),
+            TelemetryPayload::Metric(MetricPayload {
+                name: "requests".into(),
+                kind: MetricKind::Counter,
+                value: 3.0,
+                labels: Default::default(),
+                le: None,
+                extra: Fields::new(),
+            }),
+        );
+        let (logs, spans) = collect_records(std::slice::from_ref(&event));
+        assert_eq!(spans.len(), 0);
+        assert_eq!(logs.len(), 1, "metric must not be silently dropped");
+        let body = logs[0]["body"]["stringValue"].as_str().unwrap();
+        assert!(body.contains("metric requests=3"), "got {body}");
     }
 }

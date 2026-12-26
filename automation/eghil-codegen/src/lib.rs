@@ -32,8 +32,9 @@ pub struct ModuleSpec {
     pub target: ModuleTarget,
 }
 
-/// Name/plane validation shared by every scaffold path (`make:module`, `new`).
-pub fn validate_name(name: &str, plane: &str) -> Result<(), String> {
+/// Module identifier validation shared by every scaffold path (`make:module`,
+/// `new`, and module-scoped generators).
+pub fn validate_module_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || !name.chars().next().unwrap().is_ascii_lowercase()
         || !name
@@ -44,10 +45,43 @@ pub fn validate_name(name: &str, plane: &str) -> Result<(), String> {
             "module name must match [a-z][a-z0-9-]*: got {name:?}"
         ));
     }
+    Ok(())
+}
+
+/// Name/plane validation shared by every scaffold path (`make:module`, `new`).
+pub fn validate_name(name: &str, plane: &str) -> Result<(), String> {
+    validate_module_name(name)?;
     match plane {
         "edge" | "platform" | "tenant" => Ok(()),
         other => Err(format!("plane must be edge|platform|tenant: got {other:?}")),
     }
+}
+
+/// Escape text for a TOML basic string (the surrounding quotes are added by
+/// the template). Descriptions come from `--description`, so quotes,
+/// backslashes, newlines and control characters must not break the manifest.
+fn toml_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Collapse control characters for a generated `//!` doc comment line.
+fn doc_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 impl ModuleSpec {
@@ -72,6 +106,7 @@ pub fn module_files(spec: &ModuleSpec) -> Vec<(String, String)> {
     let name = &spec.name;
     let dir = spec.member_path();
     let crate_name = spec.crate_name();
+    let description = toml_escape(&spec.description);
     let cargo = match &spec.target {
         ModuleTarget::Workspace { umbrella_path } => format!(
             r#"[package]
@@ -94,7 +129,7 @@ eghil = {{ package = "eghil", path = "{umbrella_path}" }}
 [lints]
 workspace = true
 "#,
-            desc = spec.description
+            desc = description
         ),
         ModuleTarget::Standalone { eghil_dependency } => format!(
             r#"[package]
@@ -108,7 +143,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 eghil = {eghil_dependency}
 "#,
-            desc = spec.description
+            desc = description
         ),
     };
     let manifest = format!(
@@ -134,7 +169,7 @@ operation = "ping"
 capability = "ping"
 "#,
         plane = spec.plane,
-        desc = spec.description
+        desc = description
     );
     vec![
         (format!("{dir}/Cargo.toml"), cargo),
@@ -287,7 +322,7 @@ mod tests {
 fn lib_rs(spec: &ModuleSpec) -> String {
     MODULE_LIB_TEMPLATE
         .replace("__NAME__", &spec.name)
-        .replace("__DESC__", &spec.description)
+        .replace("__DESC__", &doc_text(&spec.description))
 }
 
 /// Write all module files under `root`. Refuses to overwrite existing files.
@@ -328,18 +363,53 @@ pub fn add_workspace_member(root: &Path, member: &str) -> Result<(), String> {
     if raw.contains(&format!("\"{member}\"")) {
         return Ok(());
     }
-    let next = match raw.find("members") {
-        Some(members_start) => {
-            let close = raw[members_start..]
+    let members_line = raw.lines().enumerate().find_map(|(idx, line)| {
+        let trimmed = line.trim_start();
+        let rest = trimmed.strip_prefix("members")?;
+        rest.trim_start()
+            .strip_prefix('=')
+            .map(|after| (idx, after.trim_start().starts_with('[')))
+    });
+    let next = match members_line {
+        Some((line_idx, true)) => {
+            // Find the closing bracket belonging to the members key on its
+            // own line (a `members` substring inside a comment or key name
+            // must never be mistaken for the array).
+            let line_start: usize = raw
+                .split_inclusive('\n')
+                .take(line_idx)
+                .map(str::len)
+                .sum();
+            let open_rel = raw[line_start..]
+                .find("members")
+                .and_then(|m| raw[line_start + m..].find('[').map(|b| m + b))
+                .ok_or_else(|| "members array not closed".to_string())?;
+            let open = line_start + open_rel;
+            let close = raw[open..]
                 .find(']')
                 .ok_or_else(|| "members array not closed".to_string())?
-                + members_start;
+                + open;
+            let inner = &raw[open + 1..close];
+            let insertion = if inner.trim().is_empty() {
+                format!("\n  \"{member}\",\n")
+            } else if inner.contains('\n') {
+                let trailing = inner.rsplit('\n').next().unwrap_or("");
+                if trailing.trim().is_empty() {
+                    format!("  \"{member}\",\n{trailing}")
+                } else {
+                    format!("  \"{member}\",\n")
+                }
+            } else if inner.trim_end().ends_with(',') {
+                format!(" \"{member}\", ")
+            } else {
+                format!(", \"{member}\" ")
+            };
             let mut next = raw[..close].to_string();
-            next.push_str(&format!("  \"{member}\",\n"));
+            next.push_str(&insertion);
             next.push_str(&raw[close..]);
             next
         }
-        None => {
+        Some((_, false)) | None => {
             let ws = raw
                 .find("[workspace]")
                 .ok_or_else(|| "workspace table not found".to_string())?;
@@ -534,6 +604,57 @@ mod tests {
         let members = eghil_analyzer_style_parse(&raw);
         assert!(members.contains(&"applications/inventory".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adds_workspace_member_ignores_comment_mentions_and_handles_single_line() {
+        let dir =
+            std::env::temp_dir().join(format!("eghil-codegen-comment-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = "# parse_members reads the members array\n[workspace]\nresolver = \"2\"\nmembers = [\n  \"core/a\",\n]\n";
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        add_workspace_member(&dir, "applications/inventory").unwrap();
+        let raw = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let parsed: toml::Value = toml::from_str(&raw).expect("member insertion keeps valid TOML");
+        let members = parsed["workspace"]["members"]
+            .as_array()
+            .expect("members array");
+        assert!(members.iter().any(|m| m.as_str() == Some("applications/inventory")));
+        assert!(raw.starts_with("# parse_members reads the members array\n"));
+
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"core/a\"]\n",
+        )
+        .unwrap();
+        add_workspace_member(&dir, "applications/inventory").unwrap();
+        let raw = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let parsed: toml::Value = toml::from_str(&raw).expect("single-line insertion stays valid");
+        assert_eq!(parsed["workspace"]["members"].as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escapes_description_in_generated_manifests_and_doc_comment() {
+        let escaped = ModuleSpec {
+            description: "Billing \"v2\"\n//! injected".into(),
+            ..spec()
+        };
+        let files = module_files(&escaped);
+        let manifest = files.iter().find(|(p, _)| p.ends_with("module.toml")).unwrap();
+        let parsed = eghil_registry::ModuleManifest::from_toml(&manifest.1)
+            .expect("escaped manifest description parses");
+        assert_eq!(parsed.module.description, "Billing \"v2\"\n//! injected");
+        let cargo = files.iter().find(|(p, _)| p.ends_with("Cargo.toml")).unwrap();
+        let cargo_doc: toml::Value = toml::from_str(&cargo.1).expect("cargo manifest parses");
+        assert_eq!(
+            cargo_doc["package"]["description"].as_str(),
+            Some("Billing \"v2\"\n//! injected")
+        );
+        let lib = files.iter().find(|(p, _)| p.ends_with("lib.rs")).unwrap();
+        let first_line = lib.1.lines().next().unwrap();
+        assert!(first_line.contains("Billing \"v2\" //! injected"), "{first_line}");
     }
 
     fn eghil_analyzer_style_parse(raw: &str) -> Vec<String> {

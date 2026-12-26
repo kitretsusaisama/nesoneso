@@ -91,4 +91,31 @@ async fn test_pre_model_tenant_isolation_and_authorization_filtering() {
     };
     let results_low_clearance = engine.retrieve(&query_low_clearance).await;
     assert!(results_low_clearance.is_empty());
+
+    // A caller without a region must not bypass a residency-pinned document.
+    let query_missing_region = RetrievalQuery {
+        tenant_id: tenant_a,
+        principal_id: PrincipalId::new(),
+        max_classification: DataClassification::Confidential,
+        caller_roles: vec!["finance_analyst".to_string()],
+        caller_region: None,
+        query_text: "earnings revenue".to_string(),
+        max_results: 5,
+    };
+    let results_missing_region = engine.retrieve(&query_missing_region).await;
+    assert!(
+        results_missing_region.is_empty(),
+        "Pinned residency must fail closed when caller region is missing"
+    );
+
+    let query_wrong_region = RetrievalQuery {
+        tenant_id: tenant_a,
+        principal_id: PrincipalId::new(),
+        max_classification: DataClassification::Confidential,
+        caller_roles: vec!["finance_analyst".to_string()],
+        caller_region: Some("eu-west-1".to_string()),
+        query_text: "earnings revenue".to_string(),
+        max_results: 5,
+    };
+    assert!(engine.retrieve(&query_wrong_region).await.is_empty());
 }

@@ -277,40 +277,41 @@ impl JobStore for MySqlJobStore {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(my)?;
-                if locked.is_some() {
+                if locked.is_none() {
+                    continue;
+                }
+                let updated = sqlx::query(
+                    "UPDATE jobs_queue
+                     SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
+                         claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
+                         lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
+                     WHERE id = ?
+                       AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6)
+                             AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
+                            OR (status = 'running' AND attempt < max_attempts
+                                AND deadline > UTC_TIMESTAMP(6)
+                                AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
+                )
+                .bind(&worker)
+                .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
+                .bind(candidate)
+                .execute(&mut *tx)
+                .await
+                .map_err(my)?;
+                if updated.rows_affected() == 1 {
                     claimed = Some(candidate);
                     break;
                 }
+                // The candidate was claimed between the unlocked snapshot and
+                // the row lock; try the remaining candidates in this batch.
             }
             let Some(id) = claimed else {
                 // The queue is empty, or every candidate in the batch is held
-                // by a concurrent worker: report the same None pg does on a
-                // miss and let the caller ask again.
+                // or was claimed by a concurrent worker: report the same None
+                // pg does on a miss and let the caller ask again.
                 tx.rollback().await.map_err(my)?;
                 return Ok(None);
             };
-            let claimed = sqlx::query(
-                "UPDATE jobs_queue
-                 SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
-                     claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
-                     lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
-                 WHERE id = ?
-                   AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6)
-                         AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
-                        OR (status = 'running' AND attempt < max_attempts
-                            AND deadline > UTC_TIMESTAMP(6)
-                            AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
-            )
-            .bind(&worker)
-            .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(my)?;
-            if claimed.rows_affected() == 0 {
-                tx.rollback().await.map_err(my)?;
-                return Ok(None);
-            }
             // No RETURNING: re-select the claimed row by key on this same
             // connection (the shape pg returned from `UPDATE ... RETURNING *`).
             let row: Option<sqlx::mysql::MySqlRow> =
@@ -371,7 +372,27 @@ impl JobStore for MySqlJobStore {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(my)?;
-                if locked.is_some() {
+                if locked.is_none() {
+                    continue;
+                }
+                let updated = sqlx::query(
+                    "UPDATE jobs_queue
+                     SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
+                         claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
+                         lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
+                     WHERE id = ? AND queue = ?
+                       AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6) AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
+                         OR (status = 'running' AND attempt < max_attempts AND deadline > UTC_TIMESTAMP(6)
+                             AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
+                )
+                .bind(&worker)
+                .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
+                .bind(candidate)
+                .bind(&queue)
+                .execute(&mut *tx)
+                .await
+                .map_err(my)?;
+                if updated.rows_affected() == 1 {
                     claimed_id = Some(candidate);
                     break;
                 }
@@ -380,27 +401,6 @@ impl JobStore for MySqlJobStore {
                 tx.rollback().await.map_err(my)?;
                 return Ok(None);
             };
-            let updated = sqlx::query(
-                "UPDATE jobs_queue
-                 SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
-                     claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
-                     lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
-                 WHERE id = ? AND queue = ?
-                   AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6) AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
-                     OR (status = 'running' AND attempt < max_attempts AND deadline > UTC_TIMESTAMP(6)
-                         AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
-            )
-            .bind(&worker)
-            .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
-            .bind(id)
-            .bind(&queue)
-            .execute(&mut *tx)
-            .await
-            .map_err(my)?;
-            if updated.rows_affected() == 0 {
-                tx.rollback().await.map_err(my)?;
-                return Ok(None);
-            }
             let row: Option<sqlx::mysql::MySqlRow> =
                 sqlx::query("SELECT * FROM jobs_queue WHERE id = ? AND queue = ?")
                     .bind(id)
@@ -874,7 +874,11 @@ impl TenantJobStore for MySqlJobStore {
             .await
             .map_err(my)?;
             let mut tx = pool.begin().await.map_err(my)?;
-            let candidate: Option<Uuid> = sqlx::query_scalar(
+            // Read a bounded candidate batch UNLOCKED in priority order, then
+            // lock and claim candidates one at a time by primary key. The
+            // one-statement `ORDER BY ... LIMIT 1 FOR UPDATE SKIP LOCKED`
+            // form starves concurrent MySQL workers on 8.0 (see `claim`).
+            let candidates: Vec<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM jobs_queue
                  WHERE tenant_id = ?
                    AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6)
@@ -883,43 +887,57 @@ impl TenantJobStore for MySqlJobStore {
                             AND deadline > UTC_TIMESTAMP(6)
                             AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))
                  ORDER BY priority DESC, available_at, enqueued_at
-                 LIMIT 1
-                 FOR UPDATE SKIP LOCKED",
+                 LIMIT 8",
             )
             .bind(tenant)
-            .fetch_optional(&mut *tx)
+            .fetch_all(&mut *tx)
             .await
             .map_err(my)?;
-            let Some(id) = candidate else {
+            let mut claimed_id: Option<Uuid> = None;
+            for candidate in candidates {
+                let locked: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM jobs_queue WHERE id = ? AND tenant_id = ? FOR UPDATE SKIP LOCKED",
+                )
+                .bind(candidate)
+                .bind(tenant)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(my)?;
+                if locked.is_none() {
+                    continue;
+                }
+                let claimed = sqlx::query(
+                    "UPDATE jobs_queue
+                     SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
+                         claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
+                         lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
+                     WHERE id = ? AND tenant_id = ?
+                       AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6)
+                             AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
+                            OR (status = 'running' AND attempt < max_attempts
+                                AND deadline > UTC_TIMESTAMP(6)
+                                AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
+                )
+                .bind(&worker)
+                .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
+                .bind(candidate)
+                .bind(tenant)
+                .execute(&mut *tx)
+                .await
+                .map_err(my)?;
+                if claimed.rows_affected() == 1 {
+                    claimed_id = Some(candidate);
+                    break;
+                }
+            }
+            let Some(id) = claimed_id else {
                 tx.rollback().await.map_err(my)?;
                 return Ok(None);
             };
-            let claimed = sqlx::query(
-                "UPDATE jobs_queue
-                 SET status = 'running', attempt = attempt + 1, claim_generation = claim_generation + 1,
-                     claimed_by = ?, claimed_at = UTC_TIMESTAMP(6),
-                     lease_expires_at = LEAST(UTC_TIMESTAMP(6) + INTERVAL ? SECOND, deadline)
-                 WHERE id = ? AND tenant_id = ?
-                   AND ((status = 'pending' AND available_at <= UTC_TIMESTAMP(6)
-                         AND deadline > UTC_TIMESTAMP(6) AND attempt < max_attempts)
-                        OR (status = 'running' AND attempt < max_attempts
-                            AND deadline > UTC_TIMESTAMP(6)
-                            AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(6))))",
-            )
-            .bind(&worker)
-            .bind(eghil_jobs::DEFAULT_CLAIM_LEASE_SECS as i64)
-            .bind(id)
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await
-            .map_err(my)?;
-            if claimed.rows_affected() == 0 {
-                tx.rollback().await.map_err(my)?;
-                return Ok(None);
-            }
             let row: Option<sqlx::mysql::MySqlRow> =
-                sqlx::query("SELECT * FROM jobs_queue WHERE id = ?")
+                sqlx::query("SELECT * FROM jobs_queue WHERE id = ? AND tenant_id = ?")
                     .bind(id)
+                    .bind(tenant)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(my)?;

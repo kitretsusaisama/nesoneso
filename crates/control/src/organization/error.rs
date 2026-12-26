@@ -9,6 +9,9 @@ pub enum OrganizationError {
     #[error("Organization {0} was not found")]
     NotFound(OrganizationId),
 
+    #[error("Organization {0} already exists")]
+    AlreadyExists(OrganizationId),
+
     #[error("Organization with slug '{0}' already exists")]
     SlugAlreadyExists(String),
 

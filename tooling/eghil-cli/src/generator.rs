@@ -3,6 +3,7 @@
 use super::{CliDiagnostic, CliOutput};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeneratorSummary {
@@ -12,6 +13,55 @@ pub struct GeneratorSummary {
     pub bytes_written: usize,
 }
 
+/// Reject artifact names that could escape the generator's target directory or
+/// produce an invalid path component. This is deliberately enforced for every
+/// generator, not only the ones that route through `write_artifact_safe`: an
+/// absolute path passed to `Path::join` replaces the base path entirely.
+pub fn validate_artifact_name(kind: &str, name: &str) -> Result<(), CliDiagnostic> {
+    let has_path_syntax = name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| c.is_control() || c == '\0');
+    if has_path_syntax {
+        return Err(CliDiagnostic {
+            what: format!("Path traversal rejected for {kind} '{name}'"),
+            why: "the artifact name must be a single bare path component without '/', '\\\\', ':' or '..'".into(),
+            file: None,
+            evidence: "ERR_PATH_TRAVERSAL".to_string(),
+            remedy: "pass a bare artifact name such as Orders or OrderController".to_string(),
+            safe_remediation_list: vec![format!("pass a bare name to make:{kind}")],
+        });
+    }
+    Ok(())
+}
+
+/// Turn a user-supplied migration/model name into a safe SQL identifier.
+fn sql_identifier(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_sep = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_sep = false;
+        } else if !last_sep && !out.is_empty() {
+            out.push('_');
+            last_sep = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        format!("migration_{out}")
+    } else {
+        out
+    }
+}
+
 /// Generates a controller scaffold.
 pub fn generate_controller(
     target_dir: &Path,
@@ -19,6 +69,7 @@ pub fn generate_controller(
     is_resource: bool,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("controller", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("controllers").join(&file_name);
 
@@ -76,6 +127,7 @@ pub fn generate_model(
     with_migration: bool,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("model", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("models").join(&file_name);
 
@@ -120,37 +172,207 @@ pub trait {name}Repository: Send + Sync {{
     Ok(summary)
 }
 
-/// Generates a database migration script scaffold.
+static MIGRATION_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_migration_version() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut last = MIGRATION_SEQ.load(Ordering::Relaxed);
+    loop {
+        let next = if now > last { now } else { last + 1 };
+        match MIGRATION_SEQ.compare_exchange(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => last = actual,
+        }
+    }
+}
+
+fn manifest_error(path: &Path, message: impl Into<String>) -> CliDiagnostic {
+    CliDiagnostic {
+        what: format!("invalid migration pairs manifest {}", path.display()),
+        why: message.into(),
+        file: Some(path.display().to_string()),
+        evidence: "ERR_INVALID_MANIFEST".to_string(),
+        remedy: "repair database/migrations-pairs/manifest.toml or remove it to regenerate".to_string(),
+        safe_remediation_list: vec![],
+    }
+}
+
+/// Register one pair in `database/migrations-pairs/manifest.toml`, creating a
+/// minimal manifest when the project does not have one yet. Runtime
+/// `scan_pairs` requires every pair file to be listed in this manifest.
+fn update_pairs_manifest(
+    dir: &Path,
+    logical: &str,
+    up: &str,
+    down: &str,
+    mysql_up: &str,
+    mysql_down: &str,
+) -> Result<(), CliDiagnostic> {
+    let manifest_path = dir.join("manifest.toml");
+    let mut doc: toml::Table = if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| manifest_error(&manifest_path, e.to_string()))?;
+        match toml::from_str::<toml::Value>(&raw) {
+            Ok(toml::Value::Table(table)) => table,
+            Ok(_) => return Err(manifest_error(&manifest_path, "manifest root must be a table")),
+            Err(e) => return Err(manifest_error(&manifest_path, e.to_string())),
+        }
+    } else {
+        let mut table = toml::Table::new();
+        table.insert("schema_version".into(), toml::Value::Integer(1));
+        let mut allowlist = toml::Table::new();
+        allowlist.insert("owner".into(), toml::Value::String("application".into()));
+        allowlist.insert("migrations".into(), toml::Value::Array(Vec::new()));
+        table.insert(
+            "allowlist_irreversible".into(),
+            toml::Value::Table(allowlist),
+        );
+        table
+    };
+    if !doc.contains_key("schema_version") {
+        doc.insert("schema_version".into(), toml::Value::Integer(1));
+    }
+    if !doc.contains_key("allowlist_irreversible") {
+        let mut allowlist = toml::Table::new();
+        allowlist.insert("owner".into(), toml::Value::String("application".into()));
+        allowlist.insert("migrations".into(), toml::Value::Array(Vec::new()));
+        doc.insert(
+            "allowlist_irreversible".into(),
+            toml::Value::Table(allowlist),
+        );
+    }
+    if !doc.contains_key("migration") {
+        doc.insert("migration".into(), toml::Value::Array(Vec::new()));
+    }
+    let migrations = doc
+        .get_mut("migration")
+        .and_then(toml::Value::as_array_mut)
+        .ok_or_else(|| manifest_error(&manifest_path, "migration must be an array of tables"))?;
+    if migrations
+        .iter()
+        .any(|entry| entry.get("name").and_then(toml::Value::as_str) == Some(logical))
+    {
+        return Ok(());
+    }
+    let mut entry = toml::Table::new();
+    entry.insert("name".into(), toml::Value::String(logical.to_string()));
+    entry.insert("up".into(), toml::Value::String(up.to_string()));
+    entry.insert("down".into(), toml::Value::String(down.to_string()));
+    entry.insert(
+        "mysql_up".into(),
+        toml::Value::String(mysql_up.to_string()),
+    );
+    entry.insert(
+        "mysql_down".into(),
+        toml::Value::String(mysql_down.to_string()),
+    );
+    migrations.push(toml::Value::Table(entry));
+    let rendered = toml::to_string_pretty(&doc)
+        .map_err(|e| manifest_error(&manifest_path, e.to_string()))?;
+    fs::write(&manifest_path, rendered)
+        .map_err(|e| manifest_error(&manifest_path, e.to_string()))?;
+    Ok(())
+}
+
+/// Generates a reversible migration pair (PostgreSQL + MySQL) under
+/// `database/migrations-pairs` and registers it in the manifest, matching the
+/// layout `eghil migrate` and `eghil migrate:status` read.
 pub fn generate_migration(
     target_dir: &Path,
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
-    let timestamp = 20261114120000u64;
-    let file_name = format!("{timestamp}_{name}.sql");
-    let path = target_dir.join("migrations").join(&file_name);
+    validate_artifact_name("migration", name)?;
+    let table = sql_identifier(name);
+    let version = next_migration_version();
+    let logical = format!("{version}_{table}");
+    let dir = target_dir.join("database").join("migrations-pairs");
+    let up_file = format!("{logical}.up.sql");
+    let down_file = format!("{logical}.down.sql");
+    let mysql_up_file = format!("{logical}.mysql.up.sql");
+    let mysql_down_file = format!("{logical}.mysql.down.sql");
+    let up_path = dir.join(&up_file);
+    let down_path = dir.join(&down_file);
+    let mysql_up_path = dir.join(&mysql_up_file);
+    let mysql_down_path = dir.join(&mysql_down_file);
 
-    let content = format!(
-        r#"-- Migration: {name}
+    let pg_up = format!(
+        r#"-- Migration: {table}
 -- Direction: Up
-CREATE TABLE IF NOT EXISTS {name} (
+CREATE TABLE IF NOT EXISTS {table} (
     id VARCHAR(64) PRIMARY KEY,
     tenant_id VARCHAR(64) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
 -- Row level security tenant boundary
-ALTER TABLE {name} ENABLE ROW LEVEL SECURITY;
-CREATE POLICY {name}_tenant_isolation ON {name}
+ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+CREATE POLICY {table}_tenant_isolation ON {table}
     FOR ALL
     USING (tenant_id = CURRENT_SETTING('eghil.tenant_id', true));
-
--- Direction: Down
--- DROP TABLE IF EXISTS {name};
 "#
     );
+    let pg_down = format!("-- Direction: Down\nDROP TABLE IF EXISTS {table};\n");
+    let mysql_up = format!(
+        r#"-- Migration: {table}
+-- Direction: Up
+CREATE TABLE IF NOT EXISTS {table} (
+    id VARCHAR(64) PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+);
+"#
+    );
+    let mysql_down = format!("-- Direction: Down\nDROP TABLE IF EXISTS {table};\n");
 
-    write_artifact(target_dir, &path, "migration", name, &content, dry_run)
+    if !dry_run {
+        fs::create_dir_all(&dir).map_err(|e| CliDiagnostic {
+            what: format!("Failed to create migration dir {}", dir.display()),
+            why: e.to_string(),
+            file: Some(dir.display().to_string()),
+            evidence: e.kind().to_string(),
+            remedy: "Check write permissions".to_string(),
+            safe_remediation_list: vec![],
+        })?;
+        for (path, content) in [
+            (&up_path, &pg_up),
+            (&down_path, &pg_down),
+            (&mysql_up_path, &mysql_up),
+            (&mysql_down_path, &mysql_down),
+        ] {
+            fs::write(path, content).map_err(|e| CliDiagnostic {
+                what: format!("Failed to write {}", path.display()),
+                why: e.to_string(),
+                file: Some(path.display().to_string()),
+                evidence: e.kind().to_string(),
+                remedy: "Check write permissions".to_string(),
+                safe_remediation_list: vec![],
+            })?;
+        }
+        update_pairs_manifest(
+            &dir,
+            &logical,
+            &up_file,
+            &down_file,
+            &mysql_up_file,
+            &mysql_down_file,
+        )?;
+    }
+
+    let bytes = pg_up.len() + pg_down.len() + mysql_up.len() + mysql_down.len();
+    Ok(CliOutput::ok(
+        "make:migration",
+        dry_run,
+        GeneratorSummary {
+            artifact_type: "migration".to_string(),
+            name: name.to_string(),
+            path: format!("{}; {}", up_path.display(), mysql_up_path.display()),
+            bytes_written: bytes,
+        },
+    ))
 }
 
 /// Generates a job scaffold with lease support.
@@ -159,6 +381,7 @@ pub fn generate_job(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("job", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("jobs").join(&file_name);
 
@@ -168,6 +391,7 @@ pub fn generate_job(
 use eghil_framework::AppError;
 use eghil_framework::TenantId;
 use eghil_framework::serde::{{Deserialize, Serialize}};
+use eghil_framework::serde_json;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct {name} {{
@@ -193,13 +417,14 @@ pub fn generate_event(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("event", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("events").join(&file_name);
 
     let content = format!(
         r#"//! {name} event generated by Eghil.
 
-use eghil_framework::kernel::identity::ActorId;
+use eghil_framework::eghil_foundation::ActorId;
 use eghil_framework::TenantId;
 use eghil_framework::serde::{{Deserialize, Serialize}};
 
@@ -223,6 +448,7 @@ pub fn generate_module(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("module", name)?;
     let name_lower = name.to_lowercase();
     let mod_dir = if target_dir.join("modules").is_dir() || target_dir.ends_with("your-app") {
         target_dir.join("modules").join(&name_lower)
@@ -231,7 +457,7 @@ pub fn generate_module(
     };
 
     let manifest_content = format!(
-        r#"# module.toml — immutable contract shape (11-SPEC §7). `eghil graph` compiles it.
+        r#"# module.toml — immutable contract shape (11-SPEC §7). `eghil check` compiles it.
 [module]
 name = "{name_lower}"
 api = 1
@@ -271,41 +497,35 @@ name = "get"
 "#
     );
 
+    let facade_path = crate::scaffold::relative_framework_path(&mod_dir)
+        .unwrap_or_else(|| "../../../framework/eghil".to_string());
     let cargo_content = format!(
         r#"[package]
 name = "mod-{name_lower}"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+
+[workspace]
 
 [dependencies]
-eghil-framework = {{ workspace = true }}
-eghil-postgres = {{ workspace = true }}
-eghil-http = {{ workspace = true }}
-
-axum = {{ workspace = true }}
-serde = {{ workspace = true }}
-sqlx = {{ workspace = true }}
-uuid = {{ workspace = true }}
-time = {{ workspace = true }}
+eghil_framework = {{ package = "eghil", path = "{facade_path}" }}
 "#
     );
 
     let domain_content = format!(
         r#"//! Domain aggregate, value objects, and events for {name}.
 
-use eghil_framework::prelude::{{AggregateRoot, DomainEvent, Entity, EventBuffer, Identifiable}};
+use eghil_framework::prelude::{{AggregateRoot, DomainEvent, Entity, EventBuffer}};
 use eghil_framework::TenantId;
 use eghil_framework::serde::{{Deserialize, Serialize}};
 use eghil_framework::uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct {name}Id(pub Uuid);
 
-impl Identifiable for {name}Id {{
-    type Raw = Uuid;
-    fn raw(&self) -> &Self::Raw {{
+impl {name}Id {{
+    pub fn raw(&self) -> &Uuid {{
         &self.0
     }}
 }}
@@ -315,23 +535,37 @@ pub struct {name}Created {{
     pub id: Uuid,
     pub tenant_id: Uuid,
     pub name: String,
-    pub occurred_at: String,
+    pub occurred_at: i64,
 }}
 
 impl DomainEvent for {name}Created {{
     fn event_type(&self) -> &'static str {{
         "{name_lower}.created"
     }}
+
+    fn occurred_at(&self) -> i64 {{
+        self.occurred_at
+    }}
 }}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct {name}Aggregate {{
     pub id: {name}Id,
     pub tenant_id: TenantId,
     pub name: String,
     pub version: i64,
-    #[serde(skip)]
     pub events: EventBuffer,
+}}
+
+impl Clone for {name}Aggregate {{
+    fn clone(&self) -> Self {{
+        Self {{
+            id: self.id.clone(),
+            tenant_id: self.tenant_id,
+            name: self.name.clone(),
+            version: self.version,
+            events: EventBuffer::new(),
+        }}
+    }}
 }}
 
 impl Entity for {name}Aggregate {{
@@ -342,11 +576,11 @@ impl Entity for {name}Aggregate {{
 }}
 
 impl AggregateRoot for {name}Aggregate {{
-    fn version(&self) -> i64 {{
-        self.version
+    fn version(&self) -> u64 {{
+        self.version.max(0) as u64
     }}
 
-    fn uncommitted_events(&self) -> &[Box<dyn DomainEvent>] {{
+    fn pending_events(&self) -> &[Box<dyn DomainEvent>] {{
         self.events.events()
     }}
 
@@ -363,7 +597,7 @@ impl {name}Aggregate {{
             id: *id.raw(),
             tenant_id: *tenant_id.as_uuid(),
             name: name.clone(),
-            occurred_at: eghil_framework::time::OffsetDateTime::now_utc().to_string(),
+            occurred_at: eghil_framework::time::OffsetDateTime::now_utc().unix_timestamp(),
         }});
 
         Self {{
@@ -644,6 +878,7 @@ pub fn generate_policy(
     resource: Option<&str>,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("policy", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("policies").join(&file_name);
 
@@ -663,31 +898,31 @@ impl {name} {{
     pub fn view_any(tenant: &TenantId, principal: &PrincipalId) -> Result<bool, AppError> {{
         let _ = (tenant, principal);
         // Default-deny: evaluate role/membership permissions
-        Ok(true)
+        Ok(false)
     }}
 
     /// Determines whether the principal can view a specific {model_type}.
     pub fn view(tenant: &TenantId, principal: &PrincipalId, resource_id: &str) -> Result<bool, AppError> {{
         let _ = (tenant, principal, resource_id);
-        Ok(true)
+        Ok(false)
     }}
 
     /// Determines whether the principal can create new {resource_name}.
     pub fn create(tenant: &TenantId, principal: &PrincipalId) -> Result<bool, AppError> {{
         let _ = (tenant, principal);
-        Ok(true)
+        Ok(false)
     }}
 
     /// Determines whether the principal can update a specific {model_type}.
     pub fn update(tenant: &TenantId, principal: &PrincipalId, resource_id: &str) -> Result<bool, AppError> {{
         let _ = (tenant, principal, resource_id);
-        Ok(true)
+        Ok(false)
     }}
 
     /// Determines whether the principal can delete a specific {model_type}.
     pub fn delete(tenant: &TenantId, principal: &PrincipalId, resource_id: &str) -> Result<bool, AppError> {{
         let _ = (tenant, principal, resource_id);
-        Ok(true)
+        Ok(false)
     }}
 }}
 "#
@@ -704,6 +939,7 @@ pub fn generate_form(
     is_api: bool,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("form", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("forms").join(&file_name);
 
@@ -790,57 +1026,61 @@ pub fn generate_test(
     test_type: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
-    let file_name = format!("{}.rs", name.to_lowercase());
-    let (sub_dir, content) = match test_type {
-        "e2e" => (
-            "tests/e2e",
-            format!(
-                r#"//! {name} end-to-end browser test generated by Eghil.
+    validate_artifact_name("test", name)?;
+    if !matches!(test_type, "unit" | "integration" | "e2e") {
+        return Err(CliDiagnostic {
+            what: format!("unknown test type {test_type:?}"),
+            why: "--type must be one of unit, integration or e2e".into(),
+            file: None,
+            evidence: "ERR_UNKNOWN_ARGUMENT".to_string(),
+            remedy: "pass --type unit, --type integration or --type e2e".to_string(),
+            safe_remediation_list: vec![format!("eghil make:test {name} --type unit")],
+        });
+    }
+    let name_lower = name.to_lowercase();
+    let content = match test_type {
+        "e2e" => format!(
+            r#"//! {name} end-to-end browser test generated by Eghil.
+
+use eghil_framework::tokio;
 
 #[tokio::test]
-async fn test_{}_e2e_flow() {{
+async fn test_{name_lower}_e2e_flow() {{
     // Exercise end-to-end user navigation and form submission
     assert!(true);
 }}
-"#,
-                name.to_lowercase()
-            ),
+"#
         ),
-        "integration" => (
-            "tests/integration",
-            format!(
-                r#"//! {name} integration test generated by Eghil.
+        "integration" => format!(
+            r#"//! {name} integration test generated by Eghil.
 
 use eghil_framework::AppError;
 use eghil_framework::TenantId;
+use eghil_framework::tokio;
 
 #[tokio::test]
-async fn test_{}_integration() -> Result<(), AppError> {{
+async fn test_{name_lower}_integration() -> Result<(), AppError> {{
     let tenant = TenantId::new();
     assert!(!tenant.as_uuid().is_nil());
     Ok(())
 }}
-"#,
-                name.to_lowercase()
-            ),
+"#
         ),
-        _ => (
-            "tests/unit",
-            format!(
-                r#"//! {name} unit test generated by Eghil.
+        _ => format!(
+            r#"//! {name} unit test generated by Eghil.
 
 #[test]
-fn test_{}_unit() {{
+fn test_{name_lower}_unit() {{
     let value = 42;
     assert_eq!(value, 42);
 }}
-"#,
-                name.to_lowercase()
-            ),
+"#
         ),
     };
 
-    let path = target_dir.join(sub_dir).join(&file_name);
+    // Cargo auto-discovers integration-test targets from files directly under
+    // tests/*.rs; nested tests/unit|integration|e2e files are not test targets.
+    let path = target_dir.join("tests").join(format!("{name_lower}_{test_type}.rs"));
     write_artifact(target_dir, &path, "test", name, &content, dry_run)
 }
 
@@ -850,6 +1090,7 @@ pub fn generate_contract(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("contract", name)?;
     let name_lower = name.to_lowercase();
     let rust_path = target_dir
         .join("contracts")
@@ -990,6 +1231,7 @@ pub fn generate_agent(
     dry_run: bool,
     force: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("agent", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("agents").join(&file_name);
     let selected_model = model.unwrap_or("gemini-2.0-flash");
@@ -1011,7 +1253,7 @@ pub fn generate_agent(
 //! and execution budget limits (P6.3).
 
 use eghil_framework::eghil_context::ExecutionContext;
-use eghil_framework::eghil_foundation::AppError;
+use eghil_framework::AppError;
 
 pub struct {name};
 
@@ -1020,21 +1262,18 @@ impl {name} {{
     pub const CAPABILITY: &'static str = "{capability}";
 
     /// Executes the agent within the caller's execution context and tenant boundary.
+    /// Capability authorization for [`Self::CAPABILITY`] is enforced by the
+    /// engine's AuthorizationPort before this handler runs.
     pub async fn run(
         ctx: &ExecutionContext,
         prompt: &str,
     ) -> Result<String, AppError> {{
-        // Enforce capability authorization at agent boundary
-        if !ctx.has_capability(Self::CAPABILITY) {{
-            return Err(AppError::unauthorized(
-                format!("ERR_AGENT_CAPABILITY_DENIED: Caller lacks capability '{{}}'", Self::CAPABILITY),
-            ));
-        }}
+        let tenant = ctx.tenant_id();
 
         // Registered tools available to this agent
         let _tools = {tools_list};
 
-        Ok(format!("Agent {name} executed successfully for tenant: {{:?}} with prompt: {{prompt}}", ctx.tenant()))
+        Ok(format!("Agent {name} executed successfully for tenant: {{:?}} with prompt: {{prompt}}", tenant))
     }}
 }}
 "#
@@ -1052,6 +1291,7 @@ pub fn generate_tool(
     dry_run: bool,
     force: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("tool", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("tools").join(&file_name);
     let op_name = operation.unwrap_or("clinic.lookup_patient");
@@ -1104,6 +1344,7 @@ pub fn generate_mcp(
     dry_run: bool,
     force: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("mcp", name)?;
     let file_name = format!("{}.json", name.to_lowercase());
     let path = target_dir.join("mcp").join(&file_name);
     let server_slug = name.to_lowercase();
@@ -1124,7 +1365,7 @@ pub fn generate_mcp(
 
 /// Writes an artifact with path traversal rejection and conflict detection (P6.1).
 pub fn write_artifact_safe(
-    _root: &Path,
+    root: &Path,
     path: &PathBuf,
     kind: &str,
     name: &str,
@@ -1132,24 +1373,38 @@ pub fn write_artifact_safe(
     dry_run: bool,
     force: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
-    // 1. Path traversal check: reject if path contains ParentDir (..)
-    for component in path.components() {
-        if let std::path::Component::ParentDir = component {
-            return Err(CliDiagnostic {
-                what: format!("Path traversal rejected for {kind} '{name}'"),
-                why: format!(
-                    "Target path '{}' attempts to escape the root directory via '..'",
-                    path.display()
-                ),
-                file: Some(path.display().to_string()),
-                evidence: "ERR_PATH_TRAVERSAL".to_string(),
-                remedy: "Provide a relative name or path without '..' parent directory components"
-                    .to_string(),
-                safe_remediation_list: vec![
-                    "Ensure the artifact name does not contain '..'".to_string()
-                ],
-            });
+    // 1. Path traversal check: reject parent traversals, drive/root prefixes
+    // relative to the root, and any target that does not stay under the root.
+    let escaped = if root.as_os_str().is_empty() {
+        path.components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    } else {
+        match path.strip_prefix(root) {
+            Ok(relative) => relative.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            }),
+            Err(_) => true,
         }
+    };
+    if escaped {
+        return Err(CliDiagnostic {
+            what: format!("Path traversal rejected for {kind} '{name}'"),
+            why: format!(
+                "Target path '{}' attempts to escape the root directory {}",
+                path.display(),
+                root.display()
+            ),
+            file: Some(path.display().to_string()),
+            evidence: "ERR_PATH_TRAVERSAL".to_string(),
+            remedy: "Provide a bare artifact name without path separators, drive prefixes or '..'"
+                .to_string(),
+            safe_remediation_list: vec!["pass a bare artifact name".to_string()],
+        });
     }
 
     // 2. Conflict check: if file exists and !force, fail closed
@@ -1215,6 +1470,7 @@ pub fn generate_middleware(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("middleware", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("src").join("middleware").join(&file_name);
 
@@ -1249,6 +1505,7 @@ pub fn generate_seeder(
     name: &str,
     dry_run: bool,
 ) -> Result<CliOutput<GeneratorSummary>, CliDiagnostic> {
+    validate_artifact_name("seeder", name)?;
     let file_name = format!("{}.rs", name.to_lowercase());
     let path = target_dir.join("database").join("seeders").join(&file_name);
 

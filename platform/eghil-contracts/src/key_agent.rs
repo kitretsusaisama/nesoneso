@@ -13,7 +13,25 @@ use serde::{Deserialize, Serialize};
 /// Stable signed-capability and HPKE wire-contract identifiers.
 pub const KF23_KEY_AGENT_CAPABILITY_SCHEMA: &str = "eghil.kf23.hpke-release-capability.v1";
 pub const KF23_KEY_AGENT_AUDIENCE: &str = "eghil://key-agent/hpke-open";
+/// Pre-rename KF23 wire identifiers accepted for already-issued capabilities.
+pub const LEGACY_KF23_KEY_AGENT_CAPABILITY_SCHEMA: &str =
+    "kelson.kf23.hpke-release-capability.v1";
+pub const LEGACY_KF23_KEY_AGENT_AUDIENCE: &str = "kelson://key-agent/hpke-open";
 pub const KF23_KEY_AGENT_HPKE_SUITE: &str = "DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/AES-128-GCM";
+
+pub fn is_supported_key_agent_capability_schema(schema: &str) -> bool {
+    matches!(
+        schema,
+        KF23_KEY_AGENT_CAPABILITY_SCHEMA | LEGACY_KF23_KEY_AGENT_CAPABILITY_SCHEMA
+    )
+}
+
+pub fn is_supported_key_agent_audience(audience: &str) -> bool {
+    matches!(
+        audience,
+        KF23_KEY_AGENT_AUDIENCE | LEGACY_KF23_KEY_AGENT_AUDIENCE
+    )
+}
 
 /// Resolves a rustls-verified client certificate fingerprint to the current
 /// enrolled host identity. Implementations must consult authoritative,

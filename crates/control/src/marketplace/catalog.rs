@@ -56,8 +56,13 @@ impl MarketplaceCatalog {
         }
     }
 
-    /// Registers a new publisher in PendingVerification state.
+    /// Registers a new publisher in PendingVerification state. Existing
+    /// publisher IDs are immutable here so a revoked publisher cannot be
+    /// re-registered to clear its revocation state.
     pub fn register_publisher(&mut self, record: PublisherRecord) {
+        if self.publishers.contains_key(&record.publisher_id) {
+            return;
+        }
         self.publishers.insert(record.publisher_id, record);
     }
 
@@ -154,12 +159,9 @@ impl MarketplaceCatalog {
             });
         }
 
-        // 3. Signature validation (must not be empty and must start with "sig_")
-        if signature.trim().is_empty() || !signature.starts_with("sig_") {
-            return Err(MarketplaceError::InvalidSignature {
-                detail: "Cryptographic signature format invalid or absent".to_string(),
-            });
-        }
+        // 3. Cryptographic signature validation over the package bytes using
+        // the publisher's pinned Ed25519 public key.
+        verify_publisher_signature(&publisher.public_key, package_bytes, &signature)?;
 
         // 4. Compute package content digest
         let package_digest = ContentDigest::of_bytes(package_bytes);
@@ -206,9 +208,14 @@ impl MarketplaceCatalog {
                 version: version.to_string(),
             })?;
 
-        // 3. Verify publisher is not revoked
-        if let Some(pub_record) = self.publishers.get(&release.publisher_id) {
-            if pub_record.verification_status == PublisherState::Revoked {
+        // 3. Fail closed unless the publisher record exists and is Verified.
+        let pub_record = self
+            .publishers
+            .get(&release.publisher_id)
+            .ok_or_else(|| MarketplaceError::PublisherNotFound(release.publisher_id.to_string()))?;
+        match pub_record.verification_status {
+            PublisherState::Verified => {}
+            PublisherState::Revoked => {
                 return Err(MarketplaceError::PublisherRevoked {
                     publisher_id: release.publisher_id.to_string(),
                     reason: pub_record
@@ -217,8 +224,46 @@ impl MarketplaceCatalog {
                         .unwrap_or_else(|| "Revoked".to_string()),
                 });
             }
+            state => {
+                return Err(MarketplaceError::PublisherNotVerified {
+                    publisher_id: release.publisher_id.to_string(),
+                    state: state.to_string(),
+                });
+            }
         }
 
         Ok(release)
     }
+}
+
+fn verify_publisher_signature(
+    public_key: &str,
+    package_bytes: &[u8],
+    signature: &str,
+) -> Result<(), MarketplaceError> {
+    use eghil_integrity::signature::{SignatureEnvelope, TrustRoot, ENVELOPE_ALG};
+
+    let public_key = public_key.trim();
+    let signature = signature.trim();
+    if public_key.len() != 64 || !public_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MarketplaceError::InvalidSignature {
+            detail: "publisher public_key must be 64 hexadecimal characters (Ed25519)".into(),
+        });
+    }
+    if signature.len() != 128 || !signature.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MarketplaceError::InvalidSignature {
+            detail: "signature must be 128 hexadecimal characters (Ed25519)".into(),
+        });
+    }
+    let trust_toml = format!("[[key]]\nid = \"publisher\"\npublic_key = \"{public_key}\"\n");
+    let trust = TrustRoot::from_toml(&trust_toml)
+        .map_err(|e| MarketplaceError::InvalidSignature { detail: e.to_string() })?;
+    let envelope = SignatureEnvelope {
+        alg: ENVELOPE_ALG.to_string(),
+        key_id: "publisher".to_string(),
+        sig: signature.to_string(),
+    };
+    envelope
+        .verify(&trust, package_bytes)
+        .map_err(|e| MarketplaceError::InvalidSignature { detail: e.to_string() })
 }

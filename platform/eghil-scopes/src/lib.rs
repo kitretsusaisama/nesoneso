@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use eghil_context::ScopeSnapshot;
+use eghil_context::{ScopeNodeRef, ScopeSnapshot};
 use eghil_foundation::{AppError, AuthorizationRevision, ScopeNodeId, TenantId};
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,10 @@ pub struct ScopeSet {
     /// Materialized paths of granted nodes (descendant inclusion via prefix rule).
     pub paths: BTreeSet<String>,
     pub node_ids: BTreeSet<ScopeNodeId>,
+    /// Concrete node references that make up the frozen scope (carried into
+    /// [`ScopeSet::to_snapshot`]).
+    #[serde(default)]
+    pub nodes: Vec<ScopeNodeRef>,
     pub revision: AuthorizationRevision,
 }
 
@@ -92,7 +96,7 @@ impl ScopeSet {
 
     pub fn to_snapshot(&self, computed_at: time::OffsetDateTime) -> ScopeSnapshot {
         ScopeSnapshot {
-            nodes: Vec::new(), // node details hydrated by the hydrator when needed
+            nodes: self.nodes.clone(),
             tenant_id: self.tenant_id,
             revision: self.revision,
             computed_at,
@@ -222,11 +226,30 @@ impl ScopeGraph {
         if let Some(node) = self.nodes.get(&id) {
             if set.node_ids.insert(node.id) {
                 set.paths.insert(node.path.clone());
+                set.nodes.push(ScopeNodeRef {
+                    id: node.id,
+                    kind: scope_kind_name(&node.kind),
+                    path: node.path.clone(),
+                });
                 for child in self.children.get(&Some(id)).cloned().unwrap_or_default() {
                     self.collect(child, set);
                 }
             }
         }
+    }
+}
+
+fn scope_kind_name(kind: &ScopeNodeKind) -> String {
+    match kind {
+        ScopeNodeKind::LegalEntity => "legal_entity".to_string(),
+        ScopeNodeKind::BusinessUnit => "business_unit".to_string(),
+        ScopeNodeKind::Region => "region".to_string(),
+        ScopeNodeKind::Location => "location".to_string(),
+        ScopeNodeKind::Branch => "branch".to_string(),
+        ScopeNodeKind::Department => "department".to_string(),
+        ScopeNodeKind::CostCenter => "cost_center".to_string(),
+        ScopeNodeKind::Warehouse => "warehouse".to_string(),
+        ScopeNodeKind::Custom(name) => name.clone(),
     }
 }
 
@@ -406,6 +429,24 @@ mod tests {
         assert!(!set.contains_path(tenant, "BR1|..|ADMIN"));
         assert!(!set.contains_path(tenant, "BR10"));
         assert!(set.contains_path(tenant, "BR1|DEPT2"));
+    }
+
+    #[test]
+    fn to_snapshot_keeps_the_frozen_nodes() {
+        let (g, le1, _loc5, tenant) = graph();
+        let set = g
+            .effective_scope(&[grant(le1, tenant)], AuthorizationRevision(3))
+            .unwrap();
+        let snapshot = set.to_snapshot(time::OffsetDateTime::UNIX_EPOCH);
+        assert_eq!(snapshot.tenant_id, Some(tenant));
+        assert_eq!(snapshot.revision.0, 3);
+        let paths: Vec<&str> = snapshot.nodes.iter().map(|n| n.path.as_str()).collect();
+        assert!(paths.contains(&"LE1"), "{paths:?}");
+        assert!(paths.contains(&"LE1|LOC5"), "{paths:?}");
+        assert!(snapshot
+            .nodes
+            .iter()
+            .any(|n| n.kind == "legal_entity" && n.id == le1));
     }
 
     #[test]

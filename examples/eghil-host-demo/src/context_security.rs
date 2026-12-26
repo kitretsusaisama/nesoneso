@@ -312,8 +312,33 @@ fn require_private_secret_file(name: &str) -> Result<(), Box<dyn std::error::Err
 }
 
 #[cfg(not(unix))]
-fn require_private_secret_file(_name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("Staging/Production context attestation requires Unix secret-file permission checks".into())
+fn require_private_secret_file(name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let requested_root = std::env::var_os("EGHIL_SECRETS_DIR")
+        .ok_or("Staging/Production require EGHIL_SECRETS_DIR")?;
+    let root = std::fs::canonicalize(requested_root).map_err(|error| {
+        format!("EGHIL_SECRETS_DIR cannot be resolved: {error}")
+    })?;
+    let requested_file = root.join(name);
+    let link_metadata = std::fs::symlink_metadata(&requested_file).map_err(|error| {
+        format!("secret {name} is unavailable in EGHIL_SECRETS_DIR: {error}")
+    })?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err(format!("secret {name} must be a regular non-symlink file").into());
+    }
+    let canonical_file = std::fs::canonicalize(&requested_file)
+        .map_err(|error| format!("secret {name} cannot be resolved: {error}"))?;
+    if !canonical_file.starts_with(&root) {
+        return Err(format!("secret {name} resolves outside EGHIL_SECRETS_DIR").into());
+    }
+    let metadata = std::fs::metadata(&canonical_file)
+        .map_err(|error| format!("secret {name} is unreadable: {error}"))?;
+    if metadata.len() == 0 || metadata.len() > 4096 {
+        return Err(format!("secret file {name} must be 1..=4096 bytes").into());
+    }
+    Err(format!(
+        "Staging/Production context attestation refuses secret file {name} on this non-Unix platform: private-file ownership/permission verification is only implemented on Unix (chmod 0600 in EGHIL_SECRETS_DIR); run this host on a Unix target or provide a platform ACL verifier before enabling Staging/Production"
+    )
+    .into())
 }
 
 #[cfg(test)]

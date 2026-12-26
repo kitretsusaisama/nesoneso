@@ -246,6 +246,7 @@ impl FilesystemUninstaller {
         manifest: &UninstallOwnershipManifest,
     ) -> Result<UninstallJournal, AppError> {
         manifest.validate()?;
+        verify_manifest_root(&self.root, manifest)?;
         let manifest_digest =
             sha256(&serde_json::to_vec(manifest).map_err(|e| AppError::internal(e.to_string()))?);
         let tx = Uuid::new_v4().to_string();
@@ -281,6 +282,7 @@ impl FilesystemUninstaller {
         transaction_id: &str,
     ) -> Result<UninstallJournal, AppError> {
         manifest.validate()?;
+        verify_manifest_root(&self.root, manifest)?;
         Uuid::parse_str(transaction_id)
             .map_err(|_| AppError::validation("uninstall transaction id must be a UUID"))?;
         let _lease = self
@@ -584,6 +586,36 @@ fn validate_sha256(value: &str) -> Result<(), AppError> {
     }
     Ok(())
 }
+
+/// The manifest must describe the exact installation root this uninstaller
+/// was constructed for; otherwise owned paths would be resolved against a
+/// different tree than the one signed in the manifest.
+fn verify_manifest_root(
+    root: &Path,
+    manifest: &UninstallOwnershipManifest,
+) -> Result<(), AppError> {
+    let declared = Path::new(manifest.installation_root.trim());
+    if !declared.is_absolute() {
+        return Err(AppError::validation(format!(
+            "uninstall manifest installation_root {:?} must be an absolute path",
+            manifest.installation_root
+        )));
+    }
+    let canonical = fs::canonicalize(declared).map_err(|e| {
+        AppError::validation(format!(
+            "uninstall manifest installation_root {:?} is unavailable: {e}",
+            manifest.installation_root
+        ))
+    })?;
+    if canonical.as_path() != root {
+        return Err(AppError::validation(format!(
+            "uninstall manifest installation_root {} does not match uninstaller root {}",
+            canonical.display(),
+            root.display()
+        )));
+    }
+    Ok(())
+}
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -664,5 +696,30 @@ mod tests {
     fn uninstall_digest_validation_requires_lowercase_canonical_hex() {
         assert!(validate_sha256(&"a".repeat(64)).is_ok());
         assert!(validate_sha256(&"A".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn uninstall_manifest_root_must_match_the_uninstaller_root() {
+        let root = std::env::temp_dir().join(format!("eghil-uninstall-root-{}", Uuid::new_v4()));
+        let other = std::env::temp_dir().join(format!("eghil-uninstall-other-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        let mut manifest = UninstallOwnershipManifest {
+            schema: 1,
+            product_id: "eghil".into(),
+            installation_root: root.to_string_lossy().into_owned(),
+            owned_paths: vec![],
+            preserved_paths: vec![],
+            owned_services: vec![],
+        };
+        assert!(verify_manifest_root(&canonical_root, &manifest).is_ok());
+        manifest.installation_root = other.to_string_lossy().into_owned();
+        assert!(
+            verify_manifest_root(&canonical_root, &manifest).is_err(),
+            "a manifest for a different installation root must be rejected"
+        );
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
     }
 }

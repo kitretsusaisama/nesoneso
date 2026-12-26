@@ -106,12 +106,9 @@ pub struct MiddlewareChainRuntime {
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+    // Scheme is case-insensitive (RFC 7235) and this helper is shared with the
+    // bearer guard; keep one parser instead of a second stricter one.
+    crate::request::bearer_token(headers)
 }
 
 /// Execute a resolved middleware chain, then the handler. Stages run in
@@ -225,8 +222,8 @@ pub async fn chain_middleware(
                         .ok()
                     })
                     .map(|stamped| {
-                        let age = time::OffsetDateTime::now_utc() - stamped;
-                        age.whole_seconds() <= rt.confirm_timeout_secs as i64
+                        let now = time::OffsetDateTime::now_utc();
+                        stamped <= now && (now - stamped).whole_seconds() <= rt.confirm_timeout_secs as i64
                     })
                     .unwrap_or(false);
                 if !fresh {
@@ -352,6 +349,14 @@ mod tests {
         let mut req = get_req();
         req.headers_mut()
             .insert(header::AUTHORIZATION, "Bearer good-pat".parse().unwrap());
+        let res = app(rt).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // The scheme is case-insensitive (RFC 7235).
+        let rt = runtime(vec![BuiltinMw::Auth], false, &[]);
+        let mut req = get_req();
+        req.headers_mut()
+            .insert(header::AUTHORIZATION, "bearer good-pat".parse().unwrap());
         let res = app(rt).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
@@ -492,6 +497,15 @@ mod tests {
             session: session_stamped(now - time::Duration::seconds(901)),
         });
         let res = app(rt.clone()).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error_code(res).await, "CONFIRMATION_REQUIRED");
+
+        // A future-dated stamp must not pass as "negative age <= timeout".
+        let mut req = get_req();
+        req.extensions_mut().insert(ResolvedSession {
+            session: session_stamped(now + time::Duration::seconds(60)),
+        });
+        let res = app(rt).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(error_code(res).await, "CONFIRMATION_REQUIRED");
     }

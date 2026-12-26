@@ -32,6 +32,8 @@ struct Inner {
     state: BreakerState,
     consecutive_failures: u32,
     opened_at: Option<Instant>,
+    /// Whether the single HalfOpen probe has been admitted and is in flight.
+    probe_in_flight: bool,
 }
 
 pub struct CircuitBreaker {
@@ -52,6 +54,7 @@ impl CircuitBreaker {
                 state: BreakerState::Closed,
                 consecutive_failures: 0,
                 opened_at: None,
+                probe_in_flight: false,
             }),
             now,
         }
@@ -61,9 +64,7 @@ impl CircuitBreaker {
         self.inner.lock().expect("breaker poisoned")
     }
 
-    /// Current state, promoting Open → HalfOpen once cooldown has elapsed.
-    pub fn state(&self) -> BreakerState {
-        let mut inner = self.lock();
+    fn promote_if_ready(&self, inner: &mut Inner) {
         if inner.state == BreakerState::Open {
             let elapsed = inner
                 .opened_at
@@ -71,14 +72,37 @@ impl CircuitBreaker {
                 .unwrap_or(Duration::MAX);
             if elapsed >= self.cfg.cooldown {
                 inner.state = BreakerState::HalfOpen;
+                inner.probe_in_flight = false;
             }
         }
+    }
+
+    /// Current state, promoting Open → HalfOpen once cooldown has elapsed.
+    pub fn state(&self) -> BreakerState {
+        let mut inner = self.lock();
+        self.promote_if_ready(&mut inner);
         inner.state
     }
 
     /// Should an export attempt be allowed right now?
+    ///
+    /// HalfOpen admits exactly one probe at a time: concurrent callers are
+    /// refused until the in-flight probe records success or failure.
     pub fn allow(&self) -> bool {
-        !matches!(self.state(), BreakerState::Open)
+        let mut inner = self.lock();
+        self.promote_if_ready(&mut inner);
+        match inner.state {
+            BreakerState::Closed => true,
+            BreakerState::Open => false,
+            BreakerState::HalfOpen => {
+                if inner.probe_in_flight {
+                    false
+                } else {
+                    inner.probe_in_flight = true;
+                    true
+                }
+            }
+        }
     }
 
     pub fn success(&self) {
@@ -86,6 +110,7 @@ impl CircuitBreaker {
         inner.consecutive_failures = 0;
         inner.state = BreakerState::Closed;
         inner.opened_at = None;
+        inner.probe_in_flight = false;
     }
 
     pub fn failure(&self) {
@@ -96,6 +121,7 @@ impl CircuitBreaker {
         if trip {
             inner.state = BreakerState::Open;
             inner.opened_at = Some((self.now)());
+            inner.probe_in_flight = false;
         }
     }
 
@@ -142,5 +168,34 @@ mod tests {
         assert!(b.allow());
         b.success();
         assert_eq!(b.state(), BreakerState::Closed);
+    }
+
+    #[test]
+    fn half_open_admits_only_one_probe_at_a_time() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NOW_MS: AtomicU64 = AtomicU64::new(0);
+        let b = CircuitBreaker::for_test(
+            BreakerConfig {
+                failure_threshold: 1,
+                cooldown: Duration::from_millis(100),
+            },
+            || Instant::now() + Duration::from_millis(NOW_MS.load(Ordering::SeqCst)),
+        );
+        b.failure();
+        assert_eq!(b.state(), BreakerState::Open);
+        assert!(!b.allow());
+        NOW_MS.store(150, Ordering::SeqCst);
+        assert_eq!(b.state(), BreakerState::HalfOpen);
+        assert!(b.allow(), "first probe admitted");
+        assert!(!b.allow(), "concurrent probes refused while one is in flight");
+        b.failure();
+        assert_eq!(b.state(), BreakerState::Open);
+        assert!(!b.allow());
+        NOW_MS.store(300, Ordering::SeqCst);
+        assert_eq!(b.state(), BreakerState::HalfOpen);
+        assert!(b.allow());
+        b.success();
+        assert_eq!(b.state(), BreakerState::Closed);
+        assert!(b.allow());
     }
 }

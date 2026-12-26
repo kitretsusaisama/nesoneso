@@ -44,6 +44,47 @@ impl CommandSpec {
             _ => crate::exit::OK,
         }
     }
+
+    /// Every exit code this command can actually return, sorted.
+    ///
+    /// `2` (usage) is always possible because clap rejects a bad flag before the
+    /// handler runs. The remaining codes follow the handler's diagnostics: a
+    /// command that refuses unsafe destinations can exit `4`, one that reads or
+    /// verifies files can exit `3`/`6`, and most runtime commands exit `5` when a
+    /// prerequisite (config, database, manifest) is absent.
+    pub fn possible_exits(&self) -> Vec<u8> {
+        let mut codes = vec![self.success_exit(), crate::exit::USAGE];
+        match self.name {
+            "dev" | "extension:list" => {}
+            "about" | "doctor" => codes.push(crate::exit::DEPENDENCY_MISSING),
+            "explain" | "release:inspect" => {
+                codes.push(crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND)
+            }
+            "config:show" | "check" => codes.extend([
+                crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND,
+                crate::exit::DEPENDENCY_MISSING,
+            ]),
+            "release verify" => codes.extend([
+                crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND,
+                crate::exit::VERIFICATION_FAILED,
+            ]),
+            "extension:inspect" | "extension:permissions" => codes.extend([
+                crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND,
+                crate::exit::REFUSED,
+            ]),
+            "new" => codes.extend([crate::exit::REFUSED, crate::exit::DEPENDENCY_MISSING]),
+            name if name.starts_with("make:") => {
+                codes.extend([crate::exit::REFUSED, crate::exit::DEPENDENCY_MISSING])
+            }
+            _ => codes.extend([
+                crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND,
+                crate::exit::DEPENDENCY_MISSING,
+            ]),
+        }
+        codes.sort_unstable();
+        codes.dedup();
+        codes
+    }
 }
 
 /// Global flags every command accepts. Documented once, in the reference.
@@ -72,7 +113,7 @@ pub const EXIT_CODES: &[(u8, &str, &str)] = &[
     (
         5,
         "DEPENDENCY_MISSING",
-        "A prerequisite is absent or malformed: toolchain, wasm target, application.toml, DATABASE_URL, APP_KEY.",
+        "A prerequisite is absent or malformed: toolchain, wasm target, application.toml, EGHIL_DATABASE_URL, EGHIL_SECRET_APP_KEY.",
     ),
     (
         6,
@@ -248,8 +289,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "migrate",
         summary: "Apply pending database migrations for the configured driver.",
-        synopsis: "eghil migrate",
-        flags: "",
+        synopsis: "eghil migrate [--dry-run]",
+        flags: "--dry-run",
         status: ImplementationStatus::ImplementedUnverified,
     },
     CommandSpec {
@@ -554,14 +595,7 @@ pub fn render_reference() -> String {
             "- **`implementation_status`:** `{}`\n",
             spec.status.as_str()
         ));
-        let mut codes = vec![spec.success_exit(), crate::exit::USAGE];
-        if spec.status == ImplementationStatus::NotImplemented
-            || spec.status == ImplementationStatus::StaticDemo
-        {
-            codes.push(crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND);
-        }
-        codes.sort_unstable();
-        codes.dedup();
+        let codes = spec.possible_exits();
         out.push_str(&format!(
             "- **Exit codes:** {}\n\n",
             codes
@@ -638,5 +672,33 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    #[test]
+    fn documented_exit_codes_cover_the_commands_real_failure_modes() {
+        let new = find("new").expect("new in catalogue");
+        assert!(new.possible_exits().contains(&crate::exit::REFUSED));
+        assert!(new.possible_exits().contains(&crate::exit::DEPENDENCY_MISSING));
+
+        let make = find("make:controller").expect("make:controller in catalogue");
+        assert!(make.possible_exits().contains(&crate::exit::REFUSED));
+
+        let verify = find("release verify").expect("release verify in catalogue");
+        assert!(verify
+            .possible_exits()
+            .contains(&crate::exit::VERIFICATION_FAILED));
+        assert!(verify
+            .possible_exits()
+            .contains(&crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND));
+
+        let explain = find("explain").expect("explain in catalogue");
+        assert_eq!(
+            explain.possible_exits(),
+            vec![
+                crate::exit::OK,
+                crate::exit::USAGE,
+                crate::exit::NOT_IMPLEMENTED_OR_NOT_FOUND
+            ]
+        );
     }
 }

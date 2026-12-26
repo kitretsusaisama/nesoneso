@@ -18,10 +18,17 @@ pub enum RateTier {
 impl RateTier {
     /// Effective multiplier relative to the configured base rate.
     pub fn multiplier(&self, base_rate: f64) -> f64 {
+        let base = base_rate.max(0.0001);
         match self {
             RateTier::Normal => 1.0,
-            RateTier::Elevated => (0.25 / base_rate.max(0.0001)).min(1.0 / base_rate.max(0.0001)),
-            RateTier::Full => 1.0 / base_rate.max(0.0001),
+            RateTier::Elevated => {
+                if base >= 0.25 {
+                    1.0
+                } else {
+                    0.25 / base
+                }
+            }
+            RateTier::Full => 1.0 / base,
         }
     }
 }
@@ -103,5 +110,8 @@ mod tests {
         let m = RateTier::Full.multiplier(0.01);
         assert!((m - 100.0).abs() < 1e-9);
         assert!(RateTier::Elevated.multiplier(0.5) <= 2.0);
+        assert_eq!(RateTier::Elevated.multiplier(0.5), 1.0);
+        assert_eq!(RateTier::Elevated.multiplier(0.25), 1.0);
+        assert!((RateTier::Elevated.multiplier(0.1) - 2.5).abs() < 1e-9);
     }
 }

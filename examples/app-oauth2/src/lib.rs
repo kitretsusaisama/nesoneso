@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 use time::Duration;
 use uuid::Uuid;
 /// RFC 6749 sec 4.1.2: codes are short-lived (minutes, not hours) and
-/// single-use — the shortest TTL the platform's TTL clock can express.
-const CODE_TTL: Duration = Duration::minutes(60);
+/// single-use — five minutes keeps the code window narrow.
+const CODE_TTL: Duration = Duration::minutes(5);
 /// Refresh tokens rotate on every grant (single-use `OauthRefresh` rows);
 /// 14 days is the validity window between rotations.
 const REFRESH_TTL: Duration = Duration::days(14);

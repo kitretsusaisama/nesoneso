@@ -119,7 +119,7 @@ pub enum Command {
     // ---- code generation --------------------------------------------------
     /// Generate a controller, optionally a resource controller.
     #[command(name = "make:controller", about = "Generate a controller.")]
-    MakeController(MakeArgs),
+    MakeController(MakeControllerArgs),
     /// Generate a model and, with --migration, its migration.
     #[command(name = "make:model", about = "Generate a model.")]
     MakeModel(MakeModelArgs),
@@ -182,149 +182,178 @@ pub enum Command {
     /// Verify an install manifest's signatures against the trust root.
     Release(ReleaseArgs),
 
-    // ---- static demos -----------------------------------------------------
-    /// Report the framework version from Cargo.toml and the declared drivers.
+    // ---- runtime-backed measurements and actions ---------------------------
+    /// Report the framework version, manifest and resolved runtime configuration.
     About,
     /// Report which classes are hot-reloadable.
     Dev,
-    /// List application routes (example table).
+    /// List routes declared by module manifests and routes/*.toml.
     #[command(
         name = "route:list",
-        about = "List application routes (example table)."
+        about = "List routes declared by module manifests and routes/*.toml."
     )]
     RouteList,
     /// Apply pending database migrations.
     #[command(name = "migrate", about = "Apply pending database migrations.")]
     Migrate,
-    /// Show migration state.
-    #[command(name = "migrate:status", about = "Show migration state.")]
+    /// Show applied and pending migrations from the configured database.
+    #[command(
+        name = "migrate:status",
+        about = "Show applied and pending migrations from the configured database."
+    )]
     MigrateStatus,
-    /// List registered agents (example registry).
+    /// List the compiled module graph and workflow-profile operations.
     #[command(
         name = "agent:list",
-        about = "List registered agents (example registry)."
+        about = "List the compiled module graph and workflow-profile operations."
     )]
     AgentList,
-    /// List registered tools (example registry).
+    /// List every operation in the compiled module graph as a tool.
     #[command(
         name = "tool:list",
-        about = "List registered tools (example registry)."
+        about = "List every operation in the compiled module graph as a tool."
     )]
     ToolList,
-    /// List durable workflows (example registry).
+    /// List durable workflow instances from the configured database.
     #[command(
         name = "workflow:list",
-        about = "List durable workflows (example registry)."
+        about = "List durable workflow instances from the configured database."
     )]
     WorkflowList,
-    /// List runtime generations (example fleet).
+    /// List runtime activation heads from the configured database.
     #[command(
         name = "generation:list",
-        about = "List runtime generations (example fleet)."
+        about = "List runtime activation heads from the configured database."
     )]
     GenerationList,
-    /// Show rollout status (example environment).
+    /// Show activation heads and serving nodes from the configured database.
     #[command(
         name = "rollout:status",
-        about = "Show rollout status (example environment)."
+        about = "Show activation heads and serving nodes from the configured database."
     )]
     RolloutStatus,
-    /// List qualified infrastructure providers.
+    /// List configured providers and the probed database capability set.
     #[command(
         name = "infra:providers",
-        about = "List qualified infrastructure providers."
+        about = "List configured providers and the probed database capability set."
     )]
     InfraProviders,
-    /// Summarise infrastructure inventory (example snapshot).
+    /// Summarise observed database resources and configured services.
     #[command(
         name = "infra:inventory",
-        about = "Summarise infrastructure inventory (example)."
+        about = "Summarise observed database resources and configured services."
     )]
     InfraInventory,
-    /// Explain a placement decision (example decision).
+    /// Explain why a workload lands on the configured engine and host.
     #[command(
         name = "placement:explain",
-        about = "Explain a placement decision (example)."
+        about = "Explain why a workload lands on the configured engine and host."
     )]
     PlacementExplain(PositionalArg),
-    /// List edge nodes (example fleet).
-    #[command(name = "edge:list", about = "List edge nodes (example fleet).")]
+    /// List registered serving nodes from the configured database.
+    #[command(
+        name = "edge:list",
+        about = "List registered serving nodes from the configured database."
+    )]
     EdgeList,
-    /// List registered datasets (example catalog).
+    /// List base tables observed in the configured database.
     #[command(
         name = "data:catalog",
-        about = "List registered datasets (example catalog)."
+        about = "List base tables observed in the configured database."
     )]
     DataCatalog,
-    /// List data products (example catalog).
+    /// List views observed in the configured database.
     #[command(
         name = "data:products",
-        about = "List data products (example catalog)."
+        about = "List views observed in the configured database."
     )]
     DataProducts,
-    /// Explain a federated query plan (example plan).
+    /// Run the database EXPLAIN plan for a table or SELECT statement.
     #[command(
         name = "query:explain",
-        about = "Explain a federated query plan (example)."
+        about = "Run the database EXPLAIN plan for a table or SELECT statement."
     )]
     QueryExplain(PositionalArg),
-    /// Trace lineage for an artifact (example trace).
+    /// Trace audit and delta records referencing an artifact id.
     #[command(
         name = "lineage:trace",
-        about = "Trace lineage for an artifact (example)."
+        about = "Trace audit and delta records referencing an artifact id."
     )]
     LineageTrace(PositionalArg),
-    /// List installed extensions (example registry).
+    /// List packages and WASM plugins indexed in packages.toml.
     #[command(
         name = "extension:list",
-        about = "List installed extensions (example registry)."
+        about = "List packages and WASM plugins indexed in packages.toml."
     )]
     ExtensionList,
-    /// Inspect an extension manifest (example manifest).
+    /// Inspect one indexed extension's manifest and digest.
     #[command(
         name = "extension:inspect",
-        about = "Inspect an extension manifest (example)."
+        about = "Inspect one indexed extension's manifest and digest."
     )]
     ExtensionInspect(PositionalArg),
-    /// Show extension permission grants (example grants).
+    /// Show the capabilities an indexed extension declares.
     #[command(
         name = "extension:permissions",
-        about = "Show extension permission grants (example)."
+        about = "Show the capabilities an indexed extension declares."
     )]
     ExtensionPermissions(PositionalArg),
 
-    // ---- not implemented --------------------------------------------------
-    /// Start the application HTTP server. Binds no socket.
+    // ---- runtime-backed long-running and mutating actions ------------------
+    /// Start the application HTTP server and wait until the listener is bound.
+    #[command(
+        about = "Start the application HTTP server and wait until the listener is bound."
+    )]
     Serve(ServeArgs),
-    /// Run a queue worker. Starts no worker.
-    #[command(name = "queue:work", about = "Run a queue worker. Starts no worker.")]
+    /// Run the durable job worker process against the configured database.
+    #[command(
+        name = "queue:work",
+        about = "Run the durable job worker process against the configured database."
+    )]
     QueueWork(QueueArgs),
-    /// Roll back migrations. Touches no database.
+    /// Revert the last migration batches in the configured database.
     #[command(
         name = "migrate:rollback",
-        about = "Roll back migrations. Touches no database."
+        about = "Revert the last migration batches in the configured database."
     )]
     MigrateRollback(RollbackArgs),
-    /// Replay historical events. Replays nothing.
+    /// Requeue dead-letter/retrying outbox events (or unpublish all with --mode all).
     #[command(
         name = "event:replay",
-        about = "Replay historical events. Replays nothing."
+        about = "Requeue dead-letter/retrying outbox events (or unpublish all with --mode all)."
     )]
     EventReplay(EventReplayArgs),
-    /// Drain a worker under lease fencing. Contacts nothing.
-    #[command(name = "worker:drain", about = "Drain a worker under lease fencing.")]
+    /// Release the jobs a worker holds under its claim back to pending.
+    #[command(
+        name = "worker:drain",
+        about = "Release the jobs a worker holds under its claim back to pending."
+    )]
     WorkerDrain(WorkerDrainArgs),
-    /// Roll back a fleet environment. Reaches no control plane.
-    #[command(name = "rollout:rollback", about = "Roll back a fleet environment.")]
+    /// Validate and report the promotion checkpoint for a rollback.
+    #[command(
+        name = "rollout:rollback",
+        about = "Validate and report the promotion checkpoint for a rollback."
+    )]
     RolloutRollback(RolloutRollbackArgs),
 
     /// Open a release manifest and report what is actually in it.
-    #[command(name = "release:inspect", about = "Inspect a release manifest.")]
+    #[command(
+        name = "release:inspect",
+        about = "Open a release manifest and report what is actually in it."
+    )]
     ReleaseInspect(ReleaseInspectArgs),
 }
 
 /// A required positional name, defaulted so `eghil make:controller` alone works
 /// exactly as it did before.
+#[derive(Debug, Args)]
+pub struct MakeControllerArgs {
+    pub name: Option<String>,
+    /// Generate a resource controller (index/show/store/update/destroy).
+    #[arg(long)]
+    pub resource: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct MakeArgs {
     /// Artifact name. Defaults to the generator's historical default.
@@ -347,9 +376,9 @@ pub struct NewArgs {
     /// which accepts both families and refuses everything else with a diagnostic.
     #[arg(long, default_value = "starter")]
     pub profile: String,
-    /// Starter reference, `name@channel`.
-    #[arg(long, default_value = "minimal@stable")]
-    pub starter: String,
+    /// Starter reference, `name@channel`. Defaults to the profile's own starter.
+    #[arg(long)]
+    pub starter: Option<String>,
     /// Overwrite the destination when it is the same application.
     #[arg(long)]
     pub force: bool,
@@ -507,7 +536,7 @@ fn main() -> ExitCode {
             }
             let options = NewOptions {
                 profile: &args.profile,
-                starter_ref: &args.starter,
+                starter_ref: args.starter.as_deref().unwrap_or(""),
                 dry_run,
                 force: args.force,
             };
@@ -516,7 +545,7 @@ fn main() -> ExitCode {
 
         Command::MakeController(args) => {
             let name = args.name.as_deref().unwrap_or("AppController");
-            emit(generate_controller(&cwd, name, false, dry_run))
+            emit(generate_controller(&cwd, name, args.resource, dry_run))
         }
         Command::MakeModel(args) => {
             let name = args.name.as_deref().unwrap_or("Item");
@@ -635,7 +664,7 @@ fn main() -> ExitCode {
         Command::About => emit(cmd_about(&cwd)),
         Command::Dev => emit_ok(cmd_dev_classes()),
         Command::RouteList => emit(cmd_route_list(&cwd)),
-        Command::Migrate => emit(cmd_migrate(&cwd)),
+        Command::Migrate => emit(cmd_migrate(&cwd, dry_run)),
         Command::MigrateStatus => emit(cmd_migrate_status(&cwd)),
         Command::AgentList => emit(cmd_agent_list(&cwd)),
         Command::ToolList => emit(cmd_tool_list(&cwd)),
@@ -748,10 +777,15 @@ fn fail(diag: CliDiagnostic) -> ExitCode {
 /// dependency-missing, which is the safe reading of "something it needed was not
 /// there".
 pub fn code_for_evidence(evidence: &str) -> u8 {
+    if evidence.starts_with("KSN_ATTESTATION_") {
+        return codes::VERIFICATION_FAILED;
+    }
     match evidence {
         // Bad input from the user.
-        "ERR_INVALID_NAME" | "ERR_UNKNOWN_PROFILE" | "ERR_INVALID_MANIFEST"
-        | "ERR_UNKNOWN_ARGUMENT" | "ERR_INVALID_ARGUMENT" => codes::USAGE,
+        "ERR_INVALID_NAME" | "ERR_UNKNOWN_PROFILE" | "ERR_UNKNOWN_STARTER"
+        | "ERR_INVALID_MANIFEST" | "ERR_UNKNOWN_ARGUMENT" | "ERR_INVALID_ARGUMENT" => {
+            codes::USAGE
+        }
         // Refusals: the command would destroy or escape something.
         "ERR_UNSAFE_NAME"
         | "ERR_PATH_TRAVERSAL"
@@ -762,7 +796,11 @@ pub fn code_for_evidence(evidence: &str) -> u8 {
         // The thing named was not found.
         "ERR_NOT_FOUND" | "ERR_UNRESOLVABLE_CWD" => codes::NOT_IMPLEMENTED_OR_NOT_FOUND,
         // Verification ran and failed.
-        "ERR_SIGNATURE" | "ERR_TRUST_ROOT" | "ERR_DIGEST_MISMATCH" => codes::VERIFICATION_FAILED,
+        "ERR_SIGNATURE"
+        | "ERR_TRUST_ROOT"
+        | "ERR_DIGEST_MISMATCH"
+        | "ERR_VERIFICATION_FAILED"
+        | "verify_install_release" => codes::VERIFICATION_FAILED,
         // Everything else is a missing prerequisite.
         _ => codes::DEPENDENCY_MISSING,
     }
@@ -898,6 +936,9 @@ mod tests {
     #[test]
     fn evidence_codes_map_to_distinct_documented_exits() {
         assert_eq!(code_for_evidence("ERR_INVALID_NAME"), codes::USAGE);
+        assert_eq!(code_for_evidence("ERR_UNKNOWN_STARTER"), codes::USAGE);
+        assert_eq!(code_for_evidence("ERR_INVALID_MANIFEST"), codes::USAGE);
+        assert_eq!(code_for_evidence("ERR_UNKNOWN_ARGUMENT"), codes::USAGE);
         assert_eq!(code_for_evidence("ERR_FILE_EXISTS"), codes::REFUSED);
         assert_eq!(code_for_evidence("ERR_PATH_TRAVERSAL"), codes::REFUSED);
         assert_eq!(
@@ -905,12 +946,42 @@ mod tests {
             codes::NOT_IMPLEMENTED_OR_NOT_FOUND
         );
         assert_eq!(
+            code_for_evidence("ERR_VERIFICATION_FAILED"),
+            codes::VERIFICATION_FAILED
+        );
+        assert_eq!(
             code_for_evidence("ERR_TRUST_ROOT"),
+            codes::VERIFICATION_FAILED
+        );
+        assert_eq!(
+            code_for_evidence("KSN_ATTESTATION_SIGNATURE_INVALID"),
             codes::VERIFICATION_FAILED
         );
         assert_eq!(
             code_for_evidence("something-else"),
             codes::DEPENDENCY_MISSING
         );
+    }
+
+    #[test]
+    fn make_controller_accepts_the_resource_flag() {
+        let cli = Cli::try_parse_from(["eghil", "make:controller", "OrderController", "--resource"])
+            .expect("--resource parses");
+        match cli.command {
+            Command::MakeController(args) => {
+                assert_eq!(args.name.as_deref(), Some("OrderController"));
+                assert!(args.resource);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_has_no_default_starter_flag() {
+        let cli = Cli::try_parse_from(["eghil", "new", "my-app"]).expect("new parses");
+        match cli.command {
+            Command::New(args) => assert_eq!(args.starter, None),
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

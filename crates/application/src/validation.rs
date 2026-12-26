@@ -60,7 +60,7 @@ impl ValidationError {
     }
 
     pub fn into_result(mut self) -> Result<(), Self> {
-        // DEF-07 / CX-1.5: Do not report success if zero validation rules were evaluated.
+        // Do not report success if zero validation rules were evaluated.
         if self.rules_evaluated == 0 && self.is_empty() {
             self.add("_schema", "no_rules", "No validation rules were evaluated");
             Err(self)

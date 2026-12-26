@@ -5,13 +5,15 @@ use kernel::error::AppError;
 use kernel::identity::TenantId;
 use std::collections::HashSet;
 use std::sync::Arc;
-use wasmtime::{Module, Store};
+use wasmtime::{Module, Store, StoreLimits, StoreLimitsBuilder};
 
 /// Sandboxed guest context held inside each wasm execution store.
 #[derive(Debug, Clone)]
 pub struct WasmGuestContext {
     pub tenant_id: TenantId,
     pub allowed_capabilities: HashSet<String>,
+    /// Store-level resource limiter installed by [`WasmSandbox::create_store`].
+    limits: StoreLimits,
 }
 
 impl WasmGuestContext {
@@ -19,6 +21,7 @@ impl WasmGuestContext {
         Self {
             tenant_id,
             allowed_capabilities: HashSet::new(),
+            limits: StoreLimits::default(),
         }
     }
 
@@ -59,16 +62,33 @@ impl WasmSandbox {
             .map_err(|e| AppError::validation(format!("Invalid WebAssembly binary: {e}")))
     }
 
-    /// Creates an isolated wasm store provisioned with fuel metering and tenant boundaries.
+    /// Creates an isolated wasm store provisioned with StoreLimits, fuel
+    /// metering, wall-clock epochs, and tenant boundaries.
+    ///
+    /// `initial_fuel` is capped at the engine's configured `max_fuel`, so a
+    /// caller cannot grant a guest more execution budget than the engine allows.
     pub fn create_store(
         &self,
-        context: WasmGuestContext,
+        mut context: WasmGuestContext,
         initial_fuel: u64,
     ) -> Result<Store<WasmGuestContext>, AppError> {
+        let limits = *self.engine.limits();
+        let effective_fuel = initial_fuel.min(limits.max_fuel);
+
+        context.limits = StoreLimitsBuilder::new()
+            .memory_size(limits.max_memory_bytes)
+            .table_elements(limits.max_table_elements as usize)
+            .instances(limits.max_instances)
+            .tables(limits.max_tables)
+            .memories(limits.max_memories)
+            .build();
+
         let mut store = Store::new(self.engine.inner(), context);
-        store.set_fuel(initial_fuel).map_err(|e| {
+        store.limiter(|state| &mut state.limits);
+        store.set_fuel(effective_fuel).map_err(|e| {
             AppError::internal(format!("Failed to configure Wasm execution fuel: {e}"))
         })?;
+        store.set_epoch_deadline(limits.max_execution_ms);
         Ok(store)
     }
 }

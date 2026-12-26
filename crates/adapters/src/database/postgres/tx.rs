@@ -142,15 +142,21 @@ impl ExecutionBackend for PostgresBackend {
             // The signed host attestation is the source of tenant authority.
             // The DB session's login-principal map is then compared to it; the
             // transaction GUC is only a consistency hint and cannot widen RLS.
-            let tenant_id = if ctx.plane == SecurityPlane::Tenant {
-                Some(ctx.ensure_verified_tenant()?)
-            } else {
-                if ctx.tenant_id().is_some() {
+            let tenant_id = match ctx.plane {
+                SecurityPlane::Tenant => Some(ctx.ensure_verified_tenant()?),
+                SecurityPlane::Platform => {
+                    if ctx.tenant_id().is_some() {
+                        return Err(AppError::denied(
+                            "platform execution cannot carry tenant-plane authority",
+                        ));
+                    }
+                    None
+                }
+                SecurityPlane::Edge => {
                     return Err(AppError::denied(
-                        "platform execution cannot carry tenant-plane authority",
+                        "edge-plane execution cannot open a PostgreSQL domain transaction",
                     ));
                 }
-                None
             };
             if let Some(tenant) = tenant_id {
                 let db_tenant: Option<String> =

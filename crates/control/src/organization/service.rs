@@ -86,6 +86,9 @@ impl OrganizationService for InMemoryOrganizationRepository {
             .by_id
             .write()
             .map_err(|e| OrganizationError::Storage(e.to_string()))?;
+        if orgs.contains_key(&id) {
+            return Err(OrganizationError::AlreadyExists(id));
+        }
         slugs.insert(slug, id);
         orgs.insert(id, org.clone());
 

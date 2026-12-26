@@ -13,7 +13,7 @@ pub enum ControlPlaneError {
     #[error("Region '{0}' is already registered")]
     RegionAlreadyRegistered(RegionId),
 
-    #[error("Stale command epoch {command_epoch}; current region epoch is {current_epoch}")]
+    #[error("Command epoch {command_epoch} does not match current region epoch {current_epoch}")]
     StaleEpoch {
         command_epoch: u64,
         current_epoch: u64,

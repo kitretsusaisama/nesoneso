@@ -136,17 +136,27 @@ impl DataGovernanceEngine {
             );
         }
 
-        // 3. Geographic residency check if pinned
-        if let (Some(required_region), Some(caller_region)) =
-            (&resource.residency_region, &request.caller_region)
-        {
-            if required_region != caller_region {
-                return DataAccessDecision::deny(
-                    format!(
-                        "Residency violation: resource pinned to {required_region}, caller located in {caller_region}"
-                    ),
-                    max_permitted_classification,
-                );
+        // 3. Geographic residency check if pinned; a missing caller region
+        // fails closed rather than bypassing the pin.
+        if let Some(required_region) = &resource.residency_region {
+            match &request.caller_region {
+                Some(caller_region) if caller_region == required_region => {}
+                Some(caller_region) => {
+                    return DataAccessDecision::deny(
+                        format!(
+                            "Residency violation: resource pinned to {required_region}, caller located in {caller_region}"
+                        ),
+                        max_permitted_classification,
+                    );
+                }
+                None => {
+                    return DataAccessDecision::deny(
+                        format!(
+                            "Residency violation: resource pinned to {required_region}, caller region is unspecified"
+                        ),
+                        max_permitted_classification,
+                    );
+                }
             }
         }
 

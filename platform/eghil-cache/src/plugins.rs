@@ -85,7 +85,9 @@ pub struct CacheDriver {
     capabilities: CacheCapabilities,
     builder: CacheDriverBuilder,
     /// The instance the recipe produced (memoized: the recipe runs once).
-    built: RwLock<Option<Arc<dyn CachePort>>>,
+    /// Shared with clones so a cloned driver also shares the single-flight
+    /// build and the resulting store.
+    built: Arc<RwLock<Option<Arc<dyn CachePort>>>>,
 }
 
 impl CacheDriver {
@@ -117,7 +119,7 @@ impl CacheDriver {
             name: name.into(),
             capabilities,
             builder: Arc::new(builder),
-            built: RwLock::new(None),
+            built: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -140,29 +142,29 @@ impl CacheDriver {
         if let Some(store) = self.built.read().ok().and_then(|built| built.clone()) {
             return Ok(store);
         }
-        let store = (self.builder)()?;
         let mut built = self
             .built
             .write()
             .map_err(|_| AppError::persistence("the cache driver store lock is poisoned"))?;
-        // Another caller may have won the race. Keeping the FIRST instance
-        // means every holder of the driver talks to the same store.
+        // Double-check under the write lock: concurrent first callers collapse
+        // onto one recipe run and all share the FIRST instance.
         if let Some(existing) = built.as_ref() {
             return Ok(Arc::clone(existing));
         }
+        let store = (self.builder)()?;
         *built = Some(Arc::clone(&store));
         Ok(store)
     }
 }
 
 impl Clone for CacheDriver {
-    /// A clone shares the recipe and the instance it built.
+    /// A clone shares the recipe, the lock and the instance it built.
     fn clone(&self) -> Self {
         Self {
             name: self.name.clone(),
             capabilities: self.capabilities,
             builder: Arc::clone(&self.builder),
-            built: RwLock::new(self.built.read().ok().and_then(|built| built.clone())),
+            built: Arc::clone(&self.built),
         }
     }
 }
@@ -222,8 +224,25 @@ impl CacheDriverRegistry {
     /// with a driver it cannot build.
     pub fn register_active(&mut self, driver: CacheDriver) -> Result<(), AppError> {
         let name = driver.name.clone();
+        let previous = self.drivers.get(&name).cloned();
         self.register(driver);
-        self.activate(&name)
+        match self.activate(&name) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                // Roll back the registration: a failed activation must leave
+                // the previously registered driver (and active selection)
+                // intact, not replace it with an unusable one.
+                match previous {
+                    Some(previous) => {
+                        self.drivers.insert(name, previous);
+                    }
+                    None => {
+                        self.drivers.remove(&name);
+                    }
+                }
+                Err(err)
+            }
+        }
     }
 
     /// The registered names, sorted.
@@ -522,6 +541,93 @@ mod tests {
             registry.active().unwrap().unwrap().name(),
             "redis",
             "the active driver is the new one"
+        );
+    }
+
+    /// Concurrent first callers of `store()` collapse onto one recipe run and
+    /// share the single built instance.
+    #[test]
+    fn concurrent_store_calls_build_the_driver_once() {
+        let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&builds);
+        let driver = CacheDriver::with_builder(
+            "shared",
+            CacheCapabilities::shared(),
+            move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                Ok(Arc::new(TestStore::default()) as Arc<dyn CachePort>)
+            },
+        );
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let stores: Vec<Arc<dyn CachePort>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let driver = driver.clone();
+                    let barrier = Arc::clone(&barrier);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        driver.store().unwrap()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert_eq!(
+            builds.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the recipe must run exactly once under contention"
+        );
+        for store in &stores {
+            assert!(
+                Arc::ptr_eq(&stores[0], store),
+                "every caller shares the first built store"
+            );
+        }
+    }
+
+    /// A replacement whose activation fails rolls back: the previous driver
+    /// stays registered, active and usable; a new failing name is not left in
+    /// the registry.
+    #[test]
+    fn register_active_rolls_back_when_activation_fails() {
+        let mut registry = CacheDriverRegistry::new();
+        registry.register_active(driver("memory", false)).unwrap();
+        let original_store = registry.active_store().unwrap().unwrap();
+
+        let err = registry
+            .register_active(CacheDriver::with_builder(
+                "memory",
+                CacheCapabilities::shared(),
+                || Err(AppError::validation("the cache driver `memory` is unreachable")),
+            ))
+            .unwrap_err();
+        assert!(err.public_message.contains("unreachable"));
+        assert_eq!(registry.active().unwrap().unwrap().name(), "memory");
+        assert!(!registry.active_is_shared().unwrap());
+        let restored = registry
+            .active_store()
+            .expect("the restored driver stays usable")
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&original_store, &restored),
+            "the previous store is restored"
+        );
+
+        assert!(registry
+            .register_active(CacheDriver::with_builder(
+                "redis",
+                CacheCapabilities::shared(),
+                || Err(AppError::validation("the cache driver `redis` is unreachable")),
+            ))
+            .is_err());
+        assert_eq!(
+            registry.names(),
+            vec!["memory".to_string()],
+            "a failed new registration is removed"
         );
     }
 }

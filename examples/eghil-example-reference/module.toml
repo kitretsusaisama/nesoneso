@@ -22,7 +22,7 @@ capability = "book"
 
 [[routes]]
 method = "GET"
-path = "/api/v1/appointments/{id}"
+path = "/api/v1/appointments"
 operation = "list"
 capability = "list"
 

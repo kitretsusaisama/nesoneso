@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime};
 ///
 /// The serving plane never derives tenancy from an untrusted request field;
 /// the resolver that builds this value is responsible for authentication and
-/// membership verification (AGENTS.md §7).
+/// membership verification before the principal is admitted.
 #[derive(Debug, Clone)]
 pub struct VerifiedPrincipal {
     pub tenant_id: TenantId,
@@ -524,7 +524,17 @@ impl ServingPlane {
     }
 
     /// Executes one request under a single generation pin.
-    pub async fn handle(&self, mut request: ServingRequest) -> Result<ServingResponse, AppError> {
+    pub async fn handle(&self, request: ServingRequest) -> Result<ServingResponse, AppError> {
+        self.handle_tracked(request).await.map_err(|(err, _)| err)
+    }
+
+    /// Executes one request and reports the generation it pinned even when a
+    /// failure occurs after admission. Errors raised before a lease exists
+    /// carry `None`, so the transport can fall back to the current generation.
+    pub(crate) async fn handle_tracked(
+        &self,
+        request: ServingRequest,
+    ) -> Result<ServingResponse, (AppError, Option<u64>)> {
         // Pin the generation and its executable handler table under the same
         // publication gate. Handler execution itself is lock-free afterwards.
         let (lease, handler_table) = {
@@ -539,22 +549,39 @@ impl ServingPlane {
                 self.admission_blocked.store(true, Ordering::Release);
             }
             if self.admission_blocked.load(Ordering::Acquire) {
-                return Err(AppError::conflict("ERR_SERVING_ADMISSION_BLOCKED: activation reconciliation or a valid admission lease is required"));
+                return Err((
+                    AppError::conflict("ERR_SERVING_ADMISSION_BLOCKED: activation reconciliation or a valid admission lease is required"),
+                    None,
+                ));
             }
             self.registration_closed.store(true, Ordering::Release);
             let lease = Arc::new(self.registry.acquire_lease());
+            let sequence = lease.sequence();
             let generation_id = lease.generation().generation.id;
-            let handlers = self
-                .handlers
-                .read()
-                .unwrap()
-                .get(&generation_id)
-                .cloned()
-                .ok_or_else(|| {
-                    AppError::internal("Active generation has no executable handler bundle")
-                })?;
+            let handlers = match self.handlers.read().unwrap().get(&generation_id).cloned() {
+                Some(handlers) => handlers,
+                None => {
+                    return Err((
+                        AppError::internal("Active generation has no executable handler bundle"),
+                        Some(sequence),
+                    ));
+                }
+            };
             (lease, handlers)
         };
+        let sequence = lease.sequence();
+        match self.execute_pinned(request, lease, handler_table).await {
+            Ok(response) => Ok(response),
+            Err(err) => Err((err, Some(sequence))),
+        }
+    }
+
+    async fn execute_pinned(
+        &self,
+        mut request: ServingRequest,
+        lease: Arc<GenerationLease>,
+        handler_table: HandlerTable,
+    ) -> Result<ServingResponse, AppError> {
         let behaviour = lease
             .behaviour()
             .ok_or_else(|| AppError::internal("Active generation carries no resolved behaviour"))?;

@@ -1,5 +1,5 @@
-//! AGENTS.md §5.3 / cx.md DEF-01 / CX-2.1: request metadata selects a tenant, it
-//! never authorises one.
+//! Tenant authority invariant: request metadata selects a tenant, it never
+//! authorises one.
 //!
 //! `TenantResolver::resolve_from_header` used to turn `x-tenant-id` into a valid
 //! `TenantId` with no identity binding, and `crates/adapters/src/database/

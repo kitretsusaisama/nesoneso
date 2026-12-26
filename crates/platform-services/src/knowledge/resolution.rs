@@ -36,7 +36,10 @@ impl EntityResolutionEngine {
 
     /// Calculate a match score between two knowledge entities based on property overlap.
     pub fn calculate_match_score(&self, a: &KnowledgeEntity, b: &KnowledgeEntity) -> f64 {
-        if a.entity_type != b.entity_type {
+        if a.tenant_id != b.tenant_id
+            || a.entity_type != b.entity_type
+            || a.classification != b.classification
+        {
             return 0.0;
         }
 
@@ -60,11 +63,34 @@ impl EntityResolutionEngine {
     }
 
     /// Reconcile and merge two entities if confidence exceeds the configured threshold.
+    ///
+    /// Cross-tenant merges are rejected fail-closed, as are entities whose type
+    /// or classification differs: merging incompatible records could expose one
+    /// tenant's data to another or silently reclassify sensitive attributes.
     pub fn reconcile_and_merge(
         &self,
         a: &KnowledgeEntity,
         b: &KnowledgeEntity,
     ) -> Result<EntityMergeResult, DataError> {
+        if a.tenant_id != b.tenant_id {
+            return Err(DataError::AuthorizationDenied(format!(
+                "Cross-tenant entity merge rejected: {} belongs to {:?}, {} belongs to {:?}",
+                a.id, a.tenant_id, b.id, b.tenant_id
+            )));
+        }
+        if a.entity_type != b.entity_type {
+            return Err(DataError::QualityCheckFailed(format!(
+                "Incompatible entity types for merge: '{}' vs '{}'",
+                a.entity_type, b.entity_type
+            )));
+        }
+        if a.classification != b.classification {
+            return Err(DataError::QualityCheckFailed(format!(
+                "Incompatible data classifications for merge: {} vs {}",
+                a.classification, b.classification
+            )));
+        }
+
         let confidence = self.calculate_match_score(a, b);
         if confidence < self.confidence_threshold {
             return Err(DataError::QualityCheckFailed(format!(

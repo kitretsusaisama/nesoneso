@@ -24,9 +24,8 @@ use super::contracts::{
     CompensationStore, DefinitionReference, DurableWorkflowExecutionLeaseStore, EffectId,
     EffectRequestDigest, FailureClass, HandlerKey, OutcomeCertainty, RetryPolicy, StepAttemptState,
     WakeupReason, WorkerId, WorkflowDefinitionManifest, WorkflowDefinitionRegistry,
-    WorkflowEventType, WorkflowInstanceId, WorkflowInstanceRecord,
-    WorkflowLease, WorkflowPortError, WorkflowRepository, WorkflowScope, WorkflowWakeup,
-    MAX_RETRY_DELAY_MS,
+    WorkflowEventType, WorkflowInstanceId, WorkflowInstanceRecord, WorkflowLease,
+    WorkflowPortError, WorkflowRepository, WorkflowScope, WorkflowWakeup, MAX_RETRY_DELAY_MS,
 };
 use super::state_machine::WorkflowState;
 

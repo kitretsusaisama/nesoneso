@@ -34,14 +34,22 @@ impl InfrastructureCostEngine {
     }
 
     /// Records resource consumption and asserts budget headroom.
+    ///
+    /// Prospective spend is checked for arithmetic overflow and budget cap
+    /// *before* the record is stored; rejected usage is rolled back (never
+    /// persisted) so it cannot poison later calculations.
     pub fn record_usage(&self, record: InfrastructureCostRecord) -> Result<u64, String> {
         let tenant = record.tenant_id.clone();
-        {
-            let mut list = self.records.write().unwrap();
-            list.push(record);
+        let mut list = self.records.write().unwrap();
+        let mut current_spend = 0u64;
+        for existing in list.iter().filter(|r| r.tenant_id == tenant) {
+            current_spend = current_spend
+                .checked_add(existing.cost_micros)
+                .ok_or_else(|| format!("Tenant '{}' infrastructure spend overflow", tenant))?;
         }
-
-        let total_spend = self.calculate_tenant_spend_micros(&tenant);
+        let total_spend = current_spend
+            .checked_add(record.cost_micros)
+            .ok_or_else(|| format!("Tenant '{}' infrastructure spend overflow", tenant))?;
 
         // Check hard cap
         let caps = self.hard_caps.read().unwrap();
@@ -53,6 +61,7 @@ impl InfrastructureCostEngine {
                 ));
             }
         }
+        list.push(record);
 
         Ok(total_spend)
     }
@@ -62,8 +71,7 @@ impl InfrastructureCostEngine {
         let list = self.records.read().unwrap();
         list.iter()
             .filter(|r| r.tenant_id == tenant_id)
-            .map(|r| r.cost_micros)
-            .sum()
+            .fold(0u64, |total, r| total.saturating_add(r.cost_micros))
     }
 
     /// Calculates total spend for a specific infrastructure provider.
@@ -71,7 +79,6 @@ impl InfrastructureCostEngine {
         let list = self.records.read().unwrap();
         list.iter()
             .filter(|r| r.provider_id == provider_id)
-            .map(|r| r.cost_micros)
-            .sum()
+            .fold(0u64, |total, r| total.saturating_add(r.cost_micros))
     }
 }

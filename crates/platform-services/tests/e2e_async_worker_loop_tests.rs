@@ -175,9 +175,9 @@ async fn test_e2e_job_retry_exhaustion_routes_to_dlq() {
 
         // Record dead letter on final retry exhaustion
         if attempt + 1 == retry_policy.max_retries {
-            job_queue.dead_letter(item.job.id, failure_reason, attempt + 1);
-            // Final removal from active leases
-            let _ = job_queue.acknowledge(item.job.id, item.lease_token);
+            job_queue
+                .dead_letter(item.job.id, item.lease_token, failure_reason, attempt + 1)
+                .expect("fenced dead-letter with active lease must succeed");
         } else {
             // Re-enqueue job for next retry attempt
             let retry_job = item.job.clone();

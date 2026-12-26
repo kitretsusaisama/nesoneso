@@ -438,9 +438,12 @@ fn bind_count(sql: &str) -> usize {
 /// is arbitrary, so the builder refuses rather than letting the plan decide.
 #[test]
 fn distinct_on_without_an_order_is_a_refusal() {
-    // The builder allows the pair to be constructed in either order; the
-    // renderer is what enforces determinism, so this documents the shape the
-    // caller must use rather than a builder-level restriction.
+    let without_order = Select::from_table(id("orders"))
+        .distinct_on(vec![id("customer_id")])
+        .build(&POSTGRES)
+        .expect_err("distinct_on without ORDER BY must be refused");
+    assert!(without_order.public_message.contains("ORDER BY"));
+
     let with_order = Select::from_table(id("orders"))
         .distinct_on(vec![id("customer_id")])
         .order_by(id("created_at"), Direction::Desc)

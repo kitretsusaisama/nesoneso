@@ -236,3 +236,31 @@ fn test_p33_monotonic_revision_cas_stale_rejection() {
     assert_eq!(res3.new_revision, 2);
     assert_eq!(session.revision(), 2);
 }
+
+#[test]
+fn test_p33_failed_action_does_not_leave_partial_state() {
+    let mut registry = ActionRegistry::new();
+    registry.register("counter", "broken", None, |state, _payload| {
+        state["count"] = json!(999);
+        Err(eghil_views::ViewError::new(
+            "ACTION-EXECUTION-FAILED",
+            "handler failed after mutating",
+        ))
+    });
+
+    let mut state = json!({"count": 10, "label": "Clicks"});
+    let action = MvvcAction {
+        action_id: "act-broken".to_string(),
+        view_model: "counter".to_string(),
+        action_name: "broken".to_string(),
+        payload: json!({}),
+        expected_revision: 0,
+    };
+    let caps = BTreeSet::new();
+    assert!(registry.dispatch(&action, 0, &mut state, &caps).is_err());
+    assert_eq!(
+        state["count"],
+        json!(10),
+        "a failed handler must not commit its partial mutation"
+    );
+}

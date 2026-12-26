@@ -20,13 +20,19 @@ impl MeteredResource {
     pub fn calculate_cost_micros(&self) -> u64 {
         match self {
             // $0.000010 per 1000ms = 10 µ$ per 1000ms
-            Self::ComputeMs(ms) => (ms * 10) / 1000,
+            Self::ComputeMs(ms) => ms
+                .checked_mul(10)
+                .map(|value| value / 1000)
+                .unwrap_or(u64::MAX),
             // $0.005 per MB-hour = 5,000 µ$ per MB-hour
             Self::MemoryMbHours(mbh) => (mbh * 5000.0) as u64,
             // $0.10 per GB-month (~720h) = ~138 µ$ per GB-hour
             Self::StorageGbHours(gbh) => (gbh * 138.0) as u64,
             // $0.08 per GB egress = ~0.08 µ$ per 1024 bytes
-            Self::NetworkEgressBytes(bytes) => (bytes * 80) / 1_048_576,
+            Self::NetworkEgressBytes(bytes) => bytes
+                .checked_mul(80)
+                .map(|value| value / 1_048_576)
+                .unwrap_or(u64::MAX),
             // $1.00 per 1,000,000 requests = 1 µ$ per request
             Self::ApiRequests(count) => *count,
         }

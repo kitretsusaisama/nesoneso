@@ -2333,10 +2333,14 @@ pub mod component {
 /// passed drift — the guest declared the same routes, so this reads what was
 /// reviewed, never what a request asked for.
 fn relax_public_routes(manifest: &ModuleManifest, capability: &str, plan: &mut ExecutionPlan) {
-    let publishes_publicly = manifest
+    let mut capability_routes = manifest
         .routes
         .iter()
-        .any(|route| route.public && route.capability.as_deref() == Some(capability));
+        .filter(|route| route.capability.as_deref() == Some(capability));
+    let Some(first) = capability_routes.next() else {
+        return;
+    };
+    let publishes_publicly = first.public && capability_routes.all(|route| route.public);
     if publishes_publicly {
         plan.authorization.required = false;
     }
@@ -2428,5 +2432,73 @@ where
                 .map_err(|_| "blocking dispatch task panicked".to_string())
         }
         Err(_) => Ok(f()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo_manifest() -> ModuleManifest {
+        ModuleManifest::from_toml(
+            r#"
+[module]
+name = "demo"
+version = "0.1.0"
+api = 1
+
+[capabilities.echo]
+profile = "READ"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/a"
+operation = "echo"
+capability = "echo"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/b"
+operation = "echo"
+capability = "echo"
+"#,
+        )
+        .expect("manifest parses")
+    }
+
+    fn demo_plan() -> ExecutionPlan {
+        ExecutionPlan::new(
+            OperationId::parse("demo.echo").expect("operation id"),
+            eghil_foundation::ExecutionProfileKind::Read,
+        )
+    }
+
+    #[test]
+    fn relax_public_routes_requires_every_capability_route_public() {
+        let mut manifest = demo_manifest();
+
+        let mut plan = demo_plan();
+        relax_public_routes(&manifest, "echo", &mut plan);
+        assert!(plan.authorization.required, "no public route keeps auth");
+
+        manifest.routes[0].public = true;
+        let mut plan = demo_plan();
+        relax_public_routes(&manifest, "echo", &mut plan);
+        assert!(
+            plan.authorization.required,
+            "one public route does not drop auth for the capability"
+        );
+
+        manifest.routes[1].public = true;
+        let mut plan = demo_plan();
+        relax_public_routes(&manifest, "echo", &mut plan);
+        assert!(!plan.authorization.required, "all routes public");
+
+        let mut plan = demo_plan();
+        relax_public_routes(&manifest, "missing", &mut plan);
+        assert!(
+            plan.authorization.required,
+            "capability with no routes stays guarded"
+        );
     }
 }

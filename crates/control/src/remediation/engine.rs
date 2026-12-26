@@ -4,7 +4,7 @@ use crate::deployment::DeploymentId;
 use crate::remediation::error::RemediationError;
 use kernel::identity::{RegionId, TenantId};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
@@ -83,6 +83,7 @@ pub struct RemediationEngine {
     policy: RemediationSafetyPolicy,
     execution_history: VecDeque<RemediationRecord>,
     last_executed_at: Option<SystemTime>,
+    dual_control_approvals: HashMap<String, String>,
 }
 
 impl RemediationEngine {
@@ -91,7 +92,18 @@ impl RemediationEngine {
             policy,
             execution_history: VecDeque::new(),
             last_executed_at: None,
+            dual_control_approvals: HashMap::new(),
         }
+    }
+
+    /// Issues a one-time, action-bound dual-control approval token for a
+    /// destructive action. Approval tokens are generated and tracked by the
+    /// engine rather than inferred from a caller-controlled string prefix.
+    pub fn grant_dual_control_approval(&mut self, action: &RemediationAction) -> String {
+        let token = format!("dual-control-{}", Uuid::new_v4());
+        self.dual_control_approvals
+            .insert(token.clone(), action.action_name().to_string());
+        token
     }
 
     /// Evaluates signal freshness, cooldown, rate limits, and dual-control approval before executing.
@@ -102,10 +114,13 @@ impl RemediationEngine {
         approval_token: Option<&str>,
         now: SystemTime,
     ) -> Result<RemediationRecord, RemediationError> {
-        // 1. Freshness check: Reject stale signals to prevent flapping / outdated reactions
+        // 1. Freshness check: Reject stale or future-dated signals to prevent
+        // flapping / outdated reactions.
         let signal_age = now
             .duration_since(signal.timestamp)
-            .unwrap_or(Duration::ZERO)
+            .map_err(|_| RemediationError::ActionExecutionFailed {
+                reason: "remediation signal timestamp is in the future".into(),
+            })?
             .as_secs();
 
         if signal_age > self.policy.max_signal_age_seconds as u64 {
@@ -150,11 +165,20 @@ impl RemediationEngine {
         // 4. Dual-control enforcement for destructive operations
         let approved_by_dual_control =
             if action.is_destructive() && self.policy.require_dual_control_for_destructive {
+                let action_name = action.action_name();
                 match approval_token {
-                    Some(token) if token.starts_with("dual_approved_") => true,
+                    Some(token)
+                        if self
+                            .dual_control_approvals
+                            .get(token)
+                            .is_some_and(|expected| expected == action_name) =>
+                    {
+                        self.dual_control_approvals.remove(token);
+                        true
+                    }
                     _ => {
                         return Err(RemediationError::DualControlRequired {
-                            action: action.action_name().to_string(),
+                            action: action_name.to_string(),
                         });
                     }
                 }

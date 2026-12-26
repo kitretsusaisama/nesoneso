@@ -65,15 +65,20 @@ impl PasswordReset {
 
     /// Step 2: redeem the token and set the new password. Fails on unknown,
     /// expired, or already-used tokens, and on weak passwords (no state
-    /// changes in that case).
+    /// changes in that case: the token is consumed only after the password
+    /// has passed strength validation and hashing).
     pub fn complete_reset(
         &self,
         plaintext: &str,
         new_password: &CredentialValue,
     ) -> Result<PrincipalId, AppError> {
-        let token = self.tokens.consume(TokenPurpose::Reset, plaintext)?;
+        // Verify the token before doing password work (no oracle beyond the
+        // uniform denied error), but do NOT consume it until the password is
+        // known to be valid and hashable.
+        self.tokens.verify(TokenPurpose::Reset, plaintext)?;
         validate_password_strength(new_password)?;
         let hash = eghil_identity::hash_password(new_password)?;
+        let token = self.tokens.consume(TokenPurpose::Reset, plaintext)?;
         self.passwords
             .set_password_hash(token.principal_id, &hash)?;
         Ok(token.principal_id)
@@ -154,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn weak_password_rejected_without_state_change() {
+    fn weak_password_rejected_without_consuming_the_token() {
         let (flow, principal) = flow();
         let issued = flow.request_reset(principal).unwrap();
         assert!(flow
@@ -163,9 +168,20 @@ mod tests {
         assert!(flow
             .complete_reset(&issued.plaintext, &CredentialValue::new("nodigitsatall"))
             .is_err());
-        // failed attempt consumed the token (single-use), proving ordering:
+        // A weak password is a rejected attempt, not a redemption: the same
+        // token still redeems with a strong password.
+        let done = flow
+            .complete_reset(
+                &issued.plaintext,
+                &CredentialValue::new("new-password-42"),
+            )
+            .expect("a weak password must not burn the single-use token");
+        assert_eq!(done, principal);
         let hash = flow.passwords.password_hash(principal).unwrap().unwrap();
-        assert!(verify_password(&CredentialValue::new("old-password-99"), &hash).unwrap());
+        assert!(verify_password(&CredentialValue::new("new-password-42"), &hash).unwrap());
+        assert!(flow
+            .complete_reset(&issued.plaintext, &CredentialValue::new("another-pass-42"))
+            .is_err());
     }
 
     #[test]

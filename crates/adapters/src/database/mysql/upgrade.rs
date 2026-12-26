@@ -377,10 +377,11 @@ pub(super) async fn upgrade_pairs_selected_held(
     Ok(done)
 }
 
-/// Apply one pair's statements. Existing-table ALTERs are delegated to the
-/// constrained INSTANT-only migration path; unsupported operations fail
-/// closed. There is intentionally no shadow-copy fallback until a proven
-/// concurrent-write capture and cutover protocol exists. Each step is recorded.
+/// Apply one pair's statements. Existing-table ALTERs that qualify for the
+/// constrained online path use it; other ALTER forms execute as ordinary
+/// migration SQL (still journaled per step and non-transactional), and
+/// unsupported operations are reported rather than silently rewritten. Each
+/// step is recorded and cleared once the pair commits.
 async fn apply_pair(
     conn: &mut sqlx::MySqlConnection,
     migration: &str,
@@ -388,6 +389,17 @@ async fn apply_pair(
 ) -> Result<guarded::PairVerdict, AppError> {
     let statements = guarded::split_statements(up_sql);
     let recorded = guarded::step_state(&mut *conn, migration).await?;
+    if let Some(stale) = recorded
+        .iter()
+        .find(|record| record.step >= statements.len())
+    {
+        return Err(AppError::persistence(format!(
+            "{migration}: recorded step {} is beyond the current migration's {} statement(s); \
+             the file was shortened after an earlier run - refusing to resume",
+            stale.step,
+            statements.len()
+        )));
+    }
     let mut applied_steps = Vec::new();
     let mut resumed_steps = Vec::new();
     let mut auto_committing_steps = Vec::new();
@@ -405,6 +417,13 @@ async fn apply_pair(
             }
             resumed_steps.push(index);
             continue;
+        }
+        if let Some(later) = recorded.iter().find(|record| record.step > index) {
+            return Err(AppError::persistence(format!(
+                "{migration}: step {index} is missing from the recorded state while step {} is recorded; \
+                 refusing to apply out of order",
+                later.step
+            )));
         }
 
         // Existing-table changes pass through the constrained INSTANT-only

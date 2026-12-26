@@ -21,7 +21,10 @@ use uuid::Uuid;
 pub const GENESIS_HASH: [u8; 32] = [0u8; 32];
 
 fn chain_namespace() -> Uuid {
-    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"eghil.audit.chain.v1")
+    // v1 chains are persisted under the pre-rename namespace; keep the wire
+    // namespace stable so existing audit segments remain appendable and
+    // verifiable.
+    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"kelson.audit.chain.v1")
 }
 
 /// Stable identifier for the chain segment covering `tenant` on `day`
@@ -261,5 +264,11 @@ mod tests {
         assert_eq!(a, chain_id_for(Some("tenant-a"), "2026-08-23"));
         assert_ne!(a, b);
         assert_ne!(a, next_day);
+        let legacy_namespace = Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"kelson.audit.chain.v1");
+        assert_eq!(
+            a,
+            Uuid::new_v5(&legacy_namespace, b"tenant-a::2026-08-23"),
+            "v1 chain ids preserve the pre-rename namespace"
+        );
     }
 }

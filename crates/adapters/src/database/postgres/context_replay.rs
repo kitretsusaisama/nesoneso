@@ -37,19 +37,19 @@ impl PgContextReplayGuard {
             .pool
             .begin()
             .await
-            .map_err(|_| AppError::persistence("context replay startup transaction failed"))?;
+            .map_err(|e| AppError::persistence(format!("context replay startup transaction failed: {e}")))?;
         let session_role: String = sqlx::query_scalar("SELECT session_user")
             .fetch_one(&mut *tx)
             .await
-            .map_err(|_| AppError::persistence("context replay session role check failed"))?;
+            .map_err(|e| AppError::persistence(format!("context replay session role check failed: {e}")))?;
         let active_role: String = sqlx::query_scalar("SELECT current_user")
             .fetch_one(&mut *tx)
             .await
-            .map_err(|_| AppError::persistence("context replay active role check failed"))?;
+            .map_err(|e| AppError::persistence(format!("context replay active role check failed: {e}")))?;
         let in_recovery: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
             .fetch_one(&mut *tx)
             .await
-            .map_err(|_| AppError::persistence("context replay primary-role check failed"))?;
+            .map_err(|e| AppError::persistence(format!("context replay primary-role check failed: {e}")))?;
         if session_role != "eghil_platform" || active_role != "eghil_platform" || in_recovery {
             let _ = tx.rollback().await;
             return Err(AppError::denied(
@@ -131,7 +131,7 @@ impl PgContextReplayGuard {
         .bind(batch_size)
         .execute(&self.pool)
         .await
-        .map_err(|_| AppError::persistence("context replay nonce cleanup failed"))?;
+        .map_err(|e| AppError::persistence(format!("context replay nonce cleanup failed: {e}")))?;
         Ok(result.rows_affected())
     }
 }
@@ -166,7 +166,9 @@ impl ContextReplayGuard for PgContextReplayGuard {
             .bind(now_unix_ms as f64 / 1_000.0)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|_| AppError::persistence("context replay nonce reservation failed"))?;
+            .map_err(|e| {
+                AppError::persistence(format!("context replay nonce reservation failed: {e}"))
+            })?;
             Ok(inserted.is_some())
         })
     }

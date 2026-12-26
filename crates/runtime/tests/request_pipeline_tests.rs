@@ -1,9 +1,11 @@
-use kernel::error::AppError;
+use kernel::cancellation::CancellationToken;
+use kernel::error::{code, AppError, ErrorCategory};
 use kernel::identity::{PrincipalId, TenantId};
 use runtime::request::{RequestContext, RequestPipeline};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_pipeline_middleware_ordering() {
@@ -141,4 +143,79 @@ async fn test_pipeline_tenant_boundary() {
         )
         .await;
     assert!(res.is_ok());
+}
+
+#[tokio::test]
+async fn test_pipeline_enforces_request_timeout() {
+    let pipeline = RequestPipeline::new();
+    let ctx = RequestContext::new(TenantId::new(), PrincipalId::new())
+        .with_timeout(Duration::from_millis(30));
+
+    let err = pipeline
+        .execute(ctx, json!({}), |_ctx, _payload| async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(json!({"unreachable": true}))
+        })
+        .await
+        .expect_err("handler outliving the request deadline must be cut off");
+
+    assert_eq!(err.code, code::DEADLINE_EXCEEDED);
+    assert!(matches!(err.category, ErrorCategory::ResourceExhausted));
+}
+
+#[tokio::test]
+async fn test_pipeline_honours_cancellation_token() {
+    let pipeline = RequestPipeline::new();
+    let token = CancellationToken::new();
+    let ctx = RequestContext::new(TenantId::new(), PrincipalId::new())
+        .with_timeout(Duration::from_secs(30))
+        .with_cancellation(token.clone());
+
+    let trigger = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        trigger.cancel();
+    });
+
+    let err = pipeline
+        .execute(ctx, json!({}), |_ctx, _payload| async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(json!({"unreachable": true}))
+        })
+        .await
+        .expect_err("cancellation must interrupt an in-flight handler");
+
+    assert_eq!(err.code, code::CANCELLED);
+    assert!(matches!(err.category, ErrorCategory::ResourceExhausted));
+}
+
+#[tokio::test]
+async fn test_pipeline_pre_cancelled_context_reports_cancelled() {
+    let pipeline = RequestPipeline::new();
+    let token = CancellationToken::new();
+    token.cancel();
+    let ctx = RequestContext::new(TenantId::new(), PrincipalId::new()).with_cancellation(token);
+
+    let err = pipeline
+        .execute(ctx, json!({}), |_ctx, payload| async move { Ok(payload) })
+        .await
+        .expect_err("pre-cancelled request must not execute");
+
+    assert_eq!(err.code, code::CANCELLED);
+    assert!(matches!(err.category, ErrorCategory::ResourceExhausted));
+}
+
+#[tokio::test]
+async fn test_pipeline_zero_timeout_is_already_expired() {
+    let pipeline = RequestPipeline::new();
+    let ctx = RequestContext::new(TenantId::new(), PrincipalId::new())
+        .with_timeout(Duration::ZERO);
+
+    let err = pipeline
+        .execute(ctx, json!({}), |_ctx, payload| async move { Ok(payload) })
+        .await
+        .expect_err("zero timeout must fail closed");
+
+    assert_eq!(err.code, code::DEADLINE_EXCEEDED);
+    assert!(matches!(err.category, ErrorCategory::ResourceExhausted));
 }

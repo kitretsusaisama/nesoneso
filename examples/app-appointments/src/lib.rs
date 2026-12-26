@@ -562,7 +562,10 @@ impl OperationHandler for AvailabilityHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eghil_context::{PrincipalContext, ScopeSnapshot, TenantContext};
+    use eghil_context::{
+        ContextIssuer, ContextReplayGuard, ContextTrustKey, ContextTrustRoot, ContextVerifier,
+        InMemoryContextReplayGuard, PrincipalContext, ScopeSnapshot, TenantContext,
+    };
     use eghil_execution::{Engine, IdempotencyKey, InMemoryBackend, InMemoryIdempotency};
     use eghil_foundation::{AuthorizationRevision, FeatureRevision, ModuleRevision, PrincipalId};
     use eghil_identity::store::MembershipStore;
@@ -570,9 +573,74 @@ mod tests {
     use eghil_policy::{AccessSnapshot, PolicyAuthz, PolicyEngine};
     use time::OffsetDateTime;
 
+    /// Test issuer/verifier pair mirroring the host boot: the engine only
+    /// accepts a signed context verified against its pinned trust root.
+    fn test_attestor() -> (ContextIssuer, Arc<ContextVerifier>) {
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend_from_slice(&[0x42; 32]);
+        let issuer = ContextIssuer::from_pkcs8_der(
+            "appointments-test-issuer",
+            "appointments-test-key",
+            "eghil-engine",
+            30_000,
+            &pkcs8,
+        )
+        .expect("test signing key");
+        let trust = ContextTrustRoot {
+            schema_version: ContextTrustRoot::VERSION,
+            keys: vec![ContextTrustKey {
+                issuer_id: "appointments-test-issuer".into(),
+                key_id: "appointments-test-key".into(),
+                public_key_hex: issuer.public_key_hex(),
+                audiences: vec!["eghil-engine".into()],
+                max_ttl_ms: 30_000,
+                revoked: false,
+            }],
+        };
+        let replay: Arc<dyn ContextReplayGuard> = Arc::new(InMemoryContextReplayGuard::default());
+        let verifier = Arc::new(
+            ContextVerifier::new_local_for_development(trust, "eghil-engine", 1_000, replay)
+                .expect("test verifier"),
+        );
+        (issuer, verifier)
+    }
+
+    /// Engine wrapper that signs each builder context at ingress and dispatches
+    /// it through the verified-context path, like the host edge does.
+    struct TestEngine {
+        engine: Engine,
+        issuer: ContextIssuer,
+    }
+
+    impl TestEngine {
+        async fn execute_verified(
+            &self,
+            context: Arc<ExecutionContext>,
+            handler: &dyn OperationHandler,
+            input: serde_json::Value,
+            key: Option<IdempotencyKey>,
+        ) -> Result<eghil_execution::OperationOutcome, AppError> {
+            let signed = self
+                .issuer
+                .sign_context(context.as_ref())
+                .expect("test issuer signs context");
+            let verified = self
+                .engine
+                .verify_context(signed)
+                .await
+                .expect("test engine trusts issuer");
+            self.engine
+                .execute_verified_context(&verified, handler, input, key)
+                .await
+        }
+    }
+
     fn fixture(
         capabilities: &[&str],
-    ) -> (Arc<Engine>, Arc<AppointmentStore>, PrincipalId, TenantId) {
+    ) -> (TestEngine, Arc<AppointmentStore>, PrincipalId, TenantId) {
         let (engine, _backend, store, principal, tenant) = fixture_with_backend(capabilities);
         (engine, store, principal, tenant)
     }
@@ -582,7 +650,7 @@ mod tests {
     fn fixture_with_backend(
         capabilities: &[&str],
     ) -> (
-        Arc<Engine>,
+        TestEngine,
         Arc<InMemoryBackend>,
         Arc<AppointmentStore>,
         PrincipalId,
@@ -631,13 +699,15 @@ mod tests {
             computed_at: OffsetDateTime::now_utc(),
         });
         let backend = Arc::new(InMemoryBackend::new());
-        let engine = Arc::new(Engine::new(
+        let (issuer, verifier) = test_attestor();
+        let engine = Engine::new(
             Arc::new(PolicyAuthz { engine: policies }),
             backend.clone(),
             Arc::new(InMemoryIdempotency::new()),
-        ));
+        )
+        .with_context_verifier(verifier);
         (
-            engine,
+            TestEngine { engine, issuer },
             backend,
             Arc::new(AppointmentStore::in_memory()),
             principal,
@@ -697,14 +767,14 @@ mod tests {
     }
 
     async fn book(
-        engine: &Engine,
+        engine: &TestEngine,
         context: &Arc<ExecutionContext>,
         handler: &BookHandler,
         patient: &str,
         slot: &str,
     ) -> Result<eghil_execution::OperationOutcome, AppError> {
         engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 handler,
                 json!({ "patient": patient, "slot": slot }),
@@ -783,7 +853,7 @@ mod tests {
         let context = ctx(principal, tenant);
         let handler = BookHandler::new(store.clone());
         let error = engine
-            .execute(context, &handler, json!({ "patient": "A. Patient" }), None)
+            .execute_verified(context, &handler, json!({ "patient": "A. Patient" }), None)
             .await
             .unwrap_err();
         assert_eq!(error.code, codes::VALIDATION);
@@ -809,7 +879,7 @@ mod tests {
         .await
         .unwrap();
         let error = engine
-            .execute(
+            .execute_verified(
                 context,
                 &handler,
                 json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
@@ -837,7 +907,7 @@ mod tests {
 
         let cancel = CancelHandler::new(store.clone());
         engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &cancel,
                 json!({ "id": id }),
@@ -846,7 +916,7 @@ mod tests {
             .await
             .unwrap();
         let again = engine
-            .execute(
+            .execute_verified(
                 context,
                 &cancel,
                 json!({ "id": id }),
@@ -887,7 +957,7 @@ mod tests {
         });
 
         let first = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &cancel,
                 request.clone(),
@@ -898,7 +968,7 @@ mod tests {
         assert_eq!(first.result["status"], "cancelled");
 
         let replay = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &cancel,
                 request.clone(),
@@ -913,7 +983,7 @@ mod tests {
         assert!(replay.receipt.replayed);
 
         let stale = engine
-            .execute(
+            .execute_verified(
                 context,
                 &cancel,
                 request,
@@ -940,7 +1010,7 @@ mod tests {
         .await
         .unwrap();
         let error = engine
-            .execute(
+            .execute_verified(
                 context,
                 &BookHandler::new(store.clone()),
                 json!({ "patient": "B. Patient", "slot": "2026-09-01T10:30Z" }),
@@ -970,7 +1040,7 @@ mod tests {
         let context = ctx(principal, tenant);
         let handler = CancelHandler::new(store.clone());
         let error = engine
-            .execute(
+            .execute_verified(
                 context,
                 &handler,
                 json!({ "id": Uuid::now_v7().to_string() }),
@@ -1011,7 +1081,7 @@ mod tests {
 
         let list = ListHandler::new(store.clone());
         let outcome = engine
-            .execute(context, &list, json!({}), None)
+            .execute_verified(context, &list, json!({}), None)
             .await
             .unwrap();
         let rows = outcome.result["appointments"].as_array().unwrap();
@@ -1051,7 +1121,7 @@ mod tests {
 
         let confined = patient_ctx(principal, tenant, &[OP_LIST]);
         let outcome = engine
-            .execute(confined, &ListHandler::new(store.clone()), json!({}), None)
+            .execute_verified(confined, &ListHandler::new(store.clone()), json!({}), None)
             .await
             .unwrap();
         let rows = outcome.result["appointments"].as_array().unwrap();
@@ -1061,7 +1131,7 @@ mod tests {
         // The staff view (an un-narrowed credential) still answers the tenant.
         let staff = ctx(principal, tenant);
         let outcome = engine
-            .execute(staff, &ListHandler::new(store.clone()), json!({}), None)
+            .execute_verified(staff, &ListHandler::new(store.clone()), json!({}), None)
             .await
             .unwrap();
         assert_eq!(
@@ -1083,7 +1153,7 @@ mod tests {
 
         let confined = patient_ctx(principal, tenant, &[OP_CANCEL]);
         let error = engine
-            .execute(
+            .execute_verified(
                 confined,
                 &CancelHandler::new(store.clone()),
                 json!({ "id": stranger_id.to_string() }),
@@ -1107,7 +1177,7 @@ mod tests {
         let (engine, store, principal, tenant) = fixture(&[OP_BOOK]);
         let confined = patient_ctx(principal, tenant, &[OP_BOOK]);
         let error = engine
-            .execute(
+            .execute_verified(
                 confined,
                 &BookHandler::new(store.clone()),
                 json!({
@@ -1129,7 +1199,7 @@ mod tests {
         // The same token booking for ITSELF links the owner — so the confined
         // read has something to answer with.
         engine
-            .execute(
+            .execute_verified(
                 patient_ctx(principal, tenant, &[OP_BOOK]),
                 &BookHandler::new(store.clone()),
                 json!({ "patient": "Me", "slot": "2026-09-01T09:30Z" }),
@@ -1158,7 +1228,7 @@ mod tests {
         }
 
         let outcome = engine
-            .execute(
+            .execute_verified(
                 ctx(principal, tenant),
                 &ListHandler::new(store.clone()),
                 json!({}),
@@ -1195,7 +1265,7 @@ mod tests {
         store.insert(row).unwrap();
 
         let outcome = engine
-            .execute(
+            .execute_verified(
                 ctx(principal, tenant),
                 &CancelHandler::new(store.clone()),
                 json!({ "id": id.to_string() }),
@@ -1238,7 +1308,7 @@ mod tests {
         let context = ctx(principal, tenant);
         let handler = BookHandler::new(store.clone());
         let first = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &handler,
                 json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
@@ -1247,7 +1317,7 @@ mod tests {
             .await
             .unwrap();
         let replay = engine
-            .execute(
+            .execute_verified(
                 context,
                 &handler,
                 json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
@@ -1271,17 +1341,18 @@ mod tests {
         let graph = eghil_registry::PlatformGraph::compile(vec![manifest]).expect("graph compiles");
         assert_eq!(
             graph.operations.len(),
-            4,
-            "book + cancel + list + availability"
+            5,
+            "book + show + cancel + list + availability"
         );
         assert!(graph.operations.contains_key("appointments.book"));
+        assert!(graph.operations.contains_key("appointments.show"));
         assert!(graph.operations.contains_key("appointments.cancel"));
         assert!(graph.operations.contains_key("appointments.list"));
         assert_eq!(graph.events.len(), 2, "booked + cancelled events");
         assert_eq!(
             graph.modules[0].routes.len(),
-            6,
-            "book + cancel + list + availability + book-page (MVA-004) + history alias"
+            7,
+            "book + show + cancel + list + availability + book-page (MVA-004) + history alias"
         );
     }
 
@@ -1341,8 +1412,8 @@ mod tests {
         );
         assert_eq!(
             handlers(store.clone()).len(),
-            4,
-            "the guest entry point still exposes book + cancel + list + availability"
+            5,
+            "the guest entry point still exposes book + show + cancel + list + availability"
         );
     }
 
@@ -1426,7 +1497,7 @@ mod tests {
 /// normalization the drift comparison applies to both sides. Generating it
 /// from the sidecar rather than typing it is what keeps a route or an input
 /// list from being added to one half and forgotten in the other.
-const MANIFEST_JSON: &str = r#"{"module":{"name":"appointments","version":"0.1.0","maturity":"L0","plane":"tenant","description":"Clinic appointments: book, cancel, list","api":1},"capabilities":{"availability":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["date"]},"book":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["patient","slot","photo"]},"cancel":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["password"]},"list":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["page"]},"show":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":[]}},"dependencies":{"contracts":[]},"routes":[{"method":"POST","path":"/api/v1/appointments","operation":"book","capability":"book","version":"v1","name":"book","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/{id}","operation":"show","capability":"show","version":"v1","name":"show","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[{"param":"id","model":"Appointment","with_trashed":false,"version_column":"version"}],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"DELETE","path":"/api/v1/appointments/{id}","operation":"cancel","capability":"cancel","version":"v1","name":"cancel","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[{"param":"id","model":"Appointment","with_trashed":false,"version_column":"version","require_if_match":true}],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments","operation":"list","capability":"list","version":"v1","name":"list","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/availability","operation":"availability","capability":"availability","version":"v1","name":"availability","resource":null,"only":[],"except":[],"middleware":[],"public":true,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/appointments/book","operation":"availability","capability":"availability","version":"v1","name":"book-page","resource":null,"only":[],"except":[],"middleware":[],"public":true,"deprecated":false,"response":"html","bindings":[],"plane":"web","group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":"pages.book-appointment","view_model":"BookAppointmentVm","domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/history","operation":"list","capability":"list","version":"v1","name":"history","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":true,"sunset":"Wed, 11 Nov 2026 00:00:00 GMT","response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null}],"events":[{"name":"appointment.booked","stream":"data"},{"name":"appointment.cancelled","stream":"data"}],"workflows":[],"validation":[{"operation":"book","field":"patient","rules":["required","max:120"],"custom":null,"attribute":null,"messages":{}},{"operation":"book","field":"slot","rules":["required","date","before:2030-01-01","unique:Appointment,slot,status=booked"],"custom":null,"attribute":null,"messages":{}},{"operation":"book","field":"photo","rules":["image","mimes:jpg,png","extensions:jpg,png","dimensions:min_w=100"],"custom":null,"attribute":null,"messages":{}},{"operation":"cancel","field":"password","rules":["current_password"],"custom":null,"attribute":null,"messages":{}}],"route_groups":[],"console_commands":[],"channels":[],"url":{"defaults":{}},"config":null,"budget":{"max_memory_mb":null,"max_fuel":null,"max_concurrency":null,"execution_timeout_ms":null}}"#;
+const MANIFEST_JSON: &str = r#"{"module":{"name":"appointments","version":"0.1.0","maturity":"L0","plane":"tenant","description":"Clinic appointments: book, cancel, list","api":1},"capabilities":{"availability":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["date"]},"book":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["patient","slot","photo"]},"cancel":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["id","password"]},"list":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["page"]},"show":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["id"]}},"dependencies":{"contracts":[]},"routes":[{"method":"POST","path":"/api/v1/appointments","operation":"book","capability":"book","version":"v1","name":"book","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/{id}","operation":"show","capability":"show","version":"v1","name":"show","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[{"param":"id","model":"Appointment","with_trashed":false,"version_column":"version"}],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"DELETE","path":"/api/v1/appointments/{id}","operation":"cancel","capability":"cancel","version":"v1","name":"cancel","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[{"param":"id","model":"Appointment","with_trashed":false,"version_column":"version","require_if_match":true}],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments","operation":"list","capability":"list","version":"v1","name":"list","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/availability","operation":"availability","capability":"availability","version":"v1","name":"availability","resource":null,"only":[],"except":[],"middleware":[],"public":true,"deprecated":false,"response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null},{"method":"GET","path":"/appointments/book","operation":"availability","capability":"availability","version":"v1","name":"book-page","resource":null,"only":[],"except":[],"middleware":[],"public":true,"deprecated":false,"response":"html","bindings":[],"plane":"web","group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":"pages.book-appointment","view_model":"BookAppointmentVm","domain":null,"subdomain":null},{"method":"GET","path":"/api/v1/appointments/history","operation":"list","capability":"list","version":"v1","name":"history","resource":null,"only":[],"except":[],"middleware":[],"public":false,"deprecated":true,"sunset":"Wed, 11 Nov 2026 00:00:00 GMT","response":"json","bindings":[],"plane":null,"group":null,"constraints":[],"singleton":false,"fallback":false,"excluded_middleware":[],"view":null,"domain":null,"subdomain":null}],"events":[{"name":"appointment.booked","stream":"data"},{"name":"appointment.cancelled","stream":"data"}],"workflows":[],"validation":[{"operation":"book","field":"patient","rules":["required","max:120"],"custom":null,"attribute":null,"messages":{}},{"operation":"book","field":"slot","rules":["required","date","before:2030-01-01","unique:Appointment,slot,status=booked"],"custom":null,"attribute":null,"messages":{}},{"operation":"book","field":"photo","rules":["image","mimes:jpg,png","extensions:jpg,png","dimensions:min_w=100"],"custom":null,"attribute":null,"messages":{}},{"operation":"cancel","field":"password","rules":["current_password"],"custom":null,"attribute":null,"messages":{}}],"route_groups":[],"console_commands":[],"channels":[],"url":{"defaults":{}},"config":null,"budget":{"max_memory_mb":null,"max_fuel":null,"max_concurrency":null,"execution_timeout_ms":null},"envelope_context":true}"#;
 
 /// Build the handlers a dispatch session sees, behind the seam's
 /// host-backed store: every row this guest reads or writes travels through a

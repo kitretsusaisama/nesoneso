@@ -54,10 +54,10 @@ fn untrusted_builder_is_rejected() {
                 ("architecture".into(), "x86_64".into()),
                 ("target".into(), "x86_64-unknown-linux-gnu".into()),
                 ("rustc".into(), "rustc 1.92".into()),
-                ("cargo".into(), "cargo 1.92".into()),
+                ("mitts".into(), "mitts 0.1".into()),
             ]),
             dependency_digests: BTreeMap::from([("Cargo.lock".into(), "d".repeat(64))]),
-            build_steps: vec!["cargo build --locked".into()],
+            build_steps: vec!["mitts build --locked".into()],
             artifact_digests: BTreeMap::from([(
                 "libkernel.rlib".into(),
                 "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b".into(),

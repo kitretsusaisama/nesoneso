@@ -2,6 +2,10 @@
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
+# Built by just rather than the shell, so the expansion is identical under
+# PowerShell and sh (a `${VAR:-default}` here breaks on the Windows shell).
+fuse-target := env_var_or_default("EGHIL_FUSE_TARGET", home_directory() / ".cache" / "eghil" / "fuse-verify")
+
 default: check
 
 # one-command dev environment (requires local PostgreSQL/MySQL, or docker compose)
@@ -38,6 +42,12 @@ db-down:
 migrate:
     mitts run -p eghil-cli -- migrate
 
+# MySQL migrations; each shell needs its own env-assignment syntax.
+[unix]
+migrate-mysql:
+    EGHIL_CONFIG=config/dev-mysql.toml mitts run -p eghil-cli -- migrate
+
+[windows]
 migrate-mysql:
     $env:EGHIL_CONFIG = 'config/dev-mysql.toml'; mitts run -p eghil-cli -- migrate
 
@@ -60,10 +70,10 @@ fuse-check:
 
 # compile the staged fused crate
 fuse-verify: fuse
-    mitts check --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/eghil/fuse-verify}" --manifest-path target/fuse/eghil/Cargo.toml
+    mitts check --config 'profile.dev.debug=0' --target-dir "{{fuse-target}}" --manifest-path target/fuse/eghil/Cargo.toml
 
 fuse-verify-all: fuse
-    mitts check --all-features --config 'profile.dev.debug=0' --target-dir "${EGHIL_FUSE_TARGET:-$HOME/.cache/eghil/fuse-verify}" --manifest-path target/fuse/eghil/Cargo.toml
+    mitts check --all-features --config 'profile.dev.debug=0' --target-dir "{{fuse-target}}" --manifest-path target/fuse/eghil/Cargo.toml
 
 # validate the single crate without uploading
 fuse-publish-dry: fuse

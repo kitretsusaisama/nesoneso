@@ -283,10 +283,19 @@ async fn test_fleet_generation_monotonic_sequence_and_lease_drain() {
     let gen2 = GenerationId::new();
     coordinator.propose_candidate(&env_id, gen2, 2).unwrap();
 
-    // In-flight leases can be tracked
+    // In-flight leases can be tracked and must block promotion
     coordinator.update_lease_count(&env_id, 42).unwrap();
+    let lease_err = coordinator.promote_active(&env_id).unwrap_err();
+    assert_eq!(
+        lease_err,
+        FleetGenerationError::ActiveLeasesRemain {
+            generation_id: gen1,
+            active_leases: 42,
+        }
+    );
 
-    // Promote candidate generation to active
+    // Drain leases, then promote candidate generation to active
+    coordinator.update_lease_count(&env_id, 0).unwrap();
     let promoted = coordinator.promote_active(&env_id).unwrap();
     assert_eq!(promoted, gen2);
 }

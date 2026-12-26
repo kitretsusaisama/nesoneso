@@ -99,6 +99,33 @@ async fn test_realtime_slow_consumer_backpressure_eviction() {
 }
 
 #[tokio::test]
+async fn test_realtime_global_channel_requires_platform_permission() {
+    use platform_services::realtime::{global_channel, global_channel_permission};
+
+    let hub = RealtimeHub::new();
+    let tenant_id = TenantId::new();
+    let principal = PrincipalId::new();
+    let channel = global_channel("ops");
+
+    // Global channels fail closed by default.
+    let err = hub
+        .subscribe(tenant_id, &principal, &channel)
+        .await
+        .expect_err("global channel subscription must require platform permission");
+    assert_eq!(err.code, "REALTIME_PLATFORM_FORBIDDEN");
+
+    // Explicit platform permission permits the subscription.
+    hub.grant_platform_permission(principal.clone(), global_channel_permission());
+    assert!(hub.subscribe(tenant_id, &principal, &channel).await.is_ok());
+
+    // Malformed global channel names remain invalid even with permission.
+    assert!(hub
+        .subscribe(tenant_id, &principal, "global:")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn test_realtime_presence_channel_membership() {
     let hub = RealtimeHub::new();
     let tenant_id = TenantId::new();

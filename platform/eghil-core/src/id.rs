@@ -91,7 +91,7 @@ typed_id!(
 /// Opaque 128-bit random token (hex) for cache locks / one-shot secrets.
 /// Not a typed id: deliberately unguessable, never parsed or ordered.
 pub fn lock_token() -> String {
-    uuid::Uuid::now_v7().as_hyphenated().to_string()
+    uuid::Uuid::new_v4().as_hyphenated().to_string()
 }
 
 /// Random (v4) UUID generation (Wave 8, docs/19 "Helpers"; Laravel
@@ -110,18 +110,18 @@ pub fn ulid() -> String {
     const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     let now_ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
     let ms = now_ms.clamp(0, i128::from(u64::MAX >> 16)) as u64; // 48-bit field
-    let stamp = (ms << 2) as u128; // 48 -> 50 bits: ten 5-bit chars
     let mut rng = rand::thread_rng();
     let mut random_bits: u128 = 0;
     for _ in 0..10 {
         random_bits = (random_bits << 8) | u128::from(rng.gen::<u8>());
     } // exactly 80 bits: sixteen 5-bit chars
+    let value: u128 = (u128::from(ms) << 80) | random_bits;
     let mut out = String::with_capacity(26);
-    for index in 0..10usize {
-        out.push(CROCKFORD[((stamp >> (5 * (9 - index))) & 31) as usize] as char);
-    }
-    for index in 0..16usize {
-        out.push(CROCKFORD[((random_bits >> (5 * (15 - index))) & 31) as usize] as char);
+    // 26 Crockford chars = 130 bits; the first char carries the two implicit
+    // leading zero bits plus the top 3 timestamp bits (therefore always 0..=7).
+    for index in 0..26usize {
+        let shift = 125 - 5 * index;
+        out.push(CROCKFORD[((value >> shift) & 31) as usize] as char);
     }
     out
 }
@@ -147,6 +147,10 @@ mod tests {
         let first = ulid();
         assert_eq!(first.len(), 26, "{first}");
         assert!(first.chars().all(|c| CROCKFORD.contains(c)), "{first}");
+        assert!(
+            first.as_bytes()[0] <= b'7',
+            "standard ULID first char carries two leading zero bits: {first}"
+        );
         // 80 random bits make a repeat astronomically unlikely.
         assert_ne!(first, ulid());
     }
@@ -164,7 +168,7 @@ mod tests {
                 .expect("crockford digit");
             stamp = (stamp << 5) | u128::try_from(digit).expect("fits 5 bits");
         }
-        let decoded_ms = i128::from(u64::try_from(stamp >> 2).expect("48-bit field"));
+        let decoded_ms = i128::from(u64::try_from(stamp).expect("48-bit field"));
         let after_ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
         assert!(
             decoded_ms >= before_ms && decoded_ms <= after_ms,

@@ -14,6 +14,10 @@ fn a_non_loopback_bind_without_a_proxy_refuses_to_boot() {
     let err = ensure_transport_posture("0.0.0.0:8180", false).unwrap_err();
     assert!(err.contains("terminating_proxy"), "{err}");
     assert!(err.contains("0.0.0.0:8180"), "{err}");
+    assert!(
+        !err.contains("docs/"),
+        "operator guidance must not point at deleted docs: {err}"
+    );
 }
 
 #[test]

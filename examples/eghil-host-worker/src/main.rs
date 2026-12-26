@@ -837,6 +837,36 @@ async fn deadline_guard(
     }
 }
 
+/// KFA-006 parity: may this boot fall back to volatile in-memory stores when
+/// the database is unreachable or `[database]` is absent? Staging and
+/// production refuse by default even when `[database].required` is omitted.
+fn degraded_boot_refused(required: bool, env: &Environment) -> bool {
+    required || env.requires_durable_database()
+}
+
+/// KF10 parity: Staging/Production must not boot the worker on MySQL until the
+/// tenant-pool routing gap is closed; the demo host's `KernelProvider` refuses
+/// the same deployment, so the worker must not produce a split posture.
+fn mysql_staging_or_prod_refused(
+    env: &Environment,
+    driver: eghil_config::DatabaseDriver,
+) -> bool {
+    matches!(driver, eghil_config::DatabaseDriver::MySql)
+        && (env.is_prod() || matches!(env, Environment::Staging))
+}
+
+/// The dispatch trust boundary requires an authenticated `JobClaimBroker` /
+/// `WorkerAuthenticator` bootstrap. This binary has none yet; refuse boot
+/// explicitly instead of starting a healthy-looking worker whose every claimed
+/// job is refused by `ensure_dispatch_trust`.
+fn bootstrap_dispatch_authenticator(
+) -> Result<Option<Arc<dyn eghil_jobs::claim_broker::WorkerAuthenticator>>, std::io::Error> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "eghil-worker refuses to boot: no authenticated JobClaimBroker/WorkerAuthenticator bootstrap is configured in this binary; wire the claim-broker trust path before starting the worker",
+    ))
+}
+
 /// Wave 6 P1: convert the `[mail]` section into the adapter's failover chain.
 /// The conversion lives in the runtime because the layer matrix forbids
 /// adapters -> application; an unknown chain member, a duplicate name, or an
@@ -1100,13 +1130,13 @@ struct DispatchCtx<'a> {
     /// path to authenticate a claim, so handlers must not run.
     ///
     /// This is a value rather than a bool on purpose: "untrusted" must never be
-    /// mistakable for "configured but disabled". The production binary passes
-    /// `None` (it has no `WorkerAuthenticator`/`ContextIssuer` bootstrap yet),
-    /// so it keeps refusing every claim. Harness tests pass a permissive
-    /// double so they can exercise the dispatch *mechanics* — migration
-    /// ordering, unique-lock skipping, rate-limit hold, middleware
-    /// composition — which are real behaviours worth pinning independently of
-    /// how a credential is verified.
+    /// mistakable for "configured but disabled". Production boot fails before
+    /// constructing this context when no authenticated bootstrap exists
+    /// (`bootstrap_dispatch_authenticator`), so `None` is not reachable there.
+    /// Harness tests pass a permissive double so they can exercise the dispatch
+    /// *mechanics* — migration ordering, unique-lock skipping, rate-limit hold,
+    /// middleware composition — which are real behaviours worth pinning
+    /// independently of how a credential is verified.
     ///
     /// Restores the seam `fix(worker): refuse untrusted dispatch before
     /// claiming` introduced (`ensure_dispatch_trust`: `match self.authenticator
@@ -1120,12 +1150,11 @@ struct DispatchCtx<'a> {
 impl DispatchCtx<'_> {
     /// Fail closed unless a dispatch trust path exists.
     ///
-    /// There is no `WorkerAuthenticator`/`ContextIssuer` bootstrap in this
-    /// binary, so the production caller passes `None` and handlers must not
-    /// run. Returned as an error rather than a silent skip so the operator
-    /// sees *why* the queue is not draining; the poll loop logs it and backs
-    /// off. A worker name is an ownership label, never a credential, and this
-    /// never falls back to runner-side signing.
+    /// Production boot refuses when no authenticated bootstrap exists
+    /// (`bootstrap_dispatch_authenticator`); this guard also keeps any future
+    /// caller that passes `None` from claiming jobs. A worker name is an
+    /// ownership label, never a credential, and this never falls back to
+    /// runner-side signing.
     fn ensure_dispatch_trust(&self) -> Result<(), AppError> {
         match self.authenticator {
             Some(_) => Ok(()),
@@ -1207,7 +1236,13 @@ impl DispatchCtx<'_> {
                     // backoff apply, and the worker keeps claiming. The panic
                     // payload is never recorded: it can carry a secret and the
                     // row is admin-visible.
-                    Some(handler) => eghil_jobs::panic_boundary(handler.handle(&job)).await,
+                    Some(handler) => {
+                        deadline_guard(
+                            &job,
+                            eghil_jobs::panic_boundary(handler.handle(&job)),
+                        )
+                        .await
+                    }
                 };
                 if let Some(err) = stack.after(&job, &ran).await {
                     tracing::warn!(
@@ -1372,6 +1407,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "EGHIL_CLUSTER_MODE is enabled but the worker is wired to process-local coordination; configure an approved distributed lock adapter before cluster deployment",
         ).into());
     }
+    if mysql_staging_or_prod_refused(&env, cfg.database_driver()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "KF10 MySQL data-plane routing is incomplete: refusing Staging/Production worker boot on the MySQL driver",
+        )
+        .into());
+    }
+    let dispatch_authenticator = bootstrap_dispatch_authenticator()?;
     // Wave 4 Phase 5: frozen here — post-boot mutation is impossible by type.
 
     // Resolve telemetry storage paths against the workspace root, then
@@ -1428,12 +1471,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 adapters::database::mysql::run_migrations(p, &root).await?;
                             }
                         }
+                    } else {
+                        match &pool {
+                            adapters::database::mysql::DbPool::Postgres(p) => {
+                                adapters::database::postgres::assert_current(p, &root).await?;
+                            }
+                            adapters::database::mysql::DbPool::MySql(p) => {
+                                adapters::database::mysql::assert_current(p, &root).await?;
+                            }
+                        }
                     }
                     Some(pool)
                 }
                 other => {
-                    if db.required {
-                        eprintln!("boot refused: database required but unreachable ({other:?})");
+                    if degraded_boot_refused(db.required, &env) {
+                        eprintln!(
+                            "boot refused: database required (env = {}) but unreachable ({other:?})",
+                            env.as_str()
+                        );
                         // MNC-036: `process::exit` runs no destructors, so the
                         // drain guard would never fire. Flush the refusal
                         // before leaving.
@@ -1445,7 +1500,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        None => None,
+        None => {
+            if degraded_boot_refused(false, &env) {
+                eprintln!(
+                    "boot refused: database required (env = {}) but no [database] section is configured",
+                    env.as_str()
+                );
+                telemetry_runtime.shutdown(std::time::Duration::from_secs(2));
+                std::process::exit(1);
+            }
+            tracing::warn!("no [database] section configured; running on in-memory job store");
+            None
+        }
     };
 
     let worker_name = args
@@ -2074,6 +2140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    let mut once_failed = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -2154,9 +2221,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             admin: &*jobs_admin,
             batches: &batches,
             chains: &chains,
-            // Fail closed: this binary has no `WorkerAuthenticator` bootstrap,
-            // so every claim is refused (see `ensure_dispatch_trust`).
-            authenticator: None,
+            // Boot fails above when no authenticated dispatch bootstrap is
+            // available (`bootstrap_dispatch_authenticator`); this preserves the
+            // fail-closed check inside dispatch for harnesses and future wiring.
+            authenticator: dispatch_authenticator.clone(),
         };
         match dispatch.once(&worker_name).await {
             Ok(Some(_)) => {
@@ -2175,6 +2243,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => {
                 tracing::error!(error = %e.public_message, "claim loop error; backing off");
                 if args.once {
+                    once_failed = true;
                     break;
                 }
                 tokio::time::sleep(poll).await;
@@ -2262,6 +2331,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Drain telemetry before exit (S5 graceful shutdown: flush buffers + WAL
     // within the deadline; exporters close even on timeout).
     telemetry_runtime.shutdown(std::time::Duration::from_secs(5));
+    if once_failed {
+        return Err(std::io::Error::other(
+            "one-shot dispatch failed; see worker logs for the claim/dispatch error",
+        )
+        .into());
+    }
     Ok(())
 }
 
@@ -2812,8 +2887,8 @@ mod tests {
     /// A `WorkerAuthenticator` that accepts every credential.
     ///
     /// Only ever constructed from tests: it exists so the dispatch mechanics
-    /// above can run. It must never be reachable from `main`, which passes
-    /// `None` and therefore refuses every claim.
+    /// above can run. Production boot refuses before constructing a context
+    /// because no authenticated bootstrap exists.
     fn permissive_test_authenticator() -> Arc<dyn eghil_jobs::claim_broker::WorkerAuthenticator> {
         struct Permissive;
         impl eghil_jobs::claim_broker::WorkerAuthenticator for Permissive {
@@ -3250,6 +3325,45 @@ mod tests {
         assert_eq!(
             err.public_message, "job exceeded its execution deadline",
             "the failure names the deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_enforces_expired_deadline_without_running_the_handler() {
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let def = JobDef::new("deadline.expired");
+        let mut defs = JobRegistry::new();
+        defs.register(def.clone()).unwrap();
+        let mut handlers = WorkerRegistry::new();
+        handlers
+            .register(Arc::new(TraceHandler {
+                name: "deadline.expired".into(),
+                trace: trace.clone(),
+            }))
+            .unwrap();
+        let stacks = JobMiddlewareStacks::new(Arc::new(MemoryUniqueLock::new()));
+        let store = Arc::new(InMemoryJobStore::new());
+        let batches = BatchRuntime::new(store.clone());
+        let chains = ChainRuntime::new(store.clone());
+        let now = OffsetDateTime::now_utc();
+        let mut job = build_from_def(&def, serde_json::json!({}), now);
+        job.deadline = now - time::Duration::seconds(1);
+        job.available_at = now - time::Duration::seconds(60);
+        let id = store.enqueue(job).unwrap();
+
+        p8_dispatch(&handlers, &defs, &stacks, &store, &batches, &chains)
+            .await
+            .expect("the dispatch pass runs");
+
+        let row = store.get(id).expect("the store reads").expect("the row");
+        assert_ne!(row.status, JobStatus::Succeeded, "an expired job never succeeds");
+        assert!(
+            trace.lock().unwrap().is_empty(),
+            "the expired job never reached the handler"
+        );
+        assert!(
+            row.last_error.unwrap_or_default().contains("deadline"),
+            "the failed attempt records the deadline"
         );
     }
 
@@ -3771,7 +3885,53 @@ mod tests {
 
 #[cfg(test)]
 mod kf05_worker_mode_tests {
-    use super::{cache_lock_ttl_ceil_seconds, cluster_mode_enabled};
+    use super::{
+        bootstrap_dispatch_authenticator, cache_lock_ttl_ceil_seconds, cluster_mode_enabled,
+        degraded_boot_refused, mysql_staging_or_prod_refused,
+    };
+    use eghil_config::{DatabaseDriver, Environment};
+
+    #[test]
+    fn degraded_boot_refuses_staging_and_prod_without_required_flag() {
+        assert!(!degraded_boot_refused(false, &Environment::Dev));
+        assert!(!degraded_boot_refused(false, &Environment::Test));
+        assert!(degraded_boot_refused(true, &Environment::Dev));
+        assert!(degraded_boot_refused(false, &Environment::Staging));
+        assert!(degraded_boot_refused(false, &Environment::Prod));
+    }
+
+    #[test]
+    fn mysql_staging_or_prod_boot_is_refused_only_outside_dev_test() {
+        assert!(!mysql_staging_or_prod_refused(
+            &Environment::Staging,
+            DatabaseDriver::Postgres
+        ));
+        assert!(!mysql_staging_or_prod_refused(
+            &Environment::Dev,
+            DatabaseDriver::MySql
+        ));
+        assert!(mysql_staging_or_prod_refused(
+            &Environment::Staging,
+            DatabaseDriver::MySql
+        ));
+        assert!(mysql_staging_or_prod_refused(
+            &Environment::Prod,
+            DatabaseDriver::MySql
+        ));
+    }
+
+    #[test]
+    fn worker_boot_fails_explicitly_without_dispatch_trust_bootstrap() {
+        let error = match bootstrap_dispatch_authenticator() {
+            Ok(_) => panic!("no authenticated worker bootstrap is wired yet"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("JobClaimBroker"),
+            "the refusal names the missing trust path: {error}"
+        );
+    }
 
     #[test]
     fn cache_unique_ttl_rounds_up_without_shortening_the_lease() {

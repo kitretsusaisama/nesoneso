@@ -3,6 +3,7 @@
 use super::decision_cache::DecisionCache;
 use super::permission::Permission;
 use super::role::Role;
+use kernel::digest::content::ContentDigest;
 use kernel::error::AppError;
 use kernel::identity::TenantId;
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ use std::collections::HashMap;
 pub struct PolicyEvaluator {
     roles: HashMap<String, Role>,
     cache: DecisionCache,
+    policy_version: u64,
 }
 
 impl PolicyEvaluator {
@@ -19,11 +21,13 @@ impl PolicyEvaluator {
         Self {
             roles: HashMap::new(),
             cache: DecisionCache::new(),
+            policy_version: 0,
         }
     }
 
     pub fn register_role(&mut self, role: Role) {
         self.roles.insert(role.name.clone(), role);
+        self.policy_version = self.policy_version.wrapping_add(1);
         self.cache.invalidate();
     }
 
@@ -45,14 +49,41 @@ impl PolicyEvaluator {
         )))
     }
 
-    /// Evaluates permission with caching by subject key.
+    /// Evaluates permission with caching by subject, role set, tenant, and policy version.
     pub fn check_permission_cached(
         &self,
         subject: &str,
         assigned_roles: &[String],
         required_permission: &Permission,
     ) -> Result<(), AppError> {
-        if let Some(allowed) = self.cache.get(subject, required_permission) {
+        self.check_permission_cached_scoped(None, subject, assigned_roles, required_permission)
+    }
+
+    /// Evaluates permission with a tenant-scoped cache key.
+    pub fn check_permission_cached_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        subject: &str,
+        assigned_roles: &[String],
+        required_permission: &Permission,
+    ) -> Result<(), AppError> {
+        self.check_permission_cached_scoped(
+            Some(tenant_id),
+            subject,
+            assigned_roles,
+            required_permission,
+        )
+    }
+
+    fn check_permission_cached_scoped(
+        &self,
+        tenant_id: Option<&TenantId>,
+        subject: &str,
+        assigned_roles: &[String],
+        required_permission: &Permission,
+    ) -> Result<(), AppError> {
+        let cache_key = self.cache_key(tenant_id, subject, assigned_roles);
+        if let Some(allowed) = self.cache.get(&cache_key, required_permission) {
             return if allowed {
                 Ok(())
             } else {
@@ -65,8 +96,28 @@ impl PolicyEvaluator {
 
         let result = self.check_permission(assigned_roles, required_permission);
         self.cache
-            .insert(subject, required_permission.clone(), result.is_ok());
+            .insert(&cache_key, required_permission.clone(), result.is_ok());
         result
+    }
+
+    fn cache_key(
+        &self,
+        tenant_id: Option<&TenantId>,
+        subject: &str,
+        assigned_roles: &[String],
+    ) -> String {
+        let mut roles: Vec<&str> = assigned_roles.iter().map(String::as_str).collect();
+        roles.sort_unstable();
+        roles.dedup();
+        let tenant = tenant_id.map(|id| id.to_string()).unwrap_or_default();
+        let canonical = format!(
+            "v{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            self.policy_version,
+            tenant,
+            subject,
+            roles.join("\u{1f}")
+        );
+        ContentDigest::of_bytes(canonical.as_bytes()).to_hex()
     }
 
     /// Evaluates tenant-scoped permission ensuring caller cannot access another tenant's resource (AUTHZ-001).

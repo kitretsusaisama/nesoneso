@@ -51,6 +51,50 @@ async fn pg_pool() -> Option<adapters::database::postgres::PgPool> {
     }
 }
 
+async fn register_and_login_cookie(router: &axum::Router) -> String {
+    let email = format!("mnc012-{}@clinic.test", uuid::Uuid::now_v7());
+    let password = "Correct-horse-99";
+    let register = Request::builder()
+        .method(Method::POST)
+        .uri("/auth/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "email": email, "password": password, "tenant": "dev" })
+                .to_string(),
+        ))
+        .expect("register request builds");
+    let accepted = router
+        .clone()
+        .oneshot(register)
+        .await
+        .expect("register serves");
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+
+    let login = Request::builder()
+        .method(Method::POST)
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "identifier": email, "password": password, "tenant": "dev" })
+                .to_string(),
+        ))
+        .expect("login request builds");
+    let signed_in = router
+        .clone()
+        .oneshot(login)
+        .await
+        .expect("login serves");
+    assert_eq!(signed_in.status(), StatusCode::OK);
+    signed_in
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|cookie| cookie.starts_with("eghil_session="))
+        .map(|cookie| cookie.split(';').next().expect("cookie pair").to_string())
+        .expect("login issues the session cookie")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mnc_012_the_clinic_day_page_answers_from_the_materialised_table() {
     let Some(pool) = pg_pool().await else {
@@ -112,12 +156,14 @@ async fn mnc_012_the_clinic_day_page_answers_from_the_materialised_table() {
         .clone()
         .apply(router);
 
+    let cookie = register_and_login_cookie(&router).await;
     let response = router
         .oneshot(
             Request::builder()
                 .method(Method::GET)
                 .uri("/mvc/reports/daily")
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, cookie)
                 .body(Body::empty())
                 .expect("request builds"),
         )

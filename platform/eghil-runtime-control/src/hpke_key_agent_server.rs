@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::secure_artifact::KF23_HPKE_INFO;
+use eghil_contracts::{
+    is_supported_key_agent_audience, is_supported_key_agent_capability_schema,
+};
 
 pub use eghil_contracts::key_agent::{
     validate_hpke_key_lifecycle_command, ArtifactHpkeKeyLifecycleAdmin, ArtifactKeyAgentAudit,
@@ -93,8 +96,8 @@ pub fn sign_artifact_release_capability_v1(
     if key_id.is_empty()
         || key_id.len() > 128
         || key_id.chars().any(char::is_control)
-        || claims.schema != KF23_KEY_AGENT_CAPABILITY_SCHEMA
-        || claims.audience != KF23_KEY_AGENT_AUDIENCE
+        || !is_supported_key_agent_capability_schema(&claims.schema)
+        || !is_supported_key_agent_audience(&claims.audience)
         || !valid_identifier(&claims.issuer, 256)
         || !valid_identifier(&claims.jti, 256)
         || !valid_identifier(&claims.grant_id, 256)
@@ -486,8 +489,8 @@ impl ArtifactKeyAgentService {
             .map_err(|_| KeyAgentServiceError::CapabilityRejected)?;
         if serde_json::to_vec(&signed).map_err(|_| KeyAgentServiceError::CapabilityRejected)?
             != capability_bytes
-            || signed.schema != KF23_KEY_AGENT_CAPABILITY_SCHEMA
-            || signed.claims.schema != KF23_KEY_AGENT_CAPABILITY_SCHEMA
+            || !is_supported_key_agent_capability_schema(&signed.schema)
+            || !is_supported_key_agent_capability_schema(&signed.claims.schema)
         {
             return Err(KeyAgentServiceError::CapabilityRejected);
         }
@@ -516,9 +519,9 @@ impl ArtifactKeyAgentService {
         peer: &AuthenticatedKeyAgentPeer,
         now: u64,
     ) -> Result<(), KeyAgentServiceError> {
-        if claims.schema != KF23_KEY_AGENT_CAPABILITY_SCHEMA
+        if !is_supported_key_agent_capability_schema(&claims.schema)
             || claims.issuer != self.issuer
-            || claims.audience != KF23_KEY_AGENT_AUDIENCE
+            || !is_supported_key_agent_audience(&claims.audience)
             || !valid_identifier(&claims.jti, 256)
             || claims.grant_id != request.grant_id
             || claims.challenge_id != request.challenge_id

@@ -43,11 +43,14 @@ impl ExplainPlan {
         })
     }
 
-    /// Whether the plan used a full table scan (`ALL` in the plan's type
-    /// column). A gate can refuse a query that silently stopped using its
-    /// index.
+    /// Whether the plan used a full table scan. MySQL 8 `EXPLAIN ANALYZE`
+    /// emits tree-format lines (`-> Table scan on ...`), while classic
+    /// tabular plans use `type: ALL`; accept both forms.
     pub fn is_table_scan(&self) -> bool {
-        self.lines.iter().any(|line| line.contains("type: ALL"))
+        self.lines.iter().any(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("type: all") || lower.contains("table scan on")
+        })
     }
 }
 
@@ -82,4 +85,35 @@ pub async fn explain_analyze(
         sql: sql.to_string(),
         lines,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_tree_format_table_scans_from_explain_analyze() {
+        let plan = ExplainPlan {
+            sql: "SELECT * FROM appointments".to_string(),
+            lines: vec![
+                "-> Filter: (appointments.deleted_at is null)  (cost=1.05 rows=1) (actual time=0.05..0.05 rows=1 loops=1)".to_string(),
+                "    -> Table scan on appointments  (cost=1.05 rows=1) (actual time=0.03..0.04 rows=1 loops=1)".to_string(),
+            ],
+        };
+        assert!(plan.is_table_scan());
+    }
+
+    #[test]
+    fn detects_classic_table_scan_and_ignores_index_scan() {
+        let classic = ExplainPlan {
+            sql: String::new(),
+            lines: vec!["1 SIMPLE t ALL NULL NULL NULL NULL 10".to_string()],
+        };
+        assert!(!classic.is_table_scan(), "classic format needs the type label");
+        let index = ExplainPlan {
+            sql: String::new(),
+            lines: vec!["-> Index scan on appointments using ix_appointments_daily_tenant".to_string()],
+        };
+        assert!(!index.is_table_scan());
+    }
 }

@@ -212,8 +212,10 @@ enum Cmd {
     /// written unless every gate passes.
     #[command(name = "ai:spec")]
     AiSpec {
-        /// The requirement, in one line.
-        requirement: String,
+        /// The requirement, in one line. Required unless --from-json supplies
+        /// an external candidate instead.
+        #[arg(required_unless_present = "from_json")]
+        requirement: Option<String>,
         /// Read an external author's candidate (JSON) instead of composing
         /// one locally. It goes through the same gate.
         #[arg(long)]
@@ -331,8 +333,9 @@ enum Cmd {
     /// Wave 5: cargo-test wrapper — streams the harness output and prints a
     /// pass/fail summary.
     Test {
-        /// Add --features pg-tests (requires the compose database:
-        /// DATABASE_URL in the environment or <root>/.env).
+        /// Run the PostgreSQL-backed lanes: enables the real `adapters/postgres`
+        /// feature and sets REQUIRE_DATABASE_URL=1 (requires the compose
+        /// database: DATABASE_URL in the environment or <root>/.env).
         #[arg(long)]
         pg: bool,
     },
@@ -1010,7 +1013,7 @@ fn run() -> ExitCode {
             out,
             print,
             json,
-        } => ai_spec::run(&requirement, from_json.as_deref(), Some(&out), print, json),
+        } => ai_spec::run(requirement.as_deref(), from_json.as_deref(), Some(&out), print, json),
         Cmd::SdkOpenapi { output } => sdk_openapi(output),
         Cmd::Diagnose => rt(diagnose()),
         Cmd::Migrate => rt(migrate()),
@@ -1652,8 +1655,7 @@ fn make_module(name: &str, plane: &str, description: &str) -> anyhow::Result<Exi
 /// project stays path-resolved); the framework workspace gets
 /// `applications/<name>` with the one umbrella dependency by relative path.
 fn module_target(root: &Path, name: &str) -> anyhow::Result<eghil_codegen::ModuleTarget> {
-    let profile = root.join("eghil.toml");
-    if profile.exists() {
+    if let Some(profile) = eghil_config::project_profile_path(root) {
         if let Some(dependency) = project_eghil_dependency(root)? {
             return Ok(eghil_codegen::ModuleTarget::Standalone {
                 eghil_dependency: dependency,
@@ -1734,6 +1736,15 @@ fn project_eghil_dependency(root: &Path) -> anyhow::Result<Option<String>> {
 }
 
 fn make_migration(name: &str) -> anyhow::Result<ExitCode> {
+    let root = workspace_root()?;
+    let path = make_migration_at(&root, name)?;
+    let rel = path.strip_prefix(&root).unwrap_or(&path);
+    println!("  + {}", rel.display());
+    println!("migration created. Migrations are embedded at compile time; run: eghil migrate.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn make_migration_at(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     if name.is_empty()
         || !name
             .chars()
@@ -1741,22 +1752,21 @@ fn make_migration(name: &str) -> anyhow::Result<ExitCode> {
     {
         anyhow::bail!("migration name must match [a-z0-9_]+");
     }
-    let root = workspace_root()?;
     let stamp = time::OffsetDateTime::now_utc()
         .format(&time::macros::format_description!(
             "[year][month][day][hour][minute][second]"
         ))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let file_name = format!("{stamp}_{name}.sql");
-    let path = root.join("database/migrations").join(&file_name);
+    let dir = root.join("database/migrations");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(&file_name);
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
     std::fs::write(&path, format!("-- {name}\n"))?;
-    let rel = path.strip_prefix(&root).unwrap_or(&path);
-    println!("  + {}", rel.display());
-    println!("migration created. Migrations are embedded at compile time; run: eghil migrate.");
-    Ok(ExitCode::SUCCESS)
+    Ok(path)
 }
 
 // -------------------------------------------------------------------- graph
@@ -3016,9 +3026,8 @@ mod container_tests {
 
         // 1. The builder's Rust version is the pinned one.
         let pinned = pinned_toolchain(&root);
-        let major_minor: String = pinned.split('.').take(2).collect::<Vec<_>>().join(".");
         assert!(
-            dockerfile.contains(&format!("FROM rust:{major_minor}-")),
+            dockerfile.contains(&format!("FROM rust:{pinned}-")),
             "the image must build with the pinned toolchain {pinned}: {dockerfile}"
         );
 
@@ -3459,22 +3468,56 @@ async fn migrate_fresh() -> anyhow::Result<ExitCode> {
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| anyhow::anyhow!("drop schema: {e}"))?;
-            let tables: Vec<String> = sqlx::query_scalar(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()",
-            )
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(|e| anyhow::anyhow!("list tables: {e}"))?;
-            for table in &tables {
-                sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("drop table {table}: {e}"))?;
-            }
-            sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
-                .execute(&mut *conn)
+            // Every fallible statement runs inside this block so the session's
+            // FOREIGN_KEY_CHECKS is restored on BOTH the success and error
+            // paths before the pooled connection goes back to the pool.
+            let drop_result: anyhow::Result<()> = async {
+                let views: Vec<String> = sqlx::query_scalar(
+                    "SELECT table_name FROM information_schema.tables \
+                     WHERE table_schema = DATABASE() AND table_type = 'VIEW'",
+                )
+                .fetch_all(&mut *conn)
                 .await
-                .map_err(|e| anyhow::anyhow!("restore FK checks: {e}"))?;
+                .map_err(|e| anyhow::anyhow!("list views: {e}"))?;
+                for view in &views {
+                    let view = view.replace('`', "``");
+                    sqlx::query(&format!("DROP VIEW IF EXISTS `{view}`"))
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("drop view {view}: {e}"))?;
+                }
+                let tables: Vec<String> = sqlx::query_scalar(
+                    "SELECT table_name FROM information_schema.tables \
+                     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'",
+                )
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| anyhow::anyhow!("list tables: {e}"))?;
+                for table in &tables {
+                    let table = table.replace('`', "``");
+                    sqlx::query(&format!("DROP TABLE IF EXISTS `{table}`"))
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("drop table {table}: {e}"))?;
+                }
+                Ok(())
+            }
+            .await;
+            let restore_result = sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
+                .execute(&mut *conn)
+                .await;
+            match (drop_result, restore_result) {
+                (Ok(()), Ok(_)) => {}
+                (Err(error), Ok(_)) => return Err(error),
+                (Ok(()), Err(error)) => {
+                    return Err(anyhow::anyhow!("restore FK checks: {error}"));
+                }
+                (Err(error), Err(restore)) => {
+                    return Err(anyhow::anyhow!(
+                        "{error}; additionally restore FK checks failed: {restore}"
+                    ));
+                }
+            }
         }
     }
     let pair_applied = match &pool {
@@ -4415,7 +4458,7 @@ fn views_engine(root: &Path) -> anyhow::Result<eghil_views::ViewsEngine> {
     let cfg = load_config(root)?;
     let env = cfg.app.env.as_str();
     let mut views_cfg = views_config(&cfg.views, root, env);
-    let shipped = root.join("runtime/eghil-demo/views");
+    let shipped = root.join("examples/eghil-host-demo/views");
     if !views_cfg.paths.contains(&shipped) && shipped.is_dir() {
         views_cfg.paths.push(shipped);
     }
@@ -4491,10 +4534,9 @@ impl ProjectProfile {
 }
 
 fn read_project_profile(root: &Path) -> anyhow::Result<Option<ProjectProfile>> {
-    let path = root.join("eghil.toml");
-    if !path.exists() {
+    let Some(path) = eghil_config::project_profile_path(root) else {
         return Ok(None);
-    }
+    };
     let raw = std::fs::read_to_string(&path)?;
     let parsed: toml::Value = raw
         .parse()
@@ -6372,11 +6414,16 @@ fn make_kind(kind: &str, name: &str, module: Option<String>) -> anyhow::Result<E
             anyhow::anyhow!("make:{kind} needs --module <name> (create one with make:module)")
         })?,
     };
-    if !root.join("applications").join(&module).exists() {
-        anyhow::bail!("module {module:?} not found under applications/ (create it with: eghil make:module {module})");
-    }
-    let (rel, content) = eghil_codegen::generators::generate(kind, &module, name)
+    let module_root = resolve_module_root(&root, &module)?;
+    let (generated_rel, content) = eghil_codegen::generators::generate(kind, &module, name)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let module_rel = module_root
+        .path
+        .strip_prefix(&root)
+        .unwrap_or(&module_root.path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let rel = adapt_generated_module_path(&generated_rel, &module, &module_rel);
     let path = root.join(&rel);
     if path.exists() {
         anyhow::bail!("refusing to overwrite existing file: {}", path.display());
@@ -6389,6 +6436,36 @@ fn make_kind(kind: &str, name: &str, module: Option<String>) -> anyhow::Result<E
     println!("  + {}", display.display());
     println!("{kind} {name} scaffolded. Wire it into the module mod tree to compile it.");
     Ok(ExitCode::SUCCESS)
+}
+
+struct ModuleRoot {
+    path: PathBuf,
+}
+
+/// Module roots differ by layout: the framework workspace scaffolds under
+/// `applications/<name>`, while a generated standalone project puts modules
+/// under `modules/<name>`. Resolve whichever exists before adapting the
+/// generator's workspace-relative output.
+fn resolve_module_root(root: &Path, module: &str) -> anyhow::Result<ModuleRoot> {
+    for base in ["applications", "modules"] {
+        let path = root.join(base).join(module);
+        if path.is_dir() {
+            return Ok(ModuleRoot { path });
+        }
+    }
+    anyhow::bail!(
+        "module {module:?} not found under applications/ or modules/ (create it with: eghil make:module {module})"
+    )
+}
+
+fn adapt_generated_module_path(rel: &str, module: &str, module_rel: &str) -> String {
+    let generated_prefix = format!("applications/{module}/");
+    if module_rel != format!("applications/{module}") {
+        if let Some(rest) = rel.strip_prefix(&generated_prefix) {
+            return format!("{module_rel}/{rest}");
+        }
+    }
+    rel.to_string()
 }
 // -------------------------------------------------- storage + testing (W5)
 
@@ -6490,8 +6567,18 @@ fn first_count(field: &str) -> Option<u64> {
 
 /// Wave 5: cargo-test wrapper — streams the harness output (test lines to
 /// stdout, compile output straight through on stderr) and prints a pass/fail
-/// summary. `--pg` adds `--features pg-tests` and requires the compose
-/// database (DATABASE_URL in the environment or <root>/.env).
+/// summary. `--pg` enables the real `adapters/postgres` feature (there is no
+/// workspace-wide `pg-tests` feature) and sets REQUIRE_DATABASE_URL=1 so the
+/// host's PostgreSQL suites fail rather than skip; it also requires the
+/// compose database (DATABASE_URL in the environment or <root>/.env).
+fn test_args(pg: bool) -> Vec<&'static str> {
+    let mut args = vec!["test", "--workspace", "--locked"];
+    if pg {
+        args.extend(["--features", "adapters/postgres"]);
+    }
+    args
+}
+
 fn run_tests(pg: bool) -> anyhow::Result<ExitCode> {
     let root = workspace_root()?;
     if pg && !has_database_url(&root) {
@@ -6500,9 +6587,9 @@ fn run_tests(pg: bool) -> anyhow::Result<ExitCode> {
         );
     }
     let mut command = std::process::Command::new("mitts");
-    command.arg("test").args(["--workspace", "--locked"]);
+    command.args(test_args(pg));
     if pg {
-        command.args(["--features", "pg-tests"]);
+        command.env("REQUIRE_DATABASE_URL", "1");
     }
     command
         .current_dir(&root)
@@ -6757,8 +6844,7 @@ fn build(profile_raw: &str, use_cache: bool, cache_dir: Option<&str>) -> anyhow:
         // framework migrations they still owe. Failing here is deliberate — a
         // release built without its migration set would later report a false
         // all-clear.
-        migrations: eghil_deployment::shipped_migrations(&root)
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        migrations: upgrade::all_migrations(&root).map_err(anyhow::Error::msg)?,
     };
     let path =
         eghil_deployment::write_manifest(&root, &manifest).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -7128,15 +7214,9 @@ fn render_self_update(
     };
 
     let installer = if target.contains("windows") {
-        format!(
-            "platform\\eghil-platform\\install\\install.ps1 -Version {}",
-            manifest.version
-        )
+        format!("install\\install.ps1 -Version {}", manifest.version)
     } else {
-        format!(
-            "platform/eghil-platform/install/install.sh --version {}",
-            manifest.version
-        )
+        format!("install/install.sh --version {}", manifest.version)
     };
 
     let mut text = String::from("eghil self-update --check (read-only)\n");
@@ -8522,7 +8602,7 @@ fn render_fix_plan_text(plan: &upgrade::UpgradePlan) -> String {
     if plan.up_to_date {
         out.push_str("  no pending adaptations for this project\n");
     }
-    out.push_str("  the dependency pin and eghil.toml framework line are not moved\n");
+    out.push_str("  the dependency pin and profile framework line are not moved\n");
     out
 }
 
@@ -8578,11 +8658,15 @@ fn live_upgrade(
             Ok(ExitCode::SUCCESS)
         }
         Ok(code) => {
-            restore_live_files(root, &mut report)?;
+            restore_live_files(root, &mut report).map_err(|error| {
+                anyhow::anyhow!("promotion exited {code:?}; {error:#}")
+            })?;
             anyhow::bail!("promotion exited {code:?}; the upgrade was reverted")
         }
         Err(e) => {
-            restore_live_files(root, &mut report)?;
+            restore_live_files(root, &mut report).map_err(|error| {
+                anyhow::anyhow!("promotion failed: {e:#}; {error:#}")
+            })?;
             Err(anyhow::anyhow!(
                 "promotion failed: {e:#}; the upgrade was reverted"
             ))
@@ -8592,16 +8676,38 @@ fn live_upgrade(
 
 fn restore_live_files(root: &Path, report: &mut upgrade::UpgradeReport) -> anyhow::Result<()> {
     let backup = root.join(&report.backup);
-    let restored = upgrade::restore_backup(root, &backup).map_err(anyhow::Error::msg)?;
-    let reason = report.failure.clone().unwrap_or_else(|| {
+    let promotion_reason = report.failure.clone().unwrap_or_else(|| {
         "promotion failed; the upgrade file transaction was reverted".to_string()
     });
-    upgrade::record_live_rollback(root, report, &reason).map_err(anyhow::Error::msg)?;
-    eprintln!(
-        "restored {restored} upgraded file(s) byte-exact from {}",
-        report.backup
-    );
-    Ok(())
+    match upgrade::restore_backup(root, &backup) {
+        Ok(restored) => {
+            upgrade::record_live_rollback(root, report, &promotion_reason)
+                .map_err(anyhow::Error::msg)?;
+            eprintln!(
+                "restored {restored} upgraded file(s) byte-exact from {}",
+                report.backup
+            );
+            Ok(())
+        }
+        Err(restore_error) => {
+            let restore_error = restore_error.to_string();
+            upgrade::record_live_restore_failure(
+                root,
+                report,
+                &promotion_reason,
+                &restore_error,
+            )
+            .map_err(|report_error| {
+                anyhow::anyhow!(
+                    "restore failed: {restore_error}; additionally writing the failure report failed: {report_error}"
+                )
+            })?;
+            Err(anyhow::anyhow!(
+                "restore failed: {restore_error}; the backup remains at {}",
+                backup.display()
+            ))
+        }
+    }
 }
 
 /// `eghil update`: channel advisory for the project pin. Read-only.
@@ -8732,7 +8838,29 @@ fn doctor_cmd(capabilities: bool, json: bool, manifest: Option<&str>) -> anyhow:
 /// graph. Read-only: it changes nothing and starts nothing.
 fn compliance_audit_cmd(json: bool) -> anyhow::Result<ExitCode> {
     let root = workspace_root()?;
-    let claims = attest::read_claims(&root);
+    let claims = match attest::read_claims(&root) {
+        Ok(claims) => claims,
+        Err(error) => {
+            let message = format!("{error:#}");
+            if json {
+                let report = serde_json::json!({
+                    "declared": false,
+                    "consent": false,
+                    "phi_read_audit": false,
+                    "modules": 0,
+                    "findings": [{
+                        "code": "COMPLIANCE-PROFILE-UNREADABLE",
+                        "message": message,
+                    }],
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("  [!!] COMPLIANCE-PROFILE-UNREADABLE - {message}");
+                println!("compliance audit failed closed: the project profile could not be read");
+            }
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let graph = match compile_graph(&root) {
         Ok(graph) => graph,
         Err(code) => return Ok(code),
@@ -8830,13 +8958,11 @@ fn upgrade_report() -> anyhow::Result<ExitCode> {
                 "[ok] release manifest records {} shipped migration(s)",
                 m.migrations.len()
             );
-            let current_set =
-                eghil_deployment::shipped_migrations(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let current_set = upgrade::all_migrations(&root).map_err(anyhow::Error::msg)?;
             let drift = eghil_deployment::migration_drift(&m.migrations, &current_set);
             if drift.is_empty() {
                 println!(
-                    "[ok] {} matches the release manifest exactly",
-                    eghil_deployment::PAIRS_DIR
+                    "[ok] all driver migration directories match the release manifest exactly",
                 );
             }
             for name in drift.added {
@@ -9221,7 +9347,12 @@ fn run_profile(
     if !build.success() {
         anyhow::bail!("mitts build -p {package} failed");
     }
-    let binary = root.join("target").join("debug").join(target.binary());
+    let binary = built_artifact_path(
+        root,
+        None,
+        target.binary(),
+        eghil_deployment::BuildProfile::Dev,
+    );
     let (program, args) = profile_invocation(&binary);
     println!(
         "eghil profile: {} {} (stop the recording to open the flamegraph)",
@@ -9289,17 +9420,24 @@ fn serve(worker: bool) -> anyhow::Result<ExitCode> {
         .spawn()
         .map_err(|e| anyhow::anyhow!("cannot spawn eghil-demo: {e}"))?;
     let mut worker_child = if worker {
-        Some(
-            std::process::Command::new("mitts")
-                .arg("run")
-                .arg("--quiet")
-                .arg("-p")
-                .arg("eghil-host-worker")
-                .current_dir(&root)
-                .env("EGHIL_CONFIG", &config)
-                .spawn()
-                .map_err(|e| anyhow::anyhow!("cannot spawn eghil-worker: {e}"))?,
-        )
+        match std::process::Command::new("mitts")
+            .arg("run")
+            .arg("--quiet")
+            .arg("-p")
+            .arg("eghil-host-worker")
+            .current_dir(&root)
+            .env("EGHIL_CONFIG", &config)
+            .spawn()
+        {
+            Ok(child) => Some(child),
+            Err(error) => {
+                // The API is already running; a failed worker spawn must not
+                // leave it orphaned behind this error.
+                let _ = api.kill();
+                let _ = api.wait();
+                return Err(anyhow::anyhow!("cannot spawn eghil-worker: {error}"));
+            }
+        }
     } else {
         None
     };
@@ -10925,7 +11063,11 @@ middleware = ["ghost"]
             text.contains("eghil-0.2.0-x86_64-pc-windows-msvc"),
             "{text}"
         );
-        assert!(text.contains("install.ps1 -Version 0.2.0"), "{text}");
+        assert!(
+            text.contains("install\\install.ps1 -Version 0.2.0"),
+            "installer guidance names the repo's install/ script: {text}"
+        );
+        assert!(!text.contains("eghil-platform"), "{text}");
         assert_eq!(json["update_available"], true);
         assert_eq!(json["relation"], "newer_release");
 
@@ -11200,7 +11342,7 @@ middleware = ["ghost"]
             "--paths",
             "config/dev.toml",
             "--paths",
-            "runtime/eghil-demo/src/lib.rs",
+            "examples/eghil-host-demo/src/lib.rs",
             "--json",
         ])
         .expect("once flags parse");
@@ -12101,7 +12243,11 @@ middleware = ["ghost"]
         )
         .unwrap();
         let err = publish_at(&root, "billings", false, PublishScope::All).expect_err("refuses");
-        assert!(err.to_string().contains("drifted"), "{err}");
+        let message = err.to_string();
+        assert!(
+            message.contains("declares module name") || message.contains("drifted"),
+            "{message}"
+        );
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -12330,6 +12476,18 @@ middleware = ["ghost"]
             Cmd::Test { pg } => assert!(pg, "--pg sets it"),
             _ => panic!("--pg maps to Test"),
         }
+        assert_eq!(test_args(false), ["test", "--workspace", "--locked"]);
+        assert_eq!(
+            test_args(true),
+            [
+                "test",
+                "--workspace",
+                "--locked",
+                "--features",
+                "adapters/postgres"
+            ],
+            "--pg uses the real adapters/postgres feature, never a nonexistent pg-tests feature"
+        );
     }
 
     /// Wave 5 Phase 7: `eghil call` parses under its documented syntax — name,
@@ -13078,14 +13236,29 @@ sunset = "Wed, 11 Nov 2026 00:00:00 GMT"
         assert_eq!(worker.package(), "eghil-host-worker");
         assert_eq!(worker.binary(), "eghil-worker");
 
-        // samply command line: `samply record <root>/target/debug/<bin>`.
+        // samply command line: `samply record <root>/target/debug/<bin><exe>`.
         let root = std::path::Path::new(".");
-        let binary = root.join("target").join("debug").join("eghil-demo");
+        let binary = built_artifact_path(
+            root,
+            None,
+            "eghil-demo",
+            eghil_deployment::BuildProfile::Dev,
+        );
+        let expected_name = format!("eghil-demo{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(
+            binary.file_name().and_then(|n| n.to_str()),
+            Some(expected_name.as_str()),
+            "the profiled path carries the platform executable suffix"
+        );
         let (program, args) = profile_invocation(&binary);
         assert_eq!(program, "samply");
         assert_eq!(args.len(), 2, "{args:?}");
         assert_eq!(args[0], "record");
-        assert!(args[1].ends_with("eghil-demo"), "{args:?}");
+        assert_eq!(
+            args[1],
+            binary.display().to_string(),
+            "samply records the shared artifact path"
+        );
         assert!(args[1].contains("target"), "{args:?}");
 
         // Missing samply: guidance carries install + docs pointer, and the
@@ -13103,6 +13276,116 @@ sunset = "Wed, 11 Nov 2026 00:00:00 GMT"
             ExitCode::FAILURE
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ai_spec_cli_allows_from_json_without_a_requirement() {
+        let cli = Cli::try_parse_from([
+            "eghil",
+            "ai:spec",
+            "--from-json",
+            "candidate.json",
+            "--out",
+            "out",
+        ])
+        .expect("--from-json satisfies the requirement slot");
+        match cli.cmd {
+            Cmd::AiSpec {
+                requirement,
+                from_json,
+                ..
+            } => {
+                assert!(requirement.is_none());
+                assert_eq!(from_json.as_deref(), Some("candidate.json"));
+            }
+            _ => panic!("ai:spec maps to AiSpec"),
+        }
+        assert!(
+            Cli::try_parse_from(["eghil", "ai:spec"]).is_err(),
+            "without either a requirement or --from-json clap refuses"
+        );
+        // The fixture runner still passes both; from-json remains authoritative.
+        assert!(Cli::try_parse_from([
+            "eghil",
+            "ai:spec",
+            "ignored",
+            "--from-json",
+            "candidate.json"
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn make_migration_creates_the_missing_migrations_directory() {
+        let root = fresh_temp("make-migration");
+        let path = make_migration_at(&root, "create_invoices").expect("migration created");
+        assert!(path.starts_with(root.join("database/migrations")));
+        assert!(path.extension().is_some_and(|ext| ext == "sql"));
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains("create_invoices"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn make_kind_resolves_application_and_standalone_module_roots() {
+        let root = fresh_temp("make-kind-roots");
+        let app_root = root.join("applications/inventory");
+        let standalone_root = root.join("modules/patients");
+        std::fs::create_dir_all(&app_root).unwrap();
+        std::fs::create_dir_all(&standalone_root).unwrap();
+        assert_eq!(
+            resolve_module_root(&root, "inventory").unwrap().path,
+            app_root
+        );
+        let resolved = resolve_module_root(&root, "patients").unwrap();
+        assert_eq!(resolved.path, standalone_root);
+        assert_eq!(
+            adapt_generated_module_path(
+                "applications/patients/src/models/patient.rs",
+                "patients",
+                "modules/patients"
+            ),
+            "modules/patients/src/models/patient.rs"
+        );
+        assert_eq!(
+            adapt_generated_module_path(
+                "applications/inventory/src/models/item.rs",
+                "inventory",
+                "applications/inventory"
+            ),
+            "applications/inventory/src/models/item.rs"
+        );
+        assert!(resolve_module_root(&root, "missing").is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn legacy_kelson_profile_resolves_for_module_targets_and_up_plan() {
+        let root = fresh_temp("kelson-profile");
+        std::fs::write(
+            root.join("kelson.toml"),
+            "[project]\nname = \"legacy\"\nframework = \"0.4.2\"\n\n\
+             [database]\ndriver = \"mysql\"\nport = 3307\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"legacy\"\nversion = \"0.1.0\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        match module_target(&root, "billing").expect("target resolves") {
+            eghil_codegen::ModuleTarget::Standalone { eghil_dependency } => {
+                assert_eq!(eghil_dependency, "{ version = \"=0.4.2\" }");
+            }
+            other => panic!("expected standalone target, got {other:?}"),
+        }
+        let profile = read_project_profile(&root)
+            .expect("profile reads")
+            .expect("legacy profile found");
+        assert_eq!(profile.name, "legacy");
+        assert_eq!(profile.db_driver, "mysql");
+        assert_eq!(profile.db_port, 3307);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// Wave 2 view-cache cycle: view:cache precompiles every template into

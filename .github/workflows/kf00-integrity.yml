@@ -41,3 +41,23 @@ jobs:
         run: mitts test --workspace --exclude xtask --all-features --locked
       - name: Run Clippy
         run: mitts clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  xtask-gates:
+    name: Repository gates and xtask tests
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.92.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install declared MSRV toolchain
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy --target wasm32-wasip1
+          rustup show active-toolchain
+      - name: Install mitts (the cargo-compatible build tool)
+        run: cargo install mitts --locked
+      - name: Architecture dependency rules
+        run: mitts run --locked -p xtask -- dep-rules
+      - name: Acceptance gate register
+        run: mitts run --locked -p xtask -- gates
+      - name: Run xtask tests
+        run: mitts test --locked -p xtask

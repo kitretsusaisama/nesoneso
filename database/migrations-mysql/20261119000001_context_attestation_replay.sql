@@ -1,0 +1,11 @@
+-- PostgreSQL-only feature mirror: the cluster-wide context attestation replay
+-- store (`eghil_context_replay_nonces`) and its guard (`PgContextReplayGuard`)
+-- are implemented against PostgreSQL only; production context verification
+-- requires a PostgreSQL URL. MySQL has no context replay store implementation,
+-- so no table is created here.
+--
+-- This file keeps the MySQL single-file migration stream aligned with
+-- database/migrations/20261119000001_context_attestation_replay.sql without
+-- pretending to enforce an anti-replay ledger the server cannot provide.
+-- Like the MySQL RLS mirrors, it is a valid, checksummed no-op.
+SELECT 1;

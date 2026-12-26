@@ -532,11 +532,21 @@ pub async fn wait_for_lock_release(
 ) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        let held: Option<i64> = sqlx::query_scalar("SELECT IS_USED_LOCK(?)")
+        let held: Option<i64> = match sqlx::query_scalar("SELECT IS_USED_LOCK(?)")
             .bind(MIGRATION_LOCK_NAME)
             .fetch_one(&mut *conn)
             .await
-            .unwrap_or(None);
+        {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    lock = MIGRATION_LOCK_NAME,
+                    "migration lock probe failed; not treating the lock as free"
+                );
+                return false;
+            }
+        };
         // IS_USED_LOCK returns NULL when the lock is free (no holder).
         if held.is_none() {
             return true;

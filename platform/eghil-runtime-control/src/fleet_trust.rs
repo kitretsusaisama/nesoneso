@@ -14,8 +14,9 @@ use eghil_contracts::{
     RuntimeFleetTrustAdminAuthorizer, RuntimeFleetTrustAdminContext, RuntimeFleetTrustLedger,
     RuntimeFleetTrustPolicy, RuntimeHostAttestationStatement, RuntimeHostIdentityEvidenceVerifier,
     RuntimeHostIdentityProof, RuntimeProviderEvidenceReceipt, RuntimeProviderIdentityStatement,
-    RuntimeVerifiedHostIdentity, KF20_HOST_ATTESTATION_SCHEMA, KF20_MIN_SERVING_PROTOCOL_VERSION,
-    KF20_PROVIDER_IDENTITY_SCHEMA, KF21_PROVIDER_IDENTITY_SCHEMA,
+    RuntimeVerifiedHostIdentity, KF20_MIN_SERVING_PROTOCOL_VERSION, KF20_PROVIDER_IDENTITY_SCHEMA,
+    is_kf20_provider_identity_schema, is_kf21_provider_identity_schema,
+    is_supported_host_attestation_schema, is_supported_provider_identity_schema,
 };
 use eghil_foundation::AppError;
 use eghil_integrity::signature::{sha256_hex, SignatureEnvelope, TrustPolicyMode, TrustRoot};
@@ -109,8 +110,7 @@ impl RuntimeHostIdentityEvidenceVerifier for PinnedProviderIdentityEvidenceVerif
                     "KF20 provider identity statement is not in canonical JSON form",
                 ));
             }
-            if (statement.schema != KF20_PROVIDER_IDENTITY_SCHEMA
-                && statement.schema != KF21_PROVIDER_IDENTITY_SCHEMA)
+            if !is_supported_provider_identity_schema(&statement.schema)
                 || statement.authority_key != expected_binding.authority_key
                 || statement.node_id != expected_binding.node_id
                 || statement.identity_epoch != expected_binding.identity_epoch
@@ -150,7 +150,7 @@ impl RuntimeHostIdentityEvidenceVerifier for PinnedProviderIdentityEvidenceVerif
             {
                 return Err(AppError::denied("KF20 provider identity statement is stale, expired or exceeds its five-minute lifetime"));
             }
-            let provider_evidence = if statement.schema == KF21_PROVIDER_IDENTITY_SCHEMA {
+            let provider_evidence = if is_kf21_provider_identity_schema(&statement.schema) {
                 let provider_id = statement
                     .provider_id
                     .as_ref()
@@ -181,7 +181,7 @@ impl RuntimeHostIdentityEvidenceVerifier for PinnedProviderIdentityEvidenceVerif
                     verifier_id: verifier_id.clone(),
                     verifier_version: verifier_version.clone(),
                 })
-            } else if statement.schema == KF20_PROVIDER_IDENTITY_SCHEMA {
+            } else if is_kf20_provider_identity_schema(&statement.schema) {
                 if statement.provider_id.is_some()
                     || statement.evidence_format.is_some()
                     || statement.evidence_sha256.is_some()
@@ -589,7 +589,7 @@ impl RuntimeFleetTrustManager {
         node_id: &str,
         now_ms: i64,
     ) -> Result<(), AppError> {
-        if s.schema != KF20_HOST_ATTESTATION_SCHEMA
+        if !is_supported_host_attestation_schema(&s.schema)
             || s.authority_key != authority_key
             || s.node_id != node_id
             || s.challenge_id != challenge.challenge_id

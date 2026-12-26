@@ -61,6 +61,39 @@ fn test_ssrf_guard_blocks_internal_and_cloud_metadata() {
     assert!(SsrfGuard::validate_url("https://api.github.com/repos").is_ok());
 }
 
+#[test]
+fn test_ssrf_guard_normalizes_numeric_hosts_and_rejects_ambiguous_urls() {
+    // Userinfo, malformed, and non-http URLs are rejected.
+    assert!(SsrfGuard::validate_url("https://user:pass@api.stripe.com/v1").is_err());
+    assert!(SsrfGuard::validate_url("http:///etc/passwd").is_err());
+    assert!(SsrfGuard::validate_url("ftp://api.stripe.com/file").is_err());
+    assert!(SsrfGuard::validate_url("http://api.stripe.com:99999/").is_err());
+    assert!(SsrfGuard::validate_url("http://api.stripe.com\\@127.0.0.1/").is_err());
+    assert!(SsrfGuard::validate_url("http://exa mple.com/").is_err());
+
+    // Numeric IPv4 aliases resolve to loopback/private and must be blocked.
+    for url in [
+        "http://2130706433/",
+        "http://0x7f000001/",
+        "http://0177.0.0.1/",
+        "http://127.1/",
+        "http://127.0.0.1./",
+        "http://[::ffff:127.0.0.1]/",
+        "http://localhost./",
+        "http://169.254.169.254.nip.io@example.com/",
+    ] {
+        assert!(
+            SsrfGuard::validate_url(url).is_err(),
+            "SSRF URL must be rejected: {url}"
+        );
+    }
+
+    // Malformed numeric host fails closed instead of becoming a DNS name.
+    assert!(SsrfGuard::validate_url("http://999.1.1.1/").is_err());
+    // Public hosts with ports and trailing FQDN dots remain valid.
+    assert!(SsrfGuard::validate_url("https://api.stripe.com.:443/v1").is_ok());
+}
+
 #[tokio::test]
 async fn test_connector_secret_resolution_and_dispatch() {
     let secret_resolver = Arc::new(InMemorySecretResolver::new());

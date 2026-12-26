@@ -556,11 +556,12 @@ impl InMemoryOutboxStore {
                     DeliveryStatus::Pending | DeliveryStatus::Retrying => {
                         record.available_at_epoch_ms <= now_epoch_ms
                     }
-                    DeliveryStatus::Leased => record
-                        .lease_expires_at_epoch_ms
-                        .map(|expiry| expiry <= now_epoch_ms)
-                        .unwrap_or(true),
-                    DeliveryStatus::Indeterminate
+                    // An expired Leased row may already have reached the broker:
+                    // expiry proves ownership loss, not non-delivery. It must go
+                    // through recover_expired_leases -> Indeterminate and
+                    // reconciliation fencing, never a direct delivery claim.
+                    DeliveryStatus::Leased
+                    | DeliveryStatus::Indeterminate
                     | DeliveryStatus::Published
                     | DeliveryStatus::DeadLetter => false,
                 };

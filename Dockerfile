@@ -11,7 +11,7 @@
 # ---- Build stage ----
 # The Rust version MUST match rust-toolchain.toml: the workspace is pinned,
 # and a different compiler is a different artifact.
-FROM rust:1.92-slim-bookworm AS builder
+FROM rust:1.92.0-slim-bookworm AS builder
 WORKDIR /app
 # Install build deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -21,7 +21,7 @@ COPY . .
 # Build with pinned env
 ENV CARGO_BUILD_JOBS=1
 ENV CARGO_INCREMENTAL=0
-RUN cargo build --release --package eghil-host-demo 2>&1 | tail -5
+RUN cargo build --release --locked --package eghil-host-demo
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim AS runtime
@@ -41,6 +41,16 @@ COPY --from=builder /app/config /app/config
 COPY --from=builder /app/packages.toml /app/packages.toml
 COPY --from=builder /app/examples /app/examples
 COPY --from=builder /app/tooling /app/tooling
+# Runtime data the shipped config points at: the migration set the dev config
+# runs at boot, the `resources/views` template root, and the `lang/` message
+# catalog.
+COPY --from=builder /app/database /app/database
+COPY --from=builder /app/resources /app/resources
+COPY --from=builder /app/lang /app/lang
+# Writable state root for the views cache, telemetry log, local disk and
+# activation journal. Create it and hand it to the runtime user before
+# dropping privileges.
+RUN mkdir -p /app/storage && chown -R eghil:eghil /app/storage
 # Non-root user
 USER eghil
 # The port the config listens on (config/dev.toml: `listen = 127.0.0.1:8180`).

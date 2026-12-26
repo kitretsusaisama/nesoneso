@@ -103,7 +103,10 @@ impl PgFencingAuthority {
         Self::verify_scope_context(tx, scope).await?;
         let result = sqlx::query(
             r#"UPDATE eghil_coordination_fence_counters
-               SET lease_expires_at = clock_timestamp() + ($3::bigint * INTERVAL '1 millisecond')
+               SET lease_expires_at = GREATEST(
+                       lease_expires_at,
+                       clock_timestamp() + ($3::bigint * INTERVAL '1 millisecond')
+                   )
                WHERE namespace = $1 AND last_epoch = $2
                  AND lease_expires_at > clock_timestamp()"#,
         )

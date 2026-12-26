@@ -156,6 +156,24 @@ impl PackageIndex {
             .map_err(|e| format!("package {}: {}: {e}", entry.name, path.display()))?;
         let manifest = ModuleManifest::from_toml(&raw)
             .map_err(|v| format!("package {}: {}: {}", entry.name, path.display(), v.message))?;
+        if manifest.name() != entry.name {
+            return Err(format!(
+                "package {}: {} declares module name {:?}, index says {:?}",
+                entry.name,
+                path.display(),
+                manifest.name(),
+                entry.name
+            ));
+        }
+        if manifest.module.version != entry.version {
+            return Err(format!(
+                "package {}: {} declares version {:?}, index says {:?}",
+                entry.name,
+                path.display(),
+                manifest.module.version,
+                entry.version
+            ));
+        }
         verify_package_attestation(root, &dir, &manifest)
             .map_err(|e| format!("package {}: {e}", entry.name))?;
         Ok(manifest)
@@ -924,7 +942,7 @@ mod tests {
         let mut index = PackageIndex::load(&root).unwrap();
         index.append(PackageEntry {
             name: "billing".into(),
-            version: "0.1.0".into(),
+            version: "0.2.0".into(),
             path: "packages/billing".into(),
         });
         index.save(&root).unwrap();
@@ -1237,5 +1255,25 @@ mod tests {
         std::fs::remove_dir_all(root.join("trust")).unwrap();
         let err = index.entry_manifest(&root, &index.package[0]).unwrap_err();
         assert!(err.contains(signature::NO_TRUST_ROOT), "{err}");
+    }
+
+    #[test]
+    fn package_manifest_identity_matches_the_index_entry() {
+        let root = temp_root("pkg-identity");
+        let dir = root.join("packages/billing");
+        write_manifest(&dir, "payments", "");
+        let mut index = PackageIndex::load(&root).unwrap();
+        index.append(PackageEntry {
+            name: "billing".into(),
+            version: "0.2.0".into(),
+            path: "packages/billing".into(),
+        });
+        let err = index.entry_manifest(&root, &index.package[0]).unwrap_err();
+        assert!(err.contains("declares module name"), "{err}");
+
+        write_manifest(&dir, "billing", "");
+        index.package[0].version = "0.3.0".into();
+        let err = index.entry_manifest(&root, &index.package[0]).unwrap_err();
+        assert!(err.contains("declares version"), "{err}");
     }
 }

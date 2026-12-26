@@ -884,16 +884,11 @@ pub(crate) fn clause_matches(text: &str, cite: &Cite, span: &str) -> Option<bool
 }
 
 /// The documents named to the gate one at a time: the ledger, in the words of
-/// this module's header.
+/// this module's header. The cleaned repository keeps only the live adopter
+/// docs; a listed document that is absent is skipped by [`ledger_subjects`].
 const LEDGER_FILES: &[&str] = &[
-    "docs/20-ARCHITECTURE-VERIFICATION.md",
-    "CHANGELOG.md",
-    "PUBLISHING.md",
-    "docs/CORRECTED-TARGET-ARCHITECTURE.md",
-    "docs/PENTEST-TENANT-ISOLATION.md",
-    // The remaining-work plan cites code, so it is held to the same rule: a
-    // plan that names a line must name the line that is there.
-    "docs/REMAINING-WORK-PLAN.md",
+    "README.md",
+    "tooling/eghil-cli/CLI-REFERENCE.md",
 ];
 
 /// Directories whose *whole* markdown is a ledger subject — ADR 0022 Â§6, the
@@ -911,6 +906,7 @@ const LEDGER_DIRS: &[&str] = &["conformance"];
 pub fn ledger_subjects(repo_root: &Path) -> Vec<String> {
     let mut out = LEDGER_FILES
         .iter()
+        .filter(|s| repo_root.join(s).is_file())
         .map(|s| (*s).to_string())
         .collect::<Vec<_>>();
     for dir in LEDGER_DIRS {
@@ -1434,13 +1430,10 @@ mod tests {
         // the existence of a rule it had stopped exercising.
         let root = crate::root_dir();
         let docs = ledger_subjects(root);
-        // The directory rule (ADR 0022 Â§6) is asserted rather than trusted: a
-        // subject set that quietly stopped including `conformance/**` would be
-        // an exemption wearing a constant.
+        assert!(!docs.is_empty(), "at least one current ledger document exists");
         assert!(
-            docs.iter()
-                .any(|d| d.contains("/conformance/") || d.starts_with("conformance/")),
-            "conformance markdown must be a ledger subject, got {docs:?}"
+            docs.iter().all(|d| root.join(d).is_file()),
+            "ledger_subjects must skip deleted documents, got {docs:?}"
         );
         let mut bad = Vec::new();
         for doc in &docs {
@@ -1454,5 +1447,25 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "citation gate failed:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn ledger_subjects_include_conformance_markdown_and_skip_absent_files() {
+        let root = temp_root("subjects");
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::fs::create_dir_all(root.join("conformance")).unwrap();
+        std::fs::write(root.join("conformance/note.md"), "# Note\n").unwrap();
+        let docs = ledger_subjects(&root);
+        assert!(docs.contains(&"README.md".to_string()), "{docs:?}");
+        assert!(
+            docs.contains(&"conformance/note.md".to_string()),
+            "conformance markdown must join the ledger set: {docs:?}"
+        );
+        assert!(
+            !docs.iter().any(|d| d.starts_with("docs/")),
+            "deleted docs must not be named: {docs:?}"
+        );
+        assert!(docs.iter().all(|d| root.join(d).is_file()), "{docs:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

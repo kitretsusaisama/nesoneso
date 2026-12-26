@@ -44,8 +44,13 @@ struct App {
 }
 
 fn app() -> App {
+    app_with(|_| {})
+}
+
+fn app_with(mutate: impl FnOnce(&mut eghil_demo::routes::AppState)) -> App {
     let dir = std::env::temp_dir().join(format!("eghil-ops-auth-{}", uuid::Uuid::now_v7()));
-    let (state, graph, _store) = eghil_demo::build_app_state(&dir, true, true);
+    let (mut state, graph, _store) = eghil_demo::build_app_state(&dir, true, true);
+    mutate(&mut state);
     let router = eghil_demo::routes::router(state.clone())
         .merge(eghil_demo::graph_routes::graph_router(state.clone(), &graph))
         .merge(eghil_demo::auth_routes::router(state.clone()));
@@ -312,6 +317,21 @@ async fn mnc_043_a_capability_in_another_tenant_does_not_open_this_sessions_plan
     grant(&app, principal, tenant, &["platform.ops.read"]);
     let opened = send(&app, get("/meta/boot", Some(&cookie))).await;
     assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+}
+
+#[tokio::test]
+async fn ops_meta_public_hatch_opens_ops_dashboard_for_anonymous_like_sibling_planes() {
+    let app = app_with(|state| state.ops_meta_public = true);
+
+    for uri in ["/meta/boot", "/_dashboard", "/_dashboard/ops"] {
+        let reply = send(&app, get(uri, None)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "{uri}: the public hatch must open the plane without a session: {}",
+            reply.body
+        );
+    }
 }
 
 #[tokio::test]

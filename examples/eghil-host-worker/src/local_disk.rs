@@ -287,13 +287,28 @@ impl StoragePort for LocalDisk {
                     AppError::persistence(format!("cannot list {}: {e}", dir.display()))
                 })?;
                 let path = entry.path();
-                if path.is_dir() {
+                let metadata = std::fs::symlink_metadata(&path).map_err(|e| {
+                    AppError::persistence(format!("cannot inspect {}: {e}", path.display()))
+                })?;
+                if metadata.file_type().is_symlink() {
+                    // F-24: the walk must not follow links out of the disk root.
+                    continue;
+                }
+                if metadata.is_dir() {
+                    let resolved = std::fs::canonicalize(&path).map_err(|e| {
+                        AppError::persistence(format!("cannot resolve {}: {e}", path.display()))
+                    })?;
+                    if !resolved.starts_with(&self.root) {
+                        return Err(AppError::validation(
+                            "storage path must not traverse a link",
+                        ));
+                    }
                     stack.push(path);
                     continue;
                 }
-                let rel = path
-                    .strip_prefix(&self.root)
-                    .expect("listed path is under the disk root");
+                let rel = path.strip_prefix(&self.root).map_err(|_| {
+                    AppError::validation("listed storage path escapes the disk root")
+                })?;
                 let key = rel.to_string_lossy().replace('\\', "/");
                 let Some((bucket, key)) = key.split_once('/') else {
                     continue; // files directly under the root are not objects

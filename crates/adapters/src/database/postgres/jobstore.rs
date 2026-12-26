@@ -693,7 +693,10 @@ impl TenantJobStore for PgJobStore {
         block_on(async move {
             let renewed: Option<time::OffsetDateTime> = sqlx::query_scalar(
                 "UPDATE jobs_queue
-                 SET lease_expires_at = LEAST(clock_timestamp() + make_interval(secs => $5), deadline)
+                 SET lease_expires_at = GREATEST(
+                     lease_expires_at,
+                     LEAST(clock_timestamp() + make_interval(secs => $5), deadline)
+                 )
                  WHERE id = $1 AND tenant_id = $2 AND status = 'running'
                    AND claim_generation = $3 AND claimed_by = $4
                    AND lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp() AND deadline > clock_timestamp()

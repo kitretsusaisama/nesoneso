@@ -6,16 +6,22 @@
 //! - Bounded channel buffer capacity (`CHANNEL_CAPACITY = 256`) preventing slow consumer memory leaks.
 //! - Presence channel membership tracking.
 
+use crate::authorization::Permission;
 use kernel::error::{AppError, ErrorCategory};
 use kernel::identity::{PrincipalId, TenantId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as SyncRwLock};
 use std::time::SystemTime;
 use tokio::sync::{broadcast, RwLock};
 
 /// Standard buffer capacity for real-time channel fanout before slow consumers drop lagged frames.
 pub const CHANNEL_CAPACITY: usize = 256;
+
+/// Permission required to subscribe to platform-wide `global:*` channels.
+pub fn global_channel_permission() -> Permission {
+    Permission::new("realtime", "global")
+}
 
 /// Canonical channel namespace constructors.
 pub fn tenant_channel(tenant_id: TenantId, topic: &str) -> String {
@@ -59,6 +65,7 @@ impl RealtimeEvent {
 pub struct RealtimeHub {
     channels: Arc<RwLock<HashMap<String, broadcast::Sender<RealtimeEvent>>>>,
     presence_rooms: Arc<RwLock<HashMap<String, HashMap<PrincipalId, serde_json::Value>>>>,
+    platform_permissions: Arc<SyncRwLock<HashMap<PrincipalId, HashSet<Permission>>>>,
 }
 
 impl RealtimeHub {
@@ -66,7 +73,45 @@ impl RealtimeHub {
         Self {
             channels: Arc::new(RwLock::new(HashMap::new())),
             presence_rooms: Arc::new(RwLock::new(HashMap::new())),
+            platform_permissions: Arc::new(SyncRwLock::new(HashMap::new())),
         }
+    }
+
+    /// Grants an explicit platform permission to a principal. Global channels
+    /// remain denied by default until a matching `realtime:global` permission
+    /// (or an equivalent platform grant) is recorded here.
+    pub fn grant_platform_permission(&self, principal_id: PrincipalId, permission: Permission) {
+        let mut guard = self
+            .platform_permissions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entry(principal_id).or_default().insert(permission);
+    }
+
+    /// Revokes a previously granted platform permission.
+    pub fn revoke_platform_permission(&self, principal_id: &PrincipalId, permission: &Permission) {
+        let mut guard = self
+            .platform_permissions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(permissions) = guard.get_mut(principal_id) {
+            permissions.remove(permission);
+            if permissions.is_empty() {
+                guard.remove(principal_id);
+            }
+        }
+    }
+
+    /// Returns whether the principal holds an accepted platform global-channel permission.
+    pub fn has_platform_permission(&self, principal_id: &PrincipalId) -> bool {
+        let guard = self
+            .platform_permissions
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(principal_id)
+            .map(|permissions| permissions.iter().any(is_global_channel_permission))
+            .unwrap_or(false)
     }
 
     /// Verifies channel subscription authorization.
@@ -74,15 +119,15 @@ impl RealtimeHub {
     /// Rules:
     /// 1. `tenant:{id}:*` channels can ONLY be subscribed to by principals belonging to that tenant.
     /// 2. `presence:{id}:*` channels can ONLY be subscribed to by principals belonging to that tenant.
-    /// 3. `global:*` channels require explicit platform permission check.
+    /// 3. `global:*` channels require an explicit platform permission check and fail closed.
     pub fn authorize_subscription(
         &self,
         tenant_id: TenantId,
-        _principal_id: &PrincipalId,
+        principal_id: &PrincipalId,
         channel: &str,
     ) -> Result<(), AppError> {
         let parts: Vec<&str> = channel.split(':').collect();
-        if parts.is_empty() {
+        if parts.is_empty() || parts[0].is_empty() {
             return Err(AppError::validation("Channel name cannot be empty"));
         }
 
@@ -105,7 +150,24 @@ impl RealtimeHub {
                 }
                 Ok(())
             }
-            "global" => Ok(()),
+            "global" => {
+                if parts.len() < 2 || parts[1].is_empty() {
+                    return Err(AppError::validation(format!(
+                        "Malformed channel format: {channel}"
+                    )));
+                }
+                if principal_id.is_anonymous() || !self.has_platform_permission(principal_id) {
+                    return Err(AppError::new(
+                        "REALTIME_PLATFORM_FORBIDDEN",
+                        format!(
+                            "Principal {principal_id} lacks platform permission '{}' for global channel '{channel}'",
+                            global_channel_permission()
+                        ),
+                        ErrorCategory::Authorization,
+                    ));
+                }
+                Ok(())
+            }
             other => Err(AppError::validation(format!(
                 "Unsupported channel namespace: {other}"
             ))),
@@ -208,4 +270,17 @@ impl RealtimeHub {
             .map(|room| room.keys().cloned().collect())
             .unwrap_or_default()
     }
+}
+
+fn is_global_channel_permission(permission: &Permission) -> bool {
+    matches!(
+        permission.as_str(),
+        "realtime:global"
+            | "realtime:global:subscribe"
+            | "realtime:subscribe_global"
+            | "platform:realtime"
+            | "platform:global_channels"
+            | "platform:global:subscribe"
+            | "platform:realtime:global"
+    )
 }

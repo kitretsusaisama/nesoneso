@@ -34,8 +34,13 @@ fn make_nonce(prefix: &[u8; 8], index: u32) -> [u8; 12] {
 }
 
 fn make_chunk_aad(context: &[u8], index: u32, plain_len: u32, total: u64) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(context.len() + 16);
-    aad.extend_from_slice(b"EGHIL-KELSA-CHUNK\0");
+    let mut aad = Vec::with_capacity(context.len() + 24);
+    let domain: &[u8] = if context.starts_with(super::aad::LEGACY_AAD_DOMAIN) {
+        b"KELSON-KELSA-CHUNK\0"
+    } else {
+        b"EGHIL-KELSA-CHUNK\0"
+    };
+    aad.extend_from_slice(domain);
     aad.extend_from_slice(&(context.len() as u32).to_be_bytes());
     aad.extend_from_slice(context);
     aad.extend_from_slice(&index.to_be_bytes());

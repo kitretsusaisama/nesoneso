@@ -38,8 +38,21 @@ pub(crate) struct Renderer<'e> {
     out: String,
     /// @push content per stack name, emitted by @stack.
     stacks: BTreeMap<String, String>,
-    /// @once nodes already rendered this pass (keyed by node address).
-    once_seen: HashSet<usize>,
+    /// @once nodes already rendered this pass (keyed by template + AST path).
+    once_seen: HashSet<String>,
+    /// Stable template identities (name) for the nodes currently rendering;
+    /// the top of the stack namespaces @once keys.
+    template_stack: Vec<String>,
+    /// Component slot keys whose rendered HTML is already safe markup, with
+    /// the scope depth they were bound at; an unfiltered `{{ slot }}` /
+    /// `{{ title }}` at that exact depth emits them without a second round
+    /// of HTML escaping (a loop/include scope shadowing the name is not
+    /// trusted).
+    slot_safe: Vec<(usize, HashSet<String>)>,
+    /// Local binding names currently in scope (loop vars, error `message`,
+    /// include/component data keys), parallel to `scopes`; consumed by the
+    /// bound root-read check so locals stay readable.
+    local_scopes: Vec<Vec<String>>,
     /// Section definitions per name, child-most first (extends chains).
     sections: HashMap<String, Vec<Vec<Node>>>,
     /// Rendered section cache (a section renders once per pass).
@@ -68,6 +81,9 @@ impl<'e> Renderer<'e> {
             out: String::new(),
             stacks: BTreeMap::new(),
             once_seen: HashSet::new(),
+            template_stack: Vec::new(),
+            slot_safe: Vec::new(),
+            local_scopes: Vec::new(),
             sections: HashMap::new(),
             section_cache: HashMap::new(),
             current_parent: None,
@@ -87,16 +103,29 @@ impl<'e> Renderer<'e> {
         name: &str,
     ) -> Result<String, ViewError> {
         self.current_view = Some(name.to_string());
+        self.template_stack.push(name.to_string());
+        let result = self.render_template_inner(template, name);
+        self.template_stack.pop();
+        result
+    }
+
+    fn render_template_inner(
+        &mut self,
+        template: &Template,
+        name: &str,
+    ) -> Result<String, ViewError> {
         let mut chain: Vec<Template> = vec![template.clone()];
-        while let Some(parent_name) = &chain.last().unwrap().extends {
+        let mut chain_names: Vec<String> = vec![name.to_string()];
+        while let Some(parent_name) = chain.last().unwrap().extends.clone() {
             if chain.len() > MAX_DEPTH {
                 return Err(ViewError::new(
                     VIEW_RENDER,
                     "layout inheritance too deep (possible @extends cycle)",
                 ));
             }
-            let parent = self.engine.template(parent_name)?;
+            let parent = self.engine.template(&parent_name)?;
             chain.push(parent);
+            chain_names.push(parent_name);
         }
         // The binder: a template that declares a view model is checked
         // against that model's declaration for the WHOLE template, not
@@ -108,6 +137,11 @@ impl<'e> Renderer<'e> {
                 self.bind_vm(declaration.view.as_deref())?;
                 break;
             }
+        }
+        // C07/E1 at render time: a bound template (and every layout in its
+        // chain) may not read root context keys outside the reserved set.
+        for t in &chain {
+            self.enforce_bound_root_reads(&t.nodes, &[])?;
         }
         if chain.len() > 1 {
             self.layout_mode = true;
@@ -125,18 +159,52 @@ impl<'e> Renderer<'e> {
             }
             // Child passes render into scratch: content outside sections is
             // discarded (Blade semantics) but @push/@once side effects stay.
-            for t in chain[..chain.len() - 1].iter() {
+            for (index, t) in chain[..chain.len() - 1].iter().enumerate() {
                 let nodes = t.nodes.clone();
-                self.render_nodes(&nodes)?;
+                self.template_stack.push(chain_names[index].clone());
+                let result = self.render_nodes_at(&nodes, "");
+                self.template_stack.pop();
+                result?;
             }
             self.out.clear();
             let layout = chain.last().unwrap().clone();
-            self.render_nodes(&layout.nodes)?;
+            self.template_stack
+                .push(chain_names.last().unwrap().clone());
+            let result = self.render_nodes_at(&layout.nodes, "");
+            self.template_stack.pop();
+            result?;
         } else {
             let nodes = template.nodes.clone();
-            self.render_nodes(&nodes)?;
+            self.render_nodes_at(&nodes, "")?;
         }
         Ok(std::mem::take(&mut self.out))
+    }
+
+    /// Refuse root reads outside `vm.*`/reserved keys for any template
+    /// rendered while a view model is bound. `extra_locals` carries the
+    /// scope names the call site (include/component/section) injects.
+    fn enforce_bound_root_reads(
+        &self,
+        nodes: &[Node],
+        extra_locals: &[String],
+    ) -> Result<(), ViewError> {
+        if self.bound.is_none() {
+            return Ok(());
+        }
+        let mut locals = self.active_local_names();
+        locals.extend(extra_locals.iter().cloned());
+        let roots = crate::lint::root_reads_with_locals(nodes, &locals);
+        crate::lint::check_root_reads(
+            &roots,
+            self.bound_view.as_deref().unwrap_or("this view"),
+        )
+    }
+
+    fn active_local_names(&self) -> Vec<String> {
+        self.local_scopes
+            .iter()
+            .flat_map(|locals| locals.iter().cloned())
+            .collect()
     }
 
     /// Bind a view model: resolve the binding and turn the schema checks
@@ -271,6 +339,13 @@ impl<'e> Renderer<'e> {
         if let Some(Segment::Key(key)) = path.first() {
             for scope in self.scopes.iter().rev() {
                 if let Some(value) = scope.get(key) {
+                    // A bare scoped name is the binding itself; a traversal
+                    // below it goes through resolve_path. (An empty path is
+                    // deliberately None there so empty expressions cannot
+                    // resolve to the root object.)
+                    if path.len() == 1 {
+                        return value.clone();
+                    }
                     return resolve_path(value, &path[1..])
                         .cloned()
                         .unwrap_or(Value::Null);
@@ -407,7 +482,8 @@ impl<'e> Renderer<'e> {
                 for arg in args {
                     values.push(self.eval_operand(arg)?);
                 }
-                Ok(handler(&values, &self.root))
+                let context = self.effective_context();
+                Ok(handler(&values, &context))
             }
         }
     }
@@ -423,10 +499,13 @@ impl<'e> Renderer<'e> {
         Value::Object(map)
     }
 
-    /// Render nodes into a side buffer and return the captured output.
-    fn render_capture(&mut self, nodes: &[Node]) -> Result<String, ViewError> {
+    fn render_capture_at(
+        &mut self,
+        nodes: &[Node],
+        path: &str,
+    ) -> Result<String, ViewError> {
         let saved = std::mem::take(&mut self.out);
-        let result = self.render_nodes(nodes);
+        let result = self.render_nodes_at(nodes, path);
         let captured = std::mem::replace(&mut self.out, saved);
         result.map(|_| captured)
     }
@@ -452,19 +531,40 @@ impl<'e> Renderer<'e> {
             return Ok(String::new());
         };
         let saved_parent = self.current_parent.replace((name.to_string(), idx + 1));
-        let rendered = self.render_capture(&body)?;
+        let rendered = self.render_capture_at(&body, &format!("section:{name}:{idx}"))?;
         self.current_parent = saved_parent;
         Ok(rendered)
     }
 
-    // -------------------------------------------------------------- nodes
+    fn current_template_key(&self) -> &str {
+        self.template_stack
+            .last()
+            .map(String::as_str)
+            .unwrap_or("")
+    }
 
-    fn render_nodes(&mut self, nodes: &[Node]) -> Result<(), ViewError> {
-        'outer: for node in nodes {
+    fn render_nodes_at(&mut self, nodes: &[Node], path: &str) -> Result<(), ViewError> {
+        'outer: for (index, node) in nodes.iter().enumerate() {
+            let node_path = if path.is_empty() {
+                index.to_string()
+            } else {
+                format!("{path}.{index}")
+            };
+            let child_path = |label: &str| format!("{node_path}.{label}");
             match node {
                 Node::Text(text) => self.out.push_str(text),
                 Node::Echo(expr) => {
                     let value = self.eval_expr(expr)?;
+                    let trusted_slot = expr.literal.is_none()
+                        && expr.filters.is_empty()
+                        && matches!(expr.path.as_slice(), [Segment::Key(key)]
+                            if self.slot_safe.last().is_some_and(|(depth, set)| {
+                                *depth == self.scopes.len() && set.contains(key.as_str())
+                            }));
+                    if trusted_slot {
+                        self.out.push_str(&to_display(&value));
+                        continue;
+                    }
                     let is_context_escaped = expr
                         .filters
                         .iter()
@@ -480,46 +580,46 @@ impl<'e> Renderer<'e> {
                     self.out.push_str(&to_display(&value));
                 }
                 Node::If { branches, fallback } => {
-                    for (cond, body) in branches {
+                    for (branch_index, (cond, body)) in branches.iter().enumerate() {
                         if self.eval_cond(cond)? {
-                            self.render_nodes(body)?;
+                            self.render_nodes_at(body, &child_path(&format!("b{branch_index}")))?;
                             continue 'outer;
                         }
                     }
                     if let Some(fb) = fallback {
-                        self.render_nodes(fb)?;
+                        self.render_nodes_at(fb, &child_path("else"))?;
                     }
                 }
                 Node::Isset { path, body } => {
                     if !self.lookup_var(path)?.is_null() {
-                        self.render_nodes(body)?;
+                        self.render_nodes_at(body, &child_path("isset"))?;
                     }
                 }
                 Node::Empty { operand, body } => {
                     if is_empty_value(&self.eval_operand(operand)?) {
-                        self.render_nodes(body)?;
+                        self.render_nodes_at(body, &child_path("empty"))?;
                     }
                 }
                 Node::Auth { body, fallback } => {
                     let authed = is_truthy(&self.lookup(&[Segment::Key("_auth".into())]));
                     let branch = if authed {
-                        Some(body)
+                        Some((body, "auth"))
                     } else {
-                        fallback.as_ref()
+                        fallback.as_ref().map(|fb| (fb, "else"))
                     };
-                    if let Some(b) = branch {
-                        self.render_nodes(b)?;
+                    if let Some((b, label)) = branch {
+                        self.render_nodes_at(b, &child_path(label))?;
                     }
                 }
                 Node::Guest { body, fallback } => {
                     let authed = is_truthy(&self.lookup(&[Segment::Key("_auth".into())]));
                     let branch = if authed {
-                        fallback.as_ref()
+                        fallback.as_ref().map(|fb| (fb, "else"))
                     } else {
-                        Some(body)
+                        Some((body, "guest"))
                     };
-                    if let Some(b) = branch {
-                        self.render_nodes(b)?;
+                    if let Some((b, label)) = branch {
+                        self.render_nodes_at(b, &child_path(label))?;
                     }
                 }
                 Node::Env {
@@ -528,16 +628,24 @@ impl<'e> Renderer<'e> {
                     fallback,
                 } => {
                     let hit = self.engine.config().env == *name;
-                    let branch = if hit { Some(body) } else { fallback.as_ref() };
-                    if let Some(b) = branch {
-                        self.render_nodes(b)?;
+                    let branch = if hit {
+                        Some((body, "env"))
+                    } else {
+                        fallback.as_ref().map(|fb| (fb, "else"))
+                    };
+                    if let Some((b, label)) = branch {
+                        self.render_nodes_at(b, &child_path(label))?;
                     }
                 }
                 Node::Production { body, fallback } => {
                     let hit = self.engine.config().env == "production";
-                    let branch = if hit { Some(body) } else { fallback.as_ref() };
-                    if let Some(b) = branch {
-                        self.render_nodes(b)?;
+                    let branch = if hit {
+                        Some((body, "production"))
+                    } else {
+                        fallback.as_ref().map(|fb| (fb, "else"))
+                    };
+                    if let Some((b, label)) = branch {
+                        self.render_nodes_at(b, &child_path(label))?;
                     }
                 }
                 Node::ForEach {
@@ -563,7 +671,7 @@ impl<'e> Renderer<'e> {
                     }
                     if items.is_empty() {
                         if let Some(eb) = empty {
-                            self.render_nodes(eb)?;
+                            self.render_nodes_at(eb, &child_path("empty"))?;
                         }
                     } else {
                         let mut count = 0usize;
@@ -583,22 +691,28 @@ impl<'e> Renderer<'e> {
                             if let Some(k) = &vars.key {
                                 frame.insert(k.clone(), key);
                             }
+                            let mut names = vec![vars.item.clone()];
+                            if let Some(k) = &vars.key {
+                                names.push(k.clone());
+                            }
+                            self.local_scopes.push(names);
                             self.scopes.push(frame);
-                            let result = self.render_nodes(body);
+                            let result = self.render_nodes_at(body, &child_path("loop"));
                             self.scopes.pop();
+                            self.local_scopes.pop();
                             result?;
                         }
                     }
                 }
-                Node::For { spec, body } => self.render_for(spec, body)?,
+                Node::For { spec, body } => self.render_for(spec, body, &node_path)?,
                 Node::Once { body } => {
-                    let key = node as *const Node as usize;
+                    let key = format!("{}:{node_path}", self.current_template_key());
                     if self.once_seen.insert(key) {
-                        self.render_nodes(body)?;
+                        self.render_nodes_at(body, &child_path("once"))?;
                     }
                 }
                 Node::Push { stack, body } => {
-                    let captured = self.render_capture(body)?;
+                    let captured = self.render_capture_at(body, &child_path("push"))?;
                     self.stacks
                         .entry(stack.clone())
                         .or_default()
@@ -636,9 +750,11 @@ impl<'e> Renderer<'e> {
                     if !message.is_null() {
                         let mut frame = Map::new();
                         frame.insert("message".into(), message);
+                        self.local_scopes.push(vec!["message".to_string()]);
                         self.scopes.push(frame);
-                        let result = self.render_nodes(body);
+                        let result = self.render_nodes_at(body, &child_path("error"));
                         self.scopes.pop();
+                        self.local_scopes.pop();
                         result?;
                     }
                 }
@@ -722,9 +838,17 @@ impl<'e> Renderer<'e> {
                         ));
                     }
                     let mut ctx = self.effective_context();
-                    if let Some(obj) = ctx.as_object_mut() {
+                    let data_locals: Vec<String> = data.iter().map(|(k, _)| k.clone()).collect();
+                    let evaluated: Vec<(String, Value)> = {
+                        let mut values = Vec::with_capacity(data.len());
                         for (k, v) in data {
-                            obj.insert(k.clone(), self.eval_operand(v)?);
+                            values.push((k.clone(), self.eval_operand(v)?));
+                        }
+                        values
+                    };
+                    if let Some(obj) = ctx.as_object_mut() {
+                        for (k, v) in evaluated {
+                            obj.insert(k, v);
                         }
                     }
                     for hook in self.engine.hooks_for(name) {
@@ -733,11 +857,16 @@ impl<'e> Renderer<'e> {
                     let frame = ctx.as_object().cloned().unwrap_or_default();
                     let tpl = self.engine.template(name)?;
                     let nodes = tpl.nodes;
+                    self.enforce_bound_root_reads(&nodes, &data_locals)?;
+                    self.template_stack.push(name.clone());
+                    self.local_scopes.push(data_locals);
                     self.scopes.push(frame);
                     self.depth += 1;
-                    let result = self.render_nodes(&nodes);
+                    let result = self.render_nodes_at(&nodes, "");
                     self.depth -= 1;
                     self.scopes.pop();
+                    self.local_scopes.pop();
+                    self.template_stack.pop();
                     result?;
                 }
                 Node::Component {
@@ -753,16 +882,27 @@ impl<'e> Renderer<'e> {
                         ));
                     }
                     let mut ctx = self.effective_context();
-                    if let Some(obj) = ctx.as_object_mut() {
+                    let evaluated: Vec<(String, Value)> = {
+                        let mut values = Vec::with_capacity(data.len());
                         for (k, v) in data {
-                            obj.insert(k.clone(), self.eval_operand(v)?);
+                            values.push((k.clone(), self.eval_operand(v)?));
+                        }
+                        values
+                    };
+                    if let Some(obj) = ctx.as_object_mut() {
+                        for (k, v) in evaluated {
+                            obj.insert(k, v);
                         }
                     }
-                    let default_slot = self.render_capture(body)?;
+                    let default_slot =
+                        self.render_capture_at(body, &child_path("body"))?;
                     if let Some(obj) = ctx.as_object_mut() {
                         obj.insert("slot".into(), Value::String(default_slot));
-                        for (slot_name, slot_nodes) in slots {
-                            let rendered = self.render_capture(slot_nodes)?;
+                        for (slot_index, (slot_name, slot_nodes)) in slots.iter().enumerate() {
+                            let rendered = self.render_capture_at(
+                                slot_nodes,
+                                &child_path(&format!("slot{slot_index}")),
+                            )?;
                             obj.insert(slot_name.clone(), Value::String(rendered));
                         }
                     }
@@ -772,11 +912,24 @@ impl<'e> Renderer<'e> {
                     let frame = ctx.as_object().cloned().unwrap_or_default();
                     let tpl = self.engine.template(name)?;
                     let nodes = tpl.nodes;
+                    let mut locals: Vec<String> = data.iter().map(|(k, _)| k.clone()).collect();
+                    locals.push("slot".to_string());
+                    locals.extend(slots.iter().map(|(slot_name, _)| slot_name.clone()));
+                    self.enforce_bound_root_reads(&nodes, &locals)?;
+                    let mut safe_slots: HashSet<String> = HashSet::new();
+                    safe_slots.insert("slot".to_string());
+                    safe_slots.extend(slots.iter().map(|(slot_name, _)| slot_name.clone()));
+                    self.template_stack.push(name.clone());
+                    self.local_scopes.push(locals);
                     self.scopes.push(frame);
+                    self.slot_safe.push((self.scopes.len(), safe_slots));
                     self.depth += 1;
-                    let result = self.render_nodes(&nodes);
+                    let result = self.render_nodes_at(&nodes, "");
                     self.depth -= 1;
+                    self.slot_safe.pop();
                     self.scopes.pop();
+                    self.local_scopes.pop();
+                    self.template_stack.pop();
                     result?;
                 }
                 Node::Props { .. } => {
@@ -818,7 +971,12 @@ impl<'e> Renderer<'e> {
         Ok(out)
     }
 
-    fn render_for(&mut self, spec: &ForSpec, body: &[Node]) -> Result<(), ViewError> {
+    fn render_for(
+        &mut self,
+        spec: &ForSpec,
+        body: &[Node],
+        path: &str,
+    ) -> Result<(), ViewError> {
         match spec {
             ForSpec::Range { var, from, to } => {
                 let (Some(start), Some(end)) = (
@@ -839,9 +997,11 @@ impl<'e> Renderer<'e> {
                     }
                     let mut frame = Map::new();
                     frame.insert(var.clone(), num_value(i));
+                    self.local_scopes.push(vec![var.clone()]);
                     self.scopes.push(frame);
-                    let result = self.render_nodes(body);
+                    let result = self.render_nodes_at(body, &format!("{path}.loop"));
                     self.scopes.pop();
+                    self.local_scopes.pop();
                     result?;
                     i += 1.0;
                 }
@@ -876,9 +1036,11 @@ impl<'e> Renderer<'e> {
                     }
                     let mut frame = Map::new();
                     frame.insert(var.clone(), var_value);
+                    self.local_scopes.push(vec![var.clone()]);
                     self.scopes.push(frame);
-                    let result = self.render_nodes(body);
+                    let result = self.render_nodes_at(body, &format!("{path}.loop"));
                     self.scopes.pop();
+                    self.local_scopes.pop();
                     result?;
                     i += step;
                 }

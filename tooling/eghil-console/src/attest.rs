@@ -179,7 +179,8 @@ fn project_features(root: &Path) -> Vec<String> {
     features
 }
 
-/// What the project claims to enforce, read from `eghil.toml`.
+/// What the project claims to enforce, read from its profile (`eghil.toml`,
+/// or the legacy `kelson.toml` during the one-release window).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComplianceClaims {
     pub consent: bool,
@@ -189,62 +190,55 @@ pub struct ComplianceClaims {
 }
 
 /// The project profile file, preferring `eghil.toml` (ADR-0054 §3.1).
-///
-/// `eghil.toml` is what a project created before the rename carries. It is a
-/// file the *user* authored, so it resolves until the one-release window closes
-/// instead of failing the project outright.
 fn profile_path(root: &Path) -> Option<std::path::PathBuf> {
-    ["eghil.toml", "eghil.toml"]
-        .iter()
-        .map(|name| root.join(name))
-        .find(|candidate| candidate.is_file())
+    eghil_config::project_profile_path(root)
 }
 
-/// Read the project's compliance claims.
-pub fn read_claims(root: &Path) -> ComplianceClaims {
-    // ADR-0054 section 3.1: prefer eghil.toml, fall back to the eghil.toml a
-    // not-yet-upgraded project still carries. The console does not link the
-    // configuration crate (D-62 dependency budget), so the two-name probe lives
-    // here rather than in `eghil_configuration::project_profile_path`.
+/// Read the project's compliance claims. A profile that exists but cannot be
+/// read or parsed is an error so the audit fails closed: an unreadable claim
+/// must never look like "nothing was declared".
+pub fn read_claims(root: &Path) -> anyhow::Result<ComplianceClaims> {
     let Some(profile) = profile_path(root) else {
-        return ComplianceClaims {
+        return Ok(ComplianceClaims {
             consent: false,
             phi_read_audit: false,
             declared: false,
-        };
+        });
     };
-    let Ok(raw) = std::fs::read_to_string(&profile) else {
-        return ComplianceClaims {
-            consent: false,
-            phi_read_audit: false,
-            declared: false,
-        };
-    };
-    let Ok(doc) = raw.parse::<toml::Value>() else {
-        return ComplianceClaims {
-            consent: false,
-            phi_read_audit: false,
-            declared: false,
-        };
-    };
+    let raw = std::fs::read_to_string(&profile)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", profile.display()))?;
+    let doc = raw
+        .parse::<toml::Value>()
+        .map_err(|e| anyhow::anyhow!("cannot parse {}: {e}", profile.display()))?;
     let Some(compliance) = doc.get("compliance") else {
-        return ComplianceClaims {
+        return Ok(ComplianceClaims {
             consent: false,
             phi_read_audit: false,
             declared: false,
-        };
+        });
     };
-    ComplianceClaims {
-        consent: compliance
-            .get("consent")
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(false),
-        phi_read_audit: compliance
-            .get("phi-read-audit")
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(false),
+    let table = compliance.as_table().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}: [compliance] must be a table",
+            profile.display()
+        )
+    })?;
+    let flag = |key: &str| -> anyhow::Result<bool> {
+        match table.get(key) {
+            None => Ok(false),
+            Some(value) => value.as_bool().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{}: compliance.{key} must be a boolean",
+                    profile.display()
+                )
+            }),
+        }
+    };
+    Ok(ComplianceClaims {
+        consent: flag("consent")?,
+        phi_read_audit: flag("phi-read-audit")?,
         declared: true,
-    }
+    })
 }
 
 /// Audit the compliance wiring against the compiled graph.
@@ -395,6 +389,37 @@ name = "read"
                 .any(|finding| finding.code == "COMPLIANCE-AUDIT-OPT-OUT"),
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn claims_resolve_from_the_legacy_profile_and_fail_closed_when_malformed() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-attest-claims-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("kelson.toml"),
+            "[project]\nname = \"legacy\"\n\n[compliance]\nconsent = true\nphi-read-audit = true\n",
+        )
+        .unwrap();
+        let claims = read_claims(&root).expect("legacy profile reads");
+        assert!(claims.declared && claims.consent && claims.phi_read_audit);
+
+        std::fs::write(root.join("eghil.toml"), "[project\nbroken").unwrap();
+        assert!(
+            read_claims(&root).is_err(),
+            "a malformed profile must fail compliance closed"
+        );
+        std::fs::remove_file(root.join("eghil.toml")).unwrap();
+
+        std::fs::write(root.join("kelson.toml"), "[project]\nname = \"legacy\"\n\n[compliance]\nconsent = \"yes\"\n").unwrap();
+        assert!(
+            read_claims(&root).is_err(),
+            "a malformed compliance boolean must fail closed"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

@@ -2,17 +2,18 @@
 # Usage: docker compose -f docker-compose.test.yml up -d
 #        run tests, then: docker compose -f docker-compose.test.yml down -v
 #
-# CI runs the same two engines as service containers (see the
-# `platform-mysql` and `platform-postgres` jobs in the root workflow).
-# Redis is here because the cache/rate-limit/session drivers have adapters
-# and no CI service yet; a local run is the only way to exercise them.
+# CI runs the same two engines as service containers (see the `native-rust`
+# jobs in kf20-production-qualification.yml and
+# kf21-native-evidence-qualification.yml). Redis is here because the
+# cache/rate-limit/session drivers have adapters and no CI service yet; a
+# local run is the only way to exercise them.
 
 services:
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: eghil
-      POSTGRES_PASSWORD: eghil
+      POSTGRES_PASSWORD: eghil_dev_only
       POSTGRES_DB: eghil
     ports:
       - "5432:5432"
@@ -29,15 +30,18 @@ services:
 
   mysql:
     image: mysql:8.0
+    # The migration set creates SIGNAL triggers under binary logging; dev/test
+    # only allows them with this flag. Never carry it into production.
+    command: ["--log-bin-trust-function-creators=1"]
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: eghil_dev_only
       MYSQL_DATABASE: eghil
       MYSQL_USER: eghil
-      MYSQL_PASSWORD: eghil
+      MYSQL_PASSWORD: eghil_dev_only
     ports:
       - "3306:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -peghil_dev_only --silent"]
       interval: 10s
       timeout: 5s
       retries: 30

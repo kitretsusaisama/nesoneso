@@ -19,10 +19,10 @@ description = "Clinic appointments: book, cancel, list"
 # (absent/empty inputs = shape undeclared → gate skipped; the `_`-prefixed
 # injection namespace is never checked).
 book = { profile = "COMMAND", inputs = ["patient", "slot", "photo"] }
-cancel = { profile = "COMMAND", inputs = ["password"] }
+cancel = { profile = "COMMAND", inputs = ["id", "password"] }
 list = { profile = "READ", inputs = ["page"] }
 availability = { profile = "READ", inputs = ["date"] }
-show = { profile = "READ", inputs = [] }
+show = { profile = "READ", inputs = ["id"] }
 
 [dependencies]
 contracts = []

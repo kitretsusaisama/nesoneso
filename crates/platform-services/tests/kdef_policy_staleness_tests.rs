@@ -1,4 +1,4 @@
-//! KDEF Policy Engine Fuel Boundedness & Staleness Partition Tests (conformance/kdef-advanced-1000x-blueprint.md).
+//! KDEF Policy Engine Fuel Boundedness & Staleness Partition Tests.
 //!
 //! Verifies:
 //! - Domain 6 / KDEF-061: Recursive / Pathological ABAC Policy Fuel Depletion

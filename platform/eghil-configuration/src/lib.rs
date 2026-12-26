@@ -1202,19 +1202,19 @@ pub fn schema_violations(raw: &str) -> Vec<ConfigSchemaViolation> {
     out
 }
 
-    /// ADR-0054 §3.1: the project profile file, with a one-release fallback.
+/// ADR-0054 §3.1: the project profile file, with a one-release fallback.
 ///
-/// `eghil.toml` is the name; `eghil.toml` is what every project created before
-/// the rename carries, and it is a file the *user* authored and committed. The
-/// upgrader rewrites it, but a project that has not been upgraded must still
-/// boot, so the old name resolves here until the same one-release window the
-/// environment fallback uses closes.
+/// `eghil.toml` is the name; `kelson.toml` is what every project created
+/// before the rename carries, and it is a file the *user* authored and
+/// committed. The upgrader rewrites it, but a project that has not been
+/// upgraded must still boot, so the old name resolves here until the same
+/// one-release window the environment fallback uses closes.
 ///
 /// Returns the first of the two that exists, preferring the new name; `None`
 /// when the project has no profile at all (which several commands treat as
 /// "nothing declared" rather than an error).
 pub fn project_profile_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
-    for name in ["eghil.toml", "eghil.toml"] {
+    for name in ["eghil.toml", "kelson.toml"] {
         let candidate = root.join(name);
         if candidate.is_file() {
             return Some(candidate);
@@ -1244,6 +1244,46 @@ fn legacy_env_fallback(key: &str) -> Option<String> {
     None
 }
 
+fn process_env_lookup(key: &str) -> Option<String> {
+    std::env::var(key).ok().or_else(|| legacy_env_fallback(key))
+}
+
+fn dotenv_env_lookup(map: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    map.get(key).cloned().or_else(|| {
+        let suffix = key.strip_prefix("EGHIL_")?;
+        for legacy in ["KEEL_", "KELSON_"] {
+            if let Some(value) = map.get(&format!("{legacy}{suffix}")) {
+                return Some(value.clone());
+            }
+        }
+        None
+    })
+}
+
+/// Process environment wins over dotenv for the same setting (even when the
+/// process spelling is legacy); within a layer, the new name wins over legacy.
+fn layered_env_lookup(map: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    process_env_lookup(key).or_else(|| dotenv_env_lookup(map, key))
+}
+
+fn configured_env_name(raw: &str) -> Option<String> {
+    let value: toml::Value = toml::from_str(raw).ok()?;
+    value
+        .get("app")?
+        .get("env")?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn apply_config_layers(
+    config_path: &std::path::Path,
+    selected_profile: Option<&str>,
+    file_raw: String,
+) -> Result<String, AppError> {
+    let defaults = package_defaults::defaults_for(config_path)?;
+    profile::apply_with_defaults(config_path, selected_profile, file_raw, defaults.as_ref())
+}
+
 
 impl PlatformConfig {
     /// Layered load: defaults <- package `[config]` <- published copy <-
@@ -1254,50 +1294,97 @@ impl PlatformConfig {
     /// `config/packages/<name>.toml` copy (Wave 8 B-24/B-25), and fill only
     /// keys the config file omits.
 pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
-        let app_env_hint = std::env::var("APP_ENV")
-            .or_else(|_| std::env::var("EGHIL_APP_ENV"))
-            .unwrap_or_else(|_| "dev".to_string());
+        let file_raw = match path {
+            Some(p) => Some(std::fs::read_to_string(p).map_err(|e| {
+                AppError::validation(format!("config read {}: {e}", p.display()))
+            })?),
+            None => None,
+        };
+        let process_profile =
+            profile::selected_from_env(process_env_lookup(profile::PROFILE_ENV));
+        // Layer file/package/profile once before dotenv so ARC-008 can see a
+        // config-file or profile environment such as prod before reading `.env`.
+        let pre_layered = match (path, file_raw.as_ref()) {
+            (Some(p), Some(raw)) => {
+                Some(apply_config_layers(p, process_profile.as_deref(), raw.clone())?)
+            }
+            _ => None,
+        };
+        let mut env_hints = Vec::new();
+        if let Some(value) = process_env_lookup("EGHIL_APP_ENV") {
+            env_hints.push(value);
+        }
+        if let Ok(value) = std::env::var("APP_ENV") {
+            env_hints.push(value);
+        }
+        if let Some(raw) = pre_layered.as_deref() {
+            if let Some(value) = configured_env_name(raw) {
+                env_hints.push(value);
+            }
+        }
+        let dotenv_allowed = path.is_some()
+            && env_hints
+                .iter()
+                .all(|name| dotenv::should_autoload_dotenv(name, false));
         let mut dotenv_overlay = BTreeMap::new();
-        if let Some(p) = path {
-            if dotenv::should_autoload_dotenv(&app_env_hint, false) {
-                dotenv_overlay.extend(dotenv::load_dotenv_map(
-                    &dotenv::config_dir_of(p).join(".env"),
-                )?);
+        if dotenv_allowed {
+            let p = path.expect("dotenv_allowed requires a config path");
+            dotenv_overlay = dotenv::load_dotenv_map(&dotenv::config_dir_of(p).join(".env"))?;
+            // A `.env` that declares a non-dev/test environment must not be
+            // auto-applied (ARC-008), even before the config file is parsed.
+            if let Some(raw_env) = dotenv_env_lookup(&dotenv_overlay, "EGHIL_APP_ENV") {
+                if !dotenv::should_autoload_dotenv(&raw_env, false) {
+                    return Err(AppError::validation(format!(
+                        ".env selects environment {raw_env:?}; refusing dotenv autoload outside dev/test"
+                    )));
+                }
             }
         }
         // The profile the environment selects. The READ happens here - the
         // one sanctioned place for it - and the profile module only
-        // interprets the value.
-        let selected_profile = profile::selected_from_env(
-            std::env::var(profile::PROFILE_ENV)
-                .ok()
-                .or_else(|| dotenv_overlay.get(profile::PROFILE_ENV).cloned()),
-        );
-        let mut cfg = match path {
-            Some(p) => {
-                let raw = std::fs::read_to_string(p).map_err(|e| {
-                    AppError::validation(format!("config read {}: {e}", p.display()))
-                })?;
-                // Wave 8 B-24: indexed packages may ship `[config]`
-                // defaults in their manifest; they merge UNDER this file
-                // before schema validation (the file always wins).
-                let raw = package_defaults::apply(p, raw)?;
-                // The profile layer sits between the package defaults and
-                // the file: the file wins over the profile, the profile over
-                // the package defaults. The name the environment selected
-                // wins over the file's own `app.profile`.
-                let raw = profile::apply_named(p, selected_profile.as_deref(), raw)?;
+        // interprets the value. Process env wins over `.env`; legacy spellings
+        // resolve inside both layers.
+        let selected_profile = process_profile.clone().or_else(|| {
+            profile::selected_from_env(dotenv_env_lookup(
+                &dotenv_overlay,
+                profile::PROFILE_ENV,
+            ))
+        });
+        let raw = match (path, file_raw.as_ref()) {
+            (Some(p), Some(raw)) => Some(if selected_profile == process_profile {
+                pre_layered
+                    .clone()
+                    .expect("pre-layered config exists when file_raw exists")
+            } else {
+                apply_config_layers(p, selected_profile.as_deref(), raw.clone())?
+            }),
+            _ => None,
+        };
+        // If a profile selected via `.env` raises the effective environment to
+        // prod/staging, do not apply `.env` values to it.
+        if !dotenv_overlay.is_empty() {
+            if let Some(raw) = raw.as_deref() {
+                if configured_env_name(raw)
+                    .is_some_and(|name| !dotenv::should_autoload_dotenv(&name, false))
+                {
+                    dotenv_overlay.clear();
+                }
+            }
+        }
+        let mut cfg = match raw.as_deref() {
+            Some(raw) => {
                 // Wave 4 Phase 5 (GRAPH-CONFIG-SCHEMA): unknown keys are
                 // refused here, fail-closed, before any typed accessor could
                 // silently ignore them. Every offender is reported (collect-
                 // all, like the graph gates), not just the first typo.
-                let violations = schema_violations(&raw);
+                let violations = schema_violations(raw);
                 if !violations.is_empty() {
                     return Err(AppError::validation(format!(
                         "{}: {} unknown key(s) in {}: {}",
                         CONFIG_SCHEMA_CODE,
                         violations.len(),
-                        p.display(),
+                        path.map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "<config>".to_string()),
                         violations
                             .iter()
                             .map(|v| v.key.as_str())
@@ -1305,36 +1392,40 @@ pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
                             .join(", ")
                     )));
                 }
-                toml::from_str(&raw).map_err(|e| {
-                    AppError::validation(format!("config parse {}: {e}", p.display()))
+                toml::from_str(raw).map_err(|e| {
+                    AppError::validation(format!(
+                        "config parse {}: {e}",
+                        path.map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "<config>".to_string())
+                    ))
                 })?
             }
             None => Self::default(),
         };
-        cfg.apply_env_with(|k| {
-            std::env::var(k)
-                .ok()
-                .or_else(|| dotenv_overlay.get(k).cloned())
-                .or_else(|| legacy_env_fallback(k))
-        });
+        cfg.apply_env_with(|k| layered_env_lookup(&dotenv_overlay, k));
         if let Some(p) = path {
-            if dotenv::should_autoload_dotenv(cfg.app.env.as_str(), false) {
+            if dotenv_allowed
+                && dotenv::should_autoload_dotenv(cfg.app.env.as_str(), false)
+            {
                 let env_specific = dotenv::load_dotenv_map(
                     &dotenv::config_dir_of(p).join(format!(".env.{}", cfg.app.env.as_str())),
                 )?;
+                if let Some(raw_env) = dotenv_env_lookup(&env_specific, "EGHIL_APP_ENV") {
+                    if !dotenv::should_autoload_dotenv(&raw_env, false) {
+                        return Err(AppError::validation(format!(
+                            ".env.{} selects environment {raw_env:?}; refusing dotenv autoload outside dev/test",
+                            cfg.app.env.as_str()
+                        )));
+                    }
+                }
                 dotenv_overlay.extend(env_specific);
-                cfg.apply_env_with(|k| {
-                    std::env::var(k)
-                        .ok()
-                        .or_else(|| dotenv_overlay.get(k).cloned())
-                        .or_else(|| legacy_env_fallback(k))
-                });
+                cfg.apply_env_with(|k| layered_env_lookup(&dotenv_overlay, k));
             }
         }
         // An unknown EGHIL_DATABASE_DRIVER is refused (fail-closed): a typo
-        // must not silently leave the driver on its default and open the
-        // wrong engine.
-        if let Ok(raw) = std::env::var("EGHIL_DATABASE_DRIVER") {
+        // through any layer (.env, process, legacy spelling) must not silently
+        // leave the driver on its default and open the wrong engine.
+        if let Some(raw) = layered_env_lookup(&dotenv_overlay, "EGHIL_DATABASE_DRIVER") {
             let normalized = raw.to_ascii_lowercase();
             if !matches!(
                 normalized.as_str(),
@@ -1404,34 +1495,29 @@ pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
             // The driver must be overridable by the environment like the URL
             // is: without it, a deployment that points `EGHIL_DATABASE_URL` at
             // MySQL still opens a Postgres pool and fails with an opaque
-            // database error. An unknown driver refuses the load
-            // (fail-closed), like the typed driver itself.
+            // database error. An unknown driver refuses the load (fail-closed)
+            // in `load`; `apply_env_with` is infallible, so an unknown value
+            // is left alone here and the remaining overrides still apply.
             let driver = match v.to_ascii_lowercase().as_str() {
                 "postgres" | "postgresql" | "pg" => Some(DatabaseDriver::Postgres),
                 "mysql" | "mariadb" => Some(DatabaseDriver::MySql),
-                // An unknown driver is refused by `load` (which returns a
-                // Result); `apply_env` is infallible, so the value is left
-                // alone here and the refusal happens one layer up.
                 _ => None,
             };
-            let Some(driver) = driver else {
-                // An unknown driver: `apply_env` is infallible, so the value
-                // is left alone here and `load` refuses it.
-                return;
-            };
-            match self.database.as_mut() {
-                Some(db) => db.driver = driver,
-                None => {
-                    self.database = Some(DatabaseSection {
-                        driver,
-                        conn: DatabaseConfig {
-                            url: String::new(),
-                            max_connections: default_max_conn(),
-                            run_migrations: true,
-                            required: false,
-                        },
-                        read_replica_url: None,
-                    });
+            if let Some(driver) = driver {
+                match self.database.as_mut() {
+                    Some(db) => db.driver = driver,
+                    None => {
+                        self.database = Some(DatabaseSection {
+                            driver,
+                            conn: DatabaseConfig {
+                                url: String::new(),
+                                max_connections: default_max_conn(),
+                                run_migrations: true,
+                                required: false,
+                            },
+                            read_replica_url: None,
+                        });
+                    }
                 }
             }
         }
@@ -1452,7 +1538,10 @@ pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
         }
         // P7.1.1c: resolve app key through SecretProvider (EnvProvider).
         let mut app_key_overlay = BTreeMap::new();
-        if let Some(v) = get("EGHIL_SECRET_APP_KEY").or_else(|| get(&["KEEL", "_APP_KEY"].concat()))
+        if let Some(v) = get("EGHIL_APP_KEY")
+            .or_else(|| get("EGHIL_SECRET_APP_KEY"))
+            .or_else(|| get("KEEL_APP_KEY"))
+            .or_else(|| get("KELSON_APP_KEY"))
         {
             app_key_overlay.insert("EGHIL_SECRET_APP_KEY".to_string(), v);
         }
@@ -1503,9 +1592,9 @@ pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
                     "prod boot refused: JWT active kid or previous-key ring is invalid",
                 ));
             }
-            if keys::is_placeholder(self.app.key.as_str()) {
+            if !keys::is_valid_app_key(self.app.key.as_str()) {
                 return Err(AppError::validation(
-                    "prod boot refused: app.key is empty or a dev placeholder (run: eghil key:generate)",
+                    "prod boot refused: app.key must be a non-placeholder base64: value decoding to 32 bytes (run: eghil key:generate)",
                 ));
             }
         }
@@ -1526,6 +1615,12 @@ pub fn load(path: Option<&std::path::Path>) -> Result<Self, AppError> {
         }
         if let Some(db) = masked.database.as_mut() {
             db.url = mask_url_password(&db.url);
+            if let Some(replica) = db.read_replica_url.as_mut() {
+                *replica = mask_url_password(replica);
+            }
+        }
+        if let Some(redis_url) = masked.cache.redis_url.as_mut() {
+            *redis_url = mask_url_password(redis_url);
         }
         // Wave 6 P1: SMTP credentials never render (config:show / config:dump).
         for mailer in masked.mail.mailers.values_mut() {
@@ -2007,6 +2102,9 @@ mod tests {
         );
         cfg.auth.jwt_issuer = "https://issuer.example.test".into();
         cfg.auth.jwt_audience = "eghil-api".into();
+        // A non-base64, short key is not valid production key material.
+        assert!(cfg.assert_secrets().is_err());
+        cfg.app.key = keys::generate_app_key();
         assert!(cfg.assert_secrets().is_ok());
         // placeholder app key is rejected in prod (item 18)
         cfg.app.key = keys::dev_placeholder_key().to_string();
@@ -2179,7 +2277,7 @@ mod phase5_config_schema_tests {
             required: false,
         })
         .expect("database serializes");
-        let sections: [(&str, serde_json::Value); 12] = [
+        let sections: [(&str, serde_json::Value); 14] = [
             (
                 "app",
                 serde_json::to_value(AppConfig::default()).expect("app"),
@@ -2190,8 +2288,16 @@ mod phase5_config_schema_tests {
             ),
             ("database", database),
             (
+                "files",
+                serde_json::to_value(FilesSection::default()).expect("files"),
+            ),
+            (
                 "http",
                 serde_json::to_value(HttpSection::default()).expect("http"),
+            ),
+            (
+                "i18n",
+                serde_json::to_value(I18nSection::default()).expect("i18n"),
             ),
             (
                 "identity",
@@ -3303,5 +3409,198 @@ mod wave7_csrf_config_tests {
             vec!["files.quota_byt".to_string()],
             "a typo inside [files] still reports"
         );
+    }
+}
+
+#[cfg(test)]
+mod audit_regression_tests {
+    use super::*;
+
+    #[test]
+    fn app_key_env_prefers_new_name_and_accepts_legacy_names() {
+        let mut cfg = PlatformConfig::default();
+        cfg.apply_env_with(|key| {
+            (key == "EGHIL_APP_KEY").then(|| "base64:new-name".to_string())
+        });
+        assert_eq!(cfg.app.key, "base64:new-name");
+
+        let mut cfg = PlatformConfig::default();
+        cfg.apply_env_with(|key| {
+            (key == "EGHIL_SECRET_APP_KEY").then(|| "base64:secret-name".to_string())
+        });
+        assert_eq!(cfg.app.key, "base64:secret-name");
+
+        let mut legacy = std::collections::BTreeMap::new();
+        legacy.insert("KEEL_APP_KEY".to_string(), "base64:legacy".to_string());
+        assert_eq!(
+            dotenv_env_lookup(&legacy, "EGHIL_APP_KEY").as_deref(),
+            Some("base64:legacy")
+        );
+    }
+
+    #[test]
+    fn invalid_driver_does_not_suppress_later_env_overrides() {
+        let mut cfg = PlatformConfig::default();
+        cfg.apply_env_with(|key| match key {
+            "EGHIL_DATABASE_DRIVER" => Some("sqlite".to_string()),
+            "EGHIL_CACHE_REDIS_URL" => Some("redis://cache.example".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            cfg.cache.redis_url.as_deref(),
+            Some("redis://cache.example"),
+            "invalid driver is left alone, later overrides still apply"
+        );
+        assert_eq!(cfg.database_driver(), DatabaseDriver::Postgres);
+    }
+
+    #[test]
+    fn dotenv_prod_config_is_not_loaded_and_invalid_dotenv_driver_is_refused() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "eghil-config-audit-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let config_path = root.join("config").join("prod.toml");
+        let key = keys::generate_app_key();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[app]\nenv = \"prod\"\nkey = \"{key}\"\n\n[auth]\njwt_secret = \"01234567890123456789012345678901\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config").join(".env"),
+            "EGHIL_APP_LISTEN=127.0.0.1:65530 # must not be read in prod\n",
+        )
+        .unwrap();
+        let cfg = PlatformConfig::load(Some(&config_path)).expect("valid prod config");
+        assert_ne!(cfg.app.listen, "127.0.0.1:65530");
+
+        // A dev config with an invalid driver in .env is refused, not silently
+        // left on the default while later overrides apply.
+        let dev_path = root.join("config").join("bad-driver.toml");
+        std::fs::write(&dev_path, "[app]\nenv = \"dev\"\n").unwrap();
+        std::fs::write(
+            root.join("config").join(".env"),
+            "EGHIL_DATABASE_DRIVER=sqlite\nEGHIL_CACHE_REDIS_URL=redis://cache.example\n",
+        )
+        .unwrap();
+        let err = PlatformConfig::load(Some(&dev_path)).expect_err("unknown dotenv driver refused");
+        assert!(err.to_string().contains("EGHIL_DATABASE_DRIVER"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_wins_over_package_defaults_and_file_wins_over_profile() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "eghil-config-profile-pkg-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("config").join("profiles")).unwrap();
+        let pkg = root.join("packages").join("billing");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("module.toml"),
+            "[module]\nname = \"billing\"\nversion = \"0.2.0\"\napi = 1\n\n[config.limits]\ndefault_monthly_operations = 7\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages.toml"),
+            "[[package]]\nname = \"billing\"\nversion = \"0.2.0\"\npath = \"packages/billing\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config").join("profiles").join("saas.toml"),
+            "[limits]\ndefault_monthly_operations = 11\n",
+        )
+        .unwrap();
+        let config_path = root.join("config").join("test.toml");
+        std::fs::write(
+            &config_path,
+            "[app]\nenv = \"test\"\nprofile = \"saas\"\n",
+        )
+        .unwrap();
+        let cfg = PlatformConfig::load(Some(&config_path)).expect("loads");
+        assert_eq!(
+            cfg.limits.default_monthly_operations, 11,
+            "profile overrides package defaults"
+        );
+        std::fs::write(
+            &config_path,
+            "[app]\nenv = \"test\"\nprofile = \"saas\"\n\n[limits]\ndefault_monthly_operations = 42\n",
+        )
+        .unwrap();
+        let cfg = PlatformConfig::load(Some(&config_path)).expect("loads");
+        assert_eq!(
+            cfg.limits.default_monthly_operations, 42,
+            "config file overrides profile"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_profile_path_accepts_legacy_kelson_toml() {
+        let root = std::env::temp_dir().join(format!(
+            "eghil-config-profile-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kelson.toml"), "[app]\nname = \"legacy\"\n").unwrap();
+        assert_eq!(
+            project_profile_path(&root),
+            Some(root.join("kelson.toml"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn redacted_json_masks_read_replica_and_cache_urls() {
+        let mut cfg = PlatformConfig::default();
+        cfg.database = Some(DatabaseSection {
+            driver: DatabaseDriver::Postgres,
+            conn: DatabaseConfig {
+                url: "postgres://user:primary-password@db/primary".into(),
+                max_connections: 8,
+                run_migrations: true,
+                required: false,
+            },
+            read_replica_url: Some(
+                "postgres://user:replica-password@replica/primary".into(),
+            ),
+        });
+        cfg.cache.redis_url = Some("redis://:cache-password@cache:6379".into());
+        let redacted = cfg.redacted_json();
+        let text = redacted.to_string();
+        assert!(!text.contains("primary-password"));
+        assert!(!text.contains("replica-password"));
+        assert!(!text.contains("cache-password"));
+        assert_eq!(
+            redacted["database"]["read_replica_url"],
+            "postgres://user:[REDACTED]@replica/primary"
+        );
+        assert_eq!(redacted["cache"]["redis_url"], "redis://:[REDACTED]@cache:6379");
+    }
+
+    #[test]
+    fn dotenv_quoted_values_with_comments_parse_for_config() {
+        let pairs = crate::dotenv::parse_dotenv(
+            "EGHIL_APP_KEY=\"base64:example\" # inline\nEGHIL_CACHE_REDIS_URL='redis://cache:6379' # repo\n",
+        );
+        let map: std::collections::BTreeMap<_, _> = pairs.into_iter().collect();
+        assert_eq!(map["EGHIL_APP_KEY"], "base64:example");
+        assert_eq!(map["EGHIL_CACHE_REDIS_URL"], "redis://cache:6379");
     }
 }

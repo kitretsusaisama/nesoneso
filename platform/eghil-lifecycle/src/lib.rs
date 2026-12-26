@@ -693,8 +693,21 @@ impl LifecycleBoot {
         &self.clock
     }
 
+    /// Add a provider before the first boot attempt. Post-boot additions are
+    /// refused by [`Self::try_add_provider`] and ignored by this compatibility
+    /// wrapper; use [`Self::register_module`] after boot.
     pub fn add_provider(&mut self, provider: Box<dyn Provider>) {
+        let _ = self.try_add_provider(provider);
+    }
+
+    /// Fallible provider registration: providers may only be added before the
+    /// lifecycle is booted or stopped. The boot sequence freezes the set.
+    pub fn try_add_provider(&mut self, provider: Box<dyn Provider>) -> Result<(), BootError> {
+        if self.boot_attempted || self.booted || self.stopped {
+            return Err(BootError::AlreadyBooted);
+        }
         self.providers.push(provider);
+        Ok(())
     }
 
     /// register → dependency topo-sort → init → boot → readiness → FREEZE.
@@ -1761,5 +1774,23 @@ mod tests {
         assert!(matches!(error, BootError::DynamicPhaseRegression { .. }));
         assert_eq!(host.modules().state("late-foundation"), None);
         host.shutdown().await.expect("original providers shut down");
+    }
+
+    #[tokio::test]
+    async fn add_provider_is_refused_after_boot_and_stop() {
+        let mut host = LifecycleBoot::new();
+        host.boot().await.expect("empty host boots");
+        assert!(matches!(
+            host.try_add_provider(Box::new(FoundationDynamicProvider)),
+            Err(BootError::AlreadyBooted)
+        ));
+        // Compatibility wrapper must not push a provider after the freeze.
+        host.add_provider(Box::new(FoundationDynamicProvider));
+        assert_eq!(host.modules().state("late-foundation"), None);
+        host.shutdown().await.expect("host shuts down");
+        assert!(matches!(
+            host.try_add_provider(Box::new(FoundationDynamicProvider)),
+            Err(BootError::AlreadyBooted)
+        ));
     }
 }

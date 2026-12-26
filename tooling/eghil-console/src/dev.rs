@@ -21,7 +21,7 @@
 //! requests, and drain it only once the last pin lets go.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::workspace_root;
@@ -440,13 +440,20 @@ mod contract {
             let mut snapshot = state.active.clone();
             snapshot.generation = Generation::FIRST;
             let journal_root = dev_journal_root(&process_instance);
-            let activator = Activator::boot(
+            let mut activator = Activator::boot(
                 &journal_root,
                 Arc::new(snapshot),
                 ControlEpoch::FIRST,
                 process_instance.clone(),
             )
             .ok()?;
+            // A recovered process boots generation 1, which is still in the
+            // Activating state until readiness is acknowledged. Without this
+            // the first post-recovery activation is refused even though the
+            // recovered snapshot is already serving (DEV-07).
+            if let Ok(token) = activator.readiness_token() {
+                activator.mark_converged(&token).ok()?;
+            }
             Some((
                 Self {
                     process_instance,
@@ -836,26 +843,213 @@ fn record_units(
     Ok(waiting)
 }
 
+/// Where a module build reads its manifest and where its compiled guest must
+/// land. Module packages are excluded from the root workspace (ADR 0020), so a
+/// bare `-p <package>` cannot name them: the build goes through the crate's own
+/// manifest into the shared target dir, then copies the cdylib to the artifact
+/// path `packages.toml` indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModuleBuildPlan {
+    manifest: PathBuf,
+    output: PathBuf,
+    artifact: PathBuf,
+}
+
+fn resolve_module_build_plan(root: &Path, target: &str) -> Result<ModuleBuildPlan, String> {
+    let crate_dir = find_module_crate_dir(root, target).ok_or_else(|| {
+        format!(
+            "cannot locate the module crate for {target:?}: expected examples/app-<name>/Cargo.toml \
+             (or an applications/modules crate) whose [package].name is {target:?}"
+        )
+    })?;
+    let manifest = crate_dir.join("Cargo.toml");
+    let raw = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let parsed: toml::Value = raw
+        .parse()
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let package = parsed
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or(target);
+    let lib_name = parsed
+        .get("lib")
+        .and_then(|l| l.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| package.replace('-', "_"));
+    let output = root
+        .join("target")
+        .join("wasm32-wasip1")
+        .join("release")
+        .join(format!("{lib_name}.wasm"));
+
+    let index = eghil_registry::PackageIndex::load(root)?;
+    let mut artifact = None;
+    for entry in &index.wasm {
+        let manifest_path = eghil_registry::PackageIndex::resolve_path(root, &entry.manifest)
+            .map_err(|e| format!("wasm plugin {}: {e}", entry.name))?;
+        let artifact_path = eghil_registry::PackageIndex::resolve_path(root, &entry.path)
+            .map_err(|e| format!("wasm plugin {}: {e}", entry.name))?;
+        let manifests_here = manifest_path.parent().is_some_and(|dir| same_dir(dir, &crate_dir));
+        let artifact_here = artifact_path
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|dir| same_dir(dir, &crate_dir));
+        if manifests_here || artifact_here {
+            artifact = Some(artifact_path);
+            break;
+        }
+    }
+    let artifact = artifact.ok_or_else(|| {
+        format!(
+            "module {target:?} ({}) has no indexed [[wasm]] artifact path in packages.toml",
+            crate_dir.display()
+        )
+    })?;
+    Ok(ModuleBuildPlan {
+        manifest,
+        output,
+        artifact,
+    })
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+fn find_module_crate_dir(root: &Path, target: &str) -> Option<PathBuf> {
+    let target_path = Path::new(target);
+    let direct = if target_path.is_absolute() {
+        target_path.to_path_buf()
+    } else {
+        root.join(target_path)
+    };
+    if direct.join("Cargo.toml").is_file() {
+        return Some(direct);
+    }
+    if direct.is_file()
+        && direct
+            .file_name()
+            .is_some_and(|name| name == "Cargo.toml")
+    {
+        return direct.parent().map(Path::to_path_buf);
+    }
+    let derived = root.join("examples").join(format!("app-{target}"));
+    if derived.join("Cargo.toml").is_file() {
+        return Some(derived);
+    }
+    if let Some(stripped) = target.strip_prefix("eghil-mod-") {
+        let derived = root.join("examples").join(format!("app-{stripped}"));
+        if derived.join("Cargo.toml").is_file() {
+            return Some(derived);
+        }
+    }
+    for group in ["examples", "applications", "modules", "tooling"] {
+        let base = root.join(group);
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join("Cargo.toml").is_file())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let dir_name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if dir_name == target {
+                return Some(dir);
+            }
+            if let Some(name) = manifest_package_name(&dir.join("Cargo.toml")) {
+                if name == target {
+                    return Some(dir);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn manifest_package_name(manifest: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(manifest).ok()?;
+    let parsed: toml::Value = raw.parse().ok()?;
+    parsed
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+}
+
+fn copy_module_artifact(plan: &ModuleBuildPlan) -> Result<(), String> {
+    if let Some(parent) = plan.artifact.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("artifact dir {}: {e}", parent.display()))?;
+    }
+    std::fs::copy(&plan.output, &plan.artifact).map_err(|e| {
+        format!(
+            "copy {} -> {}: {e}",
+            plan.output.display(),
+            plan.artifact.display()
+        )
+    })?;
+    Ok(())
+}
+
 fn build_module(root: &Path, target: &str) -> bool {
-    println!("eghil dev: mitts build -p {target} --target wasm32-wasip1");
-    match std::process::Command::new("mitts")
+    let plan = match resolve_module_build_plan(root, target) {
+        Ok(plan) => plan,
+        Err(error) => {
+            println!("  activation result   module build plan refused: {error}");
+            return false;
+        }
+    };
+    println!(
+        "eghil dev: mitts build --release --target wasm32-wasip1 --manifest-path {}",
+        plan.manifest.display()
+    );
+    let build = std::process::Command::new("mitts")
         .arg("build")
         .arg("--quiet")
-        .arg("-p")
-        .arg(target)
+        .arg("--release")
         .arg("--target")
         .arg("wasm32-wasip1")
+        .arg("--manifest-path")
+        .arg(&plan.manifest)
+        .arg("--target-dir")
+        .arg(root.join("target"))
         .current_dir(root)
-        .status()
-    {
-        Ok(status) if status.success() => {
-            println!(
-                "  activation result   module artifact rebuilt; activate it with \
-                 POST /admin/modules/activate (operator token) — the host keeps \
-                 the old artifact until then"
-            );
-            true
-        }
+        .status();
+    match build {
+        Ok(status) if status.success() => match copy_module_artifact(&plan) {
+            Ok(()) => {
+                println!(
+                    "  activation result   module artifact rebuilt at {}; activate it with \
+                     POST /admin/modules/activate (operator token) — the host keeps \
+                     the old artifact until then",
+                    plan.artifact
+                        .strip_prefix(root)
+                        .unwrap_or(&plan.artifact)
+                        .display()
+                );
+                true
+            }
+            Err(error) => {
+                println!(
+                    "  activation result   module built but the artifact copy failed ({error}) — \
+                     the last known-good generation keeps serving"
+                );
+                false
+            }
+        },
         Ok(status) => {
             println!(
                 "  activation result   build failed ({status}) — the last known-good \
@@ -873,14 +1067,25 @@ fn build_module(root: &Path, target: &str) -> bool {
     }
 }
 
+fn host_package_id(target: &str) -> &str {
+    match target {
+        // The analyzer schedules the host by its shipped binary name; Cargo
+        // selects the package, whose id is the eghil-host-* workspace member.
+        "eghil-demo" => "eghil-host-demo",
+        "eghil-worker" => "eghil-host-worker",
+        other => other,
+    }
+}
+
 fn build_host(root: &Path, target: &str) -> bool {
-    println!("eghil dev: mitts build -p {target}");
+    let package = host_package_id(target);
+    println!("eghil dev: mitts build -p {package}");
     matches!(
         std::process::Command::new("mitts")
             .arg("build")
             .arg("--quiet")
             .arg("-p")
-            .arg(target)
+            .arg(package)
             .current_dir(root)
             .status(),
         Ok(status) if status.success()
@@ -1219,7 +1424,7 @@ mod tests {
             "examples/app-billing/src/refund.rs",
             "pub fn refund() {}\n",
         );
-        write(&root, "runtime/eghil-demo/src/lib.rs", "fn boot() {}\n");
+        write(&root, "examples/eghil-host-demo/src/lib.rs", "fn boot() {}\n");
         write(&root, "crates/foundation/core/src/lib.rs", "fn core() {}\n");
         write(&root, "config/dev.toml", "[app]\n");
         write(&root, "routes/api.toml", "[[route]]\n");
@@ -1227,7 +1432,7 @@ mod tests {
         write(&root, "target/debug/build/output.txt", "ignored\n");
         write(&root, "storage/framework/routes.json", "{}\n");
 
-        let kernel = classify(&root, "runtime/eghil-demo/src/lib.rs");
+        let kernel = classify(&root, "examples/eghil-host-demo/src/lib.rs");
         assert_eq!(kernel.class, ChangeClass::Kernel);
         let core = classify(&root, "crates/foundation/core/src/lib.rs");
         assert_eq!(core.class, ChangeClass::Kernel);
@@ -1251,7 +1456,7 @@ mod tests {
         assert_eq!(batch.build_targets, vec!["eghil-mod-billing"]);
         assert!(!batch.kernel_rebuild);
 
-        let kernel_batch = classify_batch(&root, &["runtime/eghil-demo/src/lib.rs".to_string()]);
+        let kernel_batch = classify_batch(&root, &["examples/eghil-host-demo/src/lib.rs".to_string()]);
         assert_eq!(kernel_batch.scope, BuildScope::Host);
         assert!(kernel_batch.kernel_rebuild, "the control case must rebuild");
 
@@ -1304,6 +1509,14 @@ mod tests {
             "the contract separates the listener request stream from state: {RESTART_SEMANTICS}"
         );
         assert!(RESTART_SEMANTICS.contains("content digest"));
+
+        // Recovery acknowledges the boot generation's readiness, so the
+        // recovered process can stage and activate its first post-recovery
+        // generation instead of failing with "awaiting readiness".
+        let generation = recovered
+            .activate(recovered.stage_config(&digest("config-after-recovery")))
+            .expect("a recovered runtime accepts its first activation");
+        assert_eq!(generation, 2, "post-recovery generation advances once");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1520,6 +1733,53 @@ mod tests {
         assert!(quiet.decisions.is_empty(), "{:?}", quiet.decisions);
         assert_eq!(quiet.build_targets(), Vec::<String>::new());
         assert!(quiet.reason.contains("every watched unit matches"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn host_build_maps_the_binary_name_to_the_workspace_package_id() {
+        assert_eq!(host_package_id("eghil-demo"), "eghil-host-demo");
+        assert_eq!(host_package_id("eghil-worker"), "eghil-host-worker");
+        assert_eq!(host_package_id("eghil-host-demo"), "eghil-host-demo");
+        assert_eq!(host_package_id("custom-host"), "custom-host");
+    }
+
+    #[test]
+    fn module_build_plan_uses_the_manifest_release_target_and_indexed_artifact() {
+        let root = fixture_root("module-plan");
+        write(
+            &root,
+            "examples/app-billing/Cargo.toml",
+            "[package]\nname = \"eghil-mod-billing\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"eghil_mod_billing\"\n",
+        );
+        write(
+            &root,
+            "examples/app-billing/module.toml",
+            "[module]\nname = \"billing\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            &root,
+            "packages.toml",
+            "[[wasm]]\nname = \"billing\"\nversion = \"0.1.0\"\n\
+             path = \"examples/app-billing/artifact/eghil_mod_billing.wasm\"\n\
+             manifest = \"examples/app-billing/module.toml\"\n",
+        );
+
+        let plan = resolve_module_build_plan(&root, "eghil-mod-billing").expect("plan resolves");
+        assert_eq!(plan.manifest, root.join("examples/app-billing/Cargo.toml"));
+        assert_eq!(
+            plan.output,
+            root.join("target/wasm32-wasip1/release/eghil_mod_billing.wasm")
+        );
+        assert_eq!(
+            plan.artifact,
+            root.join("examples/app-billing/artifact/eghil_mod_billing.wasm")
+        );
+
+        std::fs::create_dir_all(plan.output.parent().unwrap()).unwrap();
+        std::fs::write(&plan.output, b"wasm-bytes").unwrap();
+        copy_module_artifact(&plan).expect("artifact copies");
+        assert_eq!(std::fs::read(&plan.artifact).unwrap(), b"wasm-bytes");
         std::fs::remove_dir_all(&root).ok();
     }
 

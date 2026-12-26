@@ -83,6 +83,7 @@ pub fn generate(kind: &str, module: &str, name: &str) -> Result<(String, String)
         ));
     }
     validate_snake(name)?;
+    crate::validate_module_name(module)?;
     let (path, template): (String, &str) = match kind {
         "migration" => (
             format!("database/migrations/{name}.sql"),
@@ -206,15 +207,19 @@ CREATE TABLE IF NOT EXISTS __NAME__ (
 
 const SEEDER_TEMPLATE: &str = r##"//! Seeder: __NAME__. Register in the module seeder registry; keep it
 //! idempotent (guarded inserts / ON CONFLICT DO NOTHING).
+//!
+//! Needs the driver alias (`eghil-postgres = { workspace = true }` or the
+//! matching published crate) in this module's Cargo.toml.
 
-use eghil_postgres::{BoxFuture, PgPool, SeedReport};
+use eghil::eghil_foundation::{futures::BoxFuture, AppError};
+use eghil_postgres::database::postgres::{PgPool, SeedReport, Seeder};
 
 pub struct __TYPE__Seeder;
 
-impl eghil_postgres::Seeder for __TYPE__Seeder {
+impl Seeder<PgPool> for __TYPE__Seeder {
     fn name(&self) -> &str { "__NAME__" }
 
-    fn run<'a>(&'a self, _pool: &'a PgPool) -> BoxFuture<'a, Result<SeedReport, eghil_foundation::AppError>> {
+    fn run<'a>(&'a self, _pool: &'a PgPool) -> BoxFuture<'a, Result<SeedReport, AppError>> {
         Box::pin(async move { Ok(SeedReport::default()) })
     }
 }
@@ -225,6 +230,8 @@ const FACTORY_TEMPLATE: &str = r##"//! Factory: __TYPE__ fixtures (eghil-testkit
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use eghil::serde_json;
+use eghil::uuid;
 use eghil_testkit::{Factory, ModelFactory};
 
 /// Monotonic per-process sequence: generated defaults stay unique and
@@ -285,8 +292,8 @@ impl ModelFactory for __TYPE__Factory {
 const JOB_TEMPLATE: &str = r##"//! Durable job: __NAME__. Register a JobDef in the job registry and this
 //! handler in the worker registry (module needs the eghil-jobs dependency).
 
-use eghil_foundation::AppError;
-use eghil_jobs::{BoxFuture, DurableJob, JobHandler};
+use eghil::eghil_foundation::AppError;
+use eghil::eghil_jobs::{BoxFuture, DurableJob, JobHandler};
 
 pub struct __TYPE__Job;
 
@@ -295,7 +302,7 @@ impl JobHandler for __TYPE__Job {
 
     fn handle<'a>(&'a self, job: &'a DurableJob) -> BoxFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
-            tracing::info!(job_id = %job.id, "__NAME__ executed");
+            let _ = job;
             Ok(())
         })
     }
@@ -305,10 +312,14 @@ impl JobHandler for __TYPE__Job {
 const EVENT_TEMPLATE: &str = r##"//! Event: __NAME__. Declare it in module.toml [[events]] and queue it from
 //! an execution unit (post-commit dispatch, D-53).
 
+use eghil::serde::{Deserialize, Serialize};
+use eghil::uuid;
+
 pub const EVENT_NAME: &str = "__NAME__";
 
 /// Payload shape for __NAME__.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(crate = "eghil::serde")]
 pub struct __TYPE__Event {
     pub id: uuid::Uuid,
 }
@@ -317,15 +328,15 @@ pub struct __TYPE__Event {
 const LISTENER_TEMPLATE: &str = r##"//! Listener: reacts to events through the ListenerRegistry. Handlers must
 //! be idempotent (at-least-once delivery).
 
-use eghil_foundation::AppError;
-use eghil_event::{BoxFuture, ListenerHandler, OutboxEvent};
+use eghil::eghil_event::{BoxFuture, ListenerHandler, OutboxEvent};
+use eghil::eghil_foundation::AppError;
 
 pub struct __TYPE__Listener;
 
 impl ListenerHandler for __TYPE__Listener {
     fn handle(&self, event: &OutboxEvent) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            tracing::info!(event = %event.event, "__NAME__ handled");
+            let _ = event;
             Ok(())
         })
     }
@@ -335,9 +346,13 @@ impl ListenerHandler for __TYPE__Listener {
 const COMMAND_TEMPLATE: &str = r##"//! Command operation: __NAME__ (Interactive profile). Register an
 //! OperationHandler on the module command bus.
 
+use eghil::serde::{Deserialize, Serialize};
+use eghil::uuid;
+
 pub const OPERATION: &str = "__NAME__";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(crate = "eghil::serde")]
 pub struct __TYPE__Input {
     pub id: uuid::Uuid,
 }
@@ -346,9 +361,12 @@ pub struct __TYPE__Input {
 const QUERY_TEMPLATE: &str = r##"//! Query operation: __NAME__ (Read profile — mutations are rejected by the
 //! lineage guard).
 
+use eghil::serde::{Deserialize, Serialize};
+
 pub const OPERATION: &str = "__NAME__";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(crate = "eghil::serde")]
 pub struct __TYPE__Filter {
     pub page: u32,
     pub per_page: u32,
@@ -383,64 +401,69 @@ operation = "__NAME__.start"
 
 const MODEL_TEMPLATE: &str = r##"//! Model: __TYPE__ domain type + persistence row shape.
 
-use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
-use uuid::Uuid;
+use eghil::serde::{Deserialize, Serialize};
+use eghil::time::OffsetDateTime;
+use eghil::uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(crate = "eghil::serde")]
 pub struct __TYPE__ {
     pub id: Uuid,
-    #[serde(with = "time::serde::iso8601")]
+    #[serde(with = "eghil::time::serde::iso8601")]
     pub created_at: OffsetDateTime,
 }
 "##;
 
 const TEST_TEMPLATE: &str = r##"//! Test: __NAME__ — uses eghil-testkit (TestApp, fakes, factories).
 
-#[tokio::test]
-async fn __NAME___smoke() {
+#[test]
+fn __NAME___smoke() {
     // let app = TestApp::new(my_router()).acting_as("principal-test");
     // app.get("/api/v1/...").send().await.assert_status(200);
 }
 "##;
 
-const RESOURCE_TEMPLATE: &str = r##"//! Resource: API representation of __TYPE__ (eghil-http Resource trait).
+const RESOURCE_TEMPLATE: &str = r##"//! Resource: API representation of __TYPE__ (eghil-http HttpResource trait).
 
 /// The source type the resource renders.
 pub struct __TYPE__;
 
 pub struct __TYPE__Resource;
 
-impl eghil_http::Resource for __TYPE__Resource {
+impl eghil::eghil_http::HttpResource for __TYPE__Resource {
     type Source = __TYPE__;
 
-    fn from_source(_source: &Self::Source) -> serde_json::Value {
+    fn from_source(_source: &Self::Source) -> eghil::serde_json::Value {
         // Conditional fields: `.when(condition, key, value)` omits the key
         // entirely when the condition is false (Laravel `when` semantics);
         // `.when_some(key, option)` omits on None. Render lists through
-        // `eghil_http::ResourceCollection` (pagination meta passes through).
-        eghil_http::Fields::new()
+        // `eghil::eghil_http::ResourceCollection` (pagination meta passes through).
+        eghil::eghil_http::Fields::new()
             .field("type", "__NAME__")
             .into_value()
     }
 }
 "##;
 
-const REQUEST_TEMPLATE: &str = r##"//! Request: validated input contract for __NAME__. Rules run through
-//! eghil-validation before the operation sees the payload.
+const REQUEST_TEMPLATE: &str = r##"//! Request: validated input contract for __NAME__. Validate before the
+//! operation sees the payload; failures map onto the validation envelope.
 
-use eghil_validation::{Rule, Validator};
+use eghil::eghil_foundation::AppError;
+use eghil::serde_json::Value;
 
-pub fn __NAME___rules() -> Validator {
-    Validator::new().field("id", vec![Rule::Required])
+pub fn __NAME___validate(input: &Value) -> Result<(), AppError> {
+    if input.get("id").is_none_or(Value::is_null) {
+        return Err(AppError::validation("id is required"));
+    }
+    Ok(())
 }
 "##;
 
 const CONTROLLER_TEMPLATE: &str = r##"//! Controller: HTTP edge for __NAME__. Maps request -> operation dispatch
 //! -> envelope. Keep transport concerns out of the domain.
 
-pub async fn handle() -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "operation": "__NAME__" }))
+pub async fn handle() -> eghil::axum::Json<eghil::serde_json::Value> {
+    eghil::axum::Json(eghil::serde_json::json!({ "operation": "__NAME__" }))
 }
 "##;
 
@@ -448,16 +471,16 @@ const CAST_TEMPLATE: &str = r##"//! Cast: __NAME__ — wire value <-> stored val
 //! Register the cast on the model's field; transforms are pure JSON in,
 //! JSON out — no I/O, no wall-clock, no ambient state.
 
-use eghil_models::Cast;
+use eghil::eghil_models::Cast;
 
 pub struct __TYPE__Cast;
 
 impl Cast for __TYPE__Cast {
-    fn to_db(&self, wire: &serde_json::Value) -> Result<serde_json::Value, eghil_foundation::AppError> {
+    fn to_db(&self, wire: &eghil::serde_json::Value) -> Result<eghil::serde_json::Value, eghil::eghil_foundation::AppError> {
         Ok(wire.clone())
     }
 
-    fn from_db(&self, stored: &serde_json::Value) -> Result<serde_json::Value, eghil_foundation::AppError> {
+    fn from_db(&self, stored: &eghil::serde_json::Value) -> Result<eghil::serde_json::Value, eghil::eghil_foundation::AppError> {
         Ok(stored.clone())
     }
 }
@@ -522,13 +545,10 @@ impl std::fmt::Display for __TYPE__Error {
 
 impl From<__TYPE__Error> for AppError {
     fn from(err: __TYPE__Error) -> Self {
-        AppError::new(
-            __NAME___CODE,
-            ErrorCategory::Domain,
-            Severity::Medium,
-            Retryability::NotRetryable,
-            err.reason,
-        )
+        let mut error = AppError::new(__NAME___CODE, err.reason, ErrorCategory::Domain);
+        error.severity = Severity::Medium;
+        error.retryability = Retryability::NotRetryable;
+        error
     }
 }
 "##;
@@ -572,8 +592,8 @@ const NOTIFICATION_TEMPLATE: &str = r##"//! Notification: __TYPE__Notification �
 //! `Some("notifications.__NAME__".into())` from `template()` — `None`
 //! (until then) keeps the mail text-only.
 
-use eghil_notifications::{Mailable, NotificationDef};
-use serde_json::{json, Value};
+use eghil::eghil_notifications::{Mailable, NotificationDef};
+use eghil::serde_json::{json, Value};
 
 #[derive(Debug, Clone)]
 pub struct __TYPE__Notification {
@@ -645,13 +665,13 @@ const OBSERVER_TEMPLATE: &str = r##"//! Observer: __NAME__ — reacts to model e
 
 use std::sync::Arc;
 
-use eghil_models::{ModelEvent, ModelObserver};
+use eghil::eghil_models::{ModelEvent, ModelObserver};
 
 pub struct __TYPE__Observer;
 
 impl ModelObserver for __TYPE__Observer {
     fn on_model_event(&self, event: &ModelEvent) {
-        tracing::info!(model = %event.model, "observed __NAME__ model event");
+        let _ = event;
     }
 }
 
@@ -668,6 +688,7 @@ const RULE_TEMPLATE: &str = r##"//! Custom validation rule: __NAME__ — registe
 
 use std::sync::Arc;
 
+// Needs the eghil-validation dependency for custom-rule registration.
 use eghil_validation::{register_custom_rule, CustomRule};
 
 pub struct __TYPE__Rule;
@@ -676,8 +697,8 @@ impl CustomRule for __TYPE__Rule {
     fn check(
         &self,
         field: &str,
-        value: &serde_json::Value,
-        _input: &serde_json::Value,
+        value: &eghil::serde_json::Value,
+        _input: &eghil::serde_json::Value,
     ) -> Option<String> {
         // Some(message) FAILS the field; None passes. Start permissive and
         // tighten here (e.g. reject values outside an allowed set).
@@ -697,7 +718,7 @@ const SCOPE_TEMPLATE: &str = r##"//! Model scope: __NAME__ — a named query fil
 //! `.with_scope("__NAME__", __NAME___scope)`; named scopes and the global
 //! scope compose on reads.
 
-use eghil_models::FieldFilter;
+use eghil::eghil_models::FieldFilter;
 
 pub fn __NAME___scope(filters: Vec<FieldFilter>) -> Vec<FieldFilter> {
     // Narrow the read here (e.g. drop archived rows); returning the input
@@ -713,8 +734,8 @@ const JOB_MIDDLEWARE_TEMPLATE: &str = r##"//! Job middleware: __NAME__ — compo
 //! Delivery is at-least-once, so anything the middleware does must be
 //! idempotent.
 
-use eghil_foundation::AppError;
-use eghil_jobs::{BoxFuture, Control, DurableJob, JobMiddleware};
+use eghil::eghil_foundation::AppError;
+use eghil::eghil_jobs::{BoxFuture, Control, DurableJob, JobMiddleware};
 
 pub struct __TYPE__JobMiddleware;
 
@@ -725,7 +746,7 @@ impl JobMiddleware for __TYPE__JobMiddleware {
 
     fn before<'a>(&'a self, job: &'a DurableJob) -> BoxFuture<'a, Result<Control, AppError>> {
         Box::pin(async move {
-            tracing::debug!(job_id = %job.id, "__NAME__ middleware: before");
+            let _ = job;
             Ok(Control::Proceed)
         })
     }
@@ -736,7 +757,7 @@ impl JobMiddleware for __TYPE__JobMiddleware {
         _result: &'a Result<(), AppError>,
     ) -> BoxFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
-            tracing::debug!(job_id = %job.id, "__NAME__ middleware: after");
+            let _ = job;
             Ok(())
         })
     }
@@ -750,15 +771,12 @@ const MIDDLEWARE_TEMPLATE: &str = r##"//! Builtin-style middleware: __NAME__ —
 //! the builtin ids (auth, verified, confirmed, signed, throttle:*), and an
 //! unknown id refuses boot with GRAPH-MW-UNKNOWN.
 
-use axum::extract::Request;
-use axum::middleware::Next;
-use axum::response::Response;
+use eghil::axum::extract::Request;
+use eghil::axum::middleware::Next;
+use eghil::axum::response::Response;
 
 pub async fn __NAME___middleware(request: Request, next: Next) -> Response {
-    tracing::debug!(path = %request.uri().path(), "__NAME__ middleware: before");
-    let response = next.run(request).await;
-    tracing::debug!("__NAME__ middleware: after");
-    response
+    next.run(request).await
 }
 "##;
 
@@ -850,14 +868,14 @@ mod tests {
             path,
             "applications/demo/src/resources/sample_thing_resource.rs"
         );
-        assert!(content.contains("impl eghil_http::Resource for SampleThingResource"));
+        assert!(content.contains("impl eghil::eghil_http::HttpResource for SampleThingResource"));
         assert!(content.contains("type Source = SampleThing;"));
         assert!(content.contains(r#".field("type", "sample_thing")"#));
         // The struct-as-trait bug must not come back.
-        assert!(!content.contains("impl eghil_http::Resource<"));
+        assert!(!content.contains("HttpResource<"));
         // The impl compiles standalone: `from_source` is infallible Value
         // rendering with no todo!/unimplemented! (covered by the loop test).
-        assert!(content.contains("eghil_http::Fields::new()"));
+        assert!(content.contains("eghil::eghil_http::Fields::new()"));
     }
 
     /// Wave 5 Phase 9 (docs/19): kinds 15 -> 27 — every Wave 5 kind is

@@ -127,6 +127,13 @@ impl FleetGenerationCoordinator {
             .get_mut(environment_id)
             .ok_or(FleetGenerationError::EnvironmentNotFound(*environment_id))?;
 
+        if state.in_flight_leases > 0 {
+            return Err(FleetGenerationError::ActiveLeasesRemain {
+                generation_id: state.active_generation,
+                active_leases: state.in_flight_leases,
+            });
+        }
+
         let candidate = state.candidate_generation.take().ok_or_else(|| {
             FleetGenerationError::Storage("No candidate generation proposed for promotion".into())
         })?;

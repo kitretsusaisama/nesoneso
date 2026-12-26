@@ -69,6 +69,10 @@ pub struct Report {
     /// A growing baseline, not a failure — but reported so the absence is not
     /// silent either.
     pub skipped: Vec<String>,
+    /// Dependent validations that could not run on this tree (for example the
+    /// acceptance matrix was removed with the audit corpus). Reported so a
+    /// clean run does not imply the skipped check passed.
+    pub skipped_checks: Vec<String>,
 }
 
 impl Report {
@@ -82,15 +86,21 @@ impl Report {
         // invisible either: an unbaselined doc means this gate scanned less than
         // it claims to. Naming the count and the paths in the summary is the
         // difference between "nothing to report" and "not looked at".
-        if self.skipped.is_empty() {
-            base
-        } else {
-            format!(
-                "{base}; {} compliance surface(s) not yet baselined: {}",
+        let mut summary = base;
+        if !self.skipped.is_empty() {
+            summary = format!(
+                "{summary}; {} compliance surface(s) not yet baselined: {}",
                 self.skipped.len(),
                 self.skipped.join(", ")
-            )
+            );
         }
+        if !self.skipped_checks.is_empty() {
+            summary = format!(
+                "{summary}; skipped check(s): {}",
+                self.skipped_checks.join(", ")
+            );
+        }
+        summary
     }
 }
 
@@ -102,6 +112,7 @@ pub fn check(root: &Path) -> Report {
         references: 0,
         violations: Vec::new(),
         skipped: Vec::new(),
+        skipped_checks: Vec::new(),
     };
     let claims = match load(root, &mut report.violations) {
         Ok(claims) => claims,
@@ -125,6 +136,12 @@ pub fn check(root: &Path) -> Report {
     // not this one's, so claims only cross-check gate IDs when a register
     // actually parsed.
     let matrix = crate::gates::parse_matrix(root);
+    if matrix.is_err() && !root.join(crate::gates::MATRIX_FILE).is_file() {
+        report.skipped_checks.push(format!(
+            "gate-ID cross-check against {} skipped (matrix absent)",
+            crate::gates::MATRIX_FILE
+        ));
+    }
     let exceptions = crate::exceptions::load(root);
     let today = time::OffsetDateTime::now_utc().date();
     for claim in claims.values() {
@@ -505,6 +522,36 @@ mod tests {
             expires: expires.into(),
             gate: Some(gate_id.into()),
         }
+    }
+
+    #[test]
+    fn a_missing_matrix_skips_gate_checks_without_a_violation() {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil-claims-nomatrix-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CLAIM_FILE),
+            "[[claim]]\nid = \"open-one\"\nclause = \"C24\"\nstatement = \"pending\"\nstatus = \"open\"\nreason = \"not wired yet\"\n",
+        )
+        .unwrap();
+        let report = check(&dir);
+        assert!(
+            report.violations.is_empty(),
+            "missing matrix must not fail claims: {:?}",
+            report.violations
+        );
+        assert!(
+            report
+                .skipped_checks
+                .iter()
+                .any(|s| s.contains(crate::gates::MATRIX_FILE)),
+            "the skip must be reported: {:?}",
+            report.skipped_checks
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -541,57 +541,13 @@ impl ContextBuilder {
             id: ActorId::from_uuid(*principal.id.as_uuid()),
             mode: ActorMode::Own,
         });
-        if self.plane == SecurityPlane::Tenant && self.tenant.is_none() {
-            return Err(AppError::validation(
-                "tenant-plane execution requires a tenant context",
-            ));
-        }
-        if self.plane == SecurityPlane::Tenant {
-            let tenant_id = self.tenant.as_ref().expect("checked above").id;
-            if tenant_id.is_system() {
-                return Err(AppError::validation(
-                    "reserved system tenant cannot host tenant-plane execution",
-                ));
-            }
-            if self.ownership.entries.iter().any(|entry| {
-                entry.tenant_id != tenant_id
-                    || !valid_context_scope_path(&entry.owner_scope_path)
-                    || entry.resource_type.trim().is_empty()
-                    || entry.resource_type.len() > 128
-            }) {
-                return Err(AppError::validation(
-                    "ownership snapshot contains a cross-tenant or malformed resource reference",
-                ));
-            }
-            if let Some(scope) = self.scope.as_ref() {
-                let mut node_ids = BTreeSet::new();
-                let mut node_paths = BTreeSet::new();
-                let malformed_nodes = scope.nodes.len() > 4096
-                    || scope.nodes.iter().any(|node| {
-                        !valid_context_scope_path(&node.path)
-                            || !node_ids.insert(node.id.to_string())
-                            || !node_paths.insert(node.path.clone())
-                    });
-                if scope
-                    .tenant_id
-                    .is_some_and(|scope_tenant| scope_tenant != tenant_id)
-                    || (scope.tenant_id.is_none() && !scope.nodes.is_empty())
-                    || malformed_nodes
-                {
-                    return Err(AppError::validation(
-                        "tenant scope snapshot is unbound, cross-tenant or contains malformed/duplicate nodes",
-                    ));
-                }
-            }
-        }
-        if self.scope.is_none()
-            && self.plane == SecurityPlane::Tenant
-            && !self.profile.is_readonly()
-        {
-            return Err(AppError::validation(
-                "tenant-plane mutation requires a resolved scope snapshot",
-            ));
-        }
+        validate_context_authority(
+            self.plane,
+            self.tenant.as_ref(),
+            self.scope.as_ref(),
+            &self.ownership,
+            &self.profile,
+        )?;
         // Timezone: explicit override wins; otherwise derived from locale (S1).
         let timezone = self.timezone.unwrap_or_else(|| {
             TimeZone::parse(self.locale.timezone.clone()).unwrap_or_else(|_| TimeZone::utc())
@@ -636,6 +592,67 @@ fn valid_context_scope_path(path: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         })
+}
+
+/// Authority invariants shared by local construction and host-attestation
+/// verification: a tenant-plane context may not act as the system tenant or
+/// carry ownership/scope data belonging to another tenant.
+pub(crate) fn validate_context_authority(
+    plane: SecurityPlane,
+    tenant: Option<&TenantContext>,
+    scope: Option<&ScopeSnapshot>,
+    ownership: &OwnershipSnapshot,
+    profile: &ExecutionProfile,
+) -> Result<(), AppError> {
+    if plane == SecurityPlane::Tenant && tenant.is_none() {
+        return Err(AppError::validation(
+            "tenant-plane execution requires a tenant context",
+        ));
+    }
+    if plane == SecurityPlane::Tenant {
+        let tenant_id = tenant.as_ref().expect("checked above").id;
+        if tenant_id.is_system() {
+            return Err(AppError::validation(
+                "reserved system tenant cannot host tenant-plane execution",
+            ));
+        }
+        if ownership.entries.iter().any(|entry| {
+            entry.tenant_id != tenant_id
+                || !valid_context_scope_path(&entry.owner_scope_path)
+                || entry.resource_type.trim().is_empty()
+                || entry.resource_type.len() > 128
+        }) {
+            return Err(AppError::validation(
+                "ownership snapshot contains a cross-tenant or malformed resource reference",
+            ));
+        }
+        if let Some(scope) = scope {
+            let mut node_ids = BTreeSet::new();
+            let mut node_paths = BTreeSet::new();
+            let malformed_nodes = scope.nodes.len() > 4096
+                || scope.nodes.iter().any(|node| {
+                    !valid_context_scope_path(&node.path)
+                        || !node_ids.insert(node.id.to_string())
+                        || !node_paths.insert(node.path.clone())
+                });
+            if scope
+                .tenant_id
+                .is_some_and(|scope_tenant| scope_tenant != tenant_id)
+                || (scope.tenant_id.is_none() && !scope.nodes.is_empty())
+                || malformed_nodes
+            {
+                return Err(AppError::validation(
+                    "tenant scope snapshot is unbound, cross-tenant or contains malformed/duplicate nodes",
+                ));
+            }
+        }
+    }
+    if scope.is_none() && plane == SecurityPlane::Tenant && !profile.is_readonly() {
+        return Err(AppError::validation(
+            "tenant-plane mutation requires a resolved scope snapshot",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

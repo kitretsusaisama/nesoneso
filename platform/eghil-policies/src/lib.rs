@@ -78,10 +78,30 @@ impl AccessSnapshot {
     }
 
     pub fn scope_contains(&self, resource_owner_path: &str) -> bool {
-        self.scope_paths
-            .iter()
-            .any(|p| resource_owner_path == p || resource_owner_path.starts_with(&format!("{p}|")))
+        if !valid_scope_path(resource_owner_path) {
+            return false;
+        }
+        self.scope_paths.iter().any(|p| {
+            valid_scope_path(p)
+                && (resource_owner_path == p || resource_owner_path.starts_with(&format!("{p}|")))
+        })
     }
+}
+
+/// Canonical materialized scope path: bounded, `|`-separated ASCII segments
+/// with no traversal (`..`) or empty segments.
+fn valid_scope_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.split('|').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment.len() <= 64
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
 }
 
 /// Everything a single decision needs.
@@ -262,18 +282,22 @@ impl PolicyEngine {
         }
 
         if let Some(grant_paths) = snap.capability_condition_sets.get(input.capability) {
-            if !grant_paths.is_empty() {
-                let grant_path_satisfied = grant_paths.iter().any(|branch| {
-                    branch
-                        .iter()
-                        .all(|condition| condition_holds(condition, input.attributes))
-                });
-                if !grant_path_satisfied {
-                    return AuthzDecision::deny(
-                        "policy.grant-condition",
-                        format!("no active grant condition path allows {}", input.capability),
-                    );
-                }
+            if grant_paths.is_empty() {
+                return AuthzDecision::deny(
+                    "policy.grant-condition",
+                    format!("no active grant condition path allows {}", input.capability),
+                );
+            }
+            let grant_path_satisfied = grant_paths.iter().any(|branch| {
+                branch
+                    .iter()
+                    .all(|condition| condition_holds(condition, input.attributes))
+            });
+            if !grant_path_satisfied {
+                return AuthzDecision::deny(
+                    "policy.grant-condition",
+                    format!("no active grant condition path allows {}", input.capability),
+                );
             }
         }
 
@@ -338,7 +362,10 @@ fn condition_holds(cond: &Condition, attributes: Option<&serde_json::Value>) -> 
     let Some(attrs) = attributes else {
         return false;
     };
-    let Some(actual) = attrs.get(&cond.field) else {
+    let Some(actual) = attrs
+        .get(&cond.field)
+        .or_else(|| nested_attribute(attrs, &cond.field))
+    else {
         return false;
     };
     match cond.op {
@@ -354,6 +381,26 @@ fn condition_holds(cond: &Condition, attributes: Option<&serde_json::Value>) -> 
             .zip(as_f64(&cond.value))
             .is_some_and(|(a, b)| a >= b),
     }
+}
+
+/// Resolve a dotted condition field against nested attribute objects
+/// (`invoice.total` -> attrs["invoice"]["total"]) when no literal flat key
+/// exists.
+fn nested_attribute<'a>(
+    attributes: &'a serde_json::Value,
+    field: &str,
+) -> Option<&'a serde_json::Value> {
+    if !field.contains('.') {
+        return None;
+    }
+    let mut current = attributes;
+    for segment in field.split('.') {
+        if segment.is_empty() {
+            return None;
+        }
+        current = current.as_object()?.get(segment)?;
+    }
+    Some(current)
 }
 
 fn as_f64(v: &serde_json::Value) -> Option<f64> {
@@ -645,6 +692,37 @@ mod tests {
         assert_eq!(denied.via, "policy.scope");
     }
 
+    #[test]
+    fn scope_contains_rejects_noncanonical_paths() {
+        let (principal, tenant) = ids();
+        let engine = engine_with(principal, tenant, 0, &["invoice.post"], &["LE1"]);
+        assert!(
+            engine
+                .decide(&input(principal, tenant, "invoice.post", Some("LE1|LOC5")))
+                .allowed
+        );
+        for bad in [
+            "LE1|..|ADMIN",
+            "LE1|",
+            "LE1||LOC5",
+            "LE1|LOC/5",
+            "LE10",
+            " /LE1",
+        ] {
+            let denied = engine.decide(&input(principal, tenant, "invoice.post", Some(bad)));
+            assert!(!denied.allowed, "path {bad:?} must be rejected");
+            assert_eq!(denied.via, "policy.scope");
+        }
+        let bad_snapshot = engine_with(principal, tenant, 0, &["invoice.post"], &["LE1|.."]);
+        let denied = bad_snapshot.decide(&input(
+            principal,
+            tenant,
+            "invoice.post",
+            Some("LE1|LOC5"),
+        ));
+        assert!(!denied.allowed);
+    }
+
     /// **F-7 (the deep audit)**: the credential's narrowing is a CEILING.
     /// A personal access token may carry only a subset of the principal's
     /// capabilities (Sanctum's `abilities`), and a capability outside that
@@ -816,6 +894,36 @@ mod tests {
         // The engine emits `policy.stale-snapshot`; `policy.stale-revision` was
         // never a code path, only a name in this assertion and its doc.
         assert_eq!(d.via, "policy.stale-snapshot");
+    }
+
+    #[test]
+    fn empty_condition_branch_list_denies_and_dotted_attributes_resolve() {
+        let (principal, tenant) = ids();
+        let engine = engine_with(principal, tenant, 0, &["invoice.read"], &["LE1"]);
+        let mut snapshot = engine.snapshot(principal, tenant).unwrap();
+        snapshot
+            .capability_condition_sets
+            .insert("invoice.read".into(), vec![]);
+        engine.install_snapshot(snapshot);
+        let denied = engine.decide(&input(principal, tenant, "invoice.read", None));
+        assert!(!denied.allowed);
+        assert_eq!(denied.via, "policy.grant-condition");
+
+        let engine = engine_with(principal, tenant, 0, &["invoice.read"], &["LE1"]);
+        let mut snapshot = engine.snapshot(principal, tenant).unwrap();
+        snapshot.capability_condition_sets.insert(
+            "invoice.read".into(),
+            vec![vec![Condition {
+                field: "invoice.total".into(),
+                op: CondOp::Lte,
+                value: json!(100),
+            }]],
+        );
+        engine.install_snapshot(snapshot);
+        let attrs = json!({"invoice": {"total": 50}});
+        let mut allowed = input(principal, tenant, "invoice.read", None);
+        allowed.attributes = Some(&attrs);
+        assert!(engine.decide(&allowed).allowed);
     }
 
     #[test]

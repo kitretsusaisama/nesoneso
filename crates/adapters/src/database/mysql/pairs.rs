@@ -155,6 +155,13 @@ where
              updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
              CONSTRAINT chk_eghil_migration_adoption_state CHECK (state IN ('adopted', 'rolled_back', 'reapplied'))
          );
+         CREATE TABLE IF NOT EXISTS eghil_migration_steps (
+             migration VARCHAR(255) NOT NULL,
+             step INT NOT NULL,
+             checksum CHAR(16) NOT NULL,
+             applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+             PRIMARY KEY (migration, step)
+         );
          CREATE TABLE IF NOT EXISTS eghil_migration_attempts (
              id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
              migration VARCHAR(255) NOT NULL,
@@ -506,9 +513,30 @@ pub(super) async fn complete_up_attempt(
             "{migration}: migration attempt {attempt_id} was not in started state; refusing ledger publication"
         )));
     }
+    sqlx::query("DELETE FROM eghil_migration_steps WHERE migration = ?")
+        .bind(migration)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            AppError::persistence(format!("{migration}: migration steps clear: {error}"))
+        })?;
     tx.commit().await.map_err(|error| {
         AppError::persistence(format!("{migration}: migration ledger commit: {error}"))
     })?;
+    Ok(())
+}
+
+/// Execute a migration script statement by statement. Splitting first is
+/// required for files that carry mysql-client `DELIMITER` directives or
+/// stored-program bodies; sending the raw file to the server fails at the
+/// `DELIMITER` line.
+async fn execute_script(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+) -> Result<(), sqlx::Error> {
+    for statement in super::guarded::split_statements(sql) {
+        sqlx::raw_sql(&statement).execute(&mut *conn).await?;
+    }
     Ok(())
 }
 
@@ -528,6 +556,8 @@ where
         .acquire()
         .await
         .map_err(|e| AppError::persistence(format!("pair migrations: begin run: {e}")))?;
+    super::acquire_migration_lock(&mut *conn).await?;
+    let outcome: Result<Vec<String>, AppError> = async {
     let scanned = scan_pairs(root)?;
     install(&mut *conn).await?;
     verify_no_incomplete_attempts(&mut conn).await?;
@@ -550,7 +580,7 @@ where
     for pair in queued {
         let attempt_id =
             start_attempt(&mut conn, &pair.migration, "up", &pair.checksum_sha256).await?;
-        if let Err(error) = sqlx::raw_sql(&pair.up_sql).execute(&mut *conn).await {
+        if let Err(error) = execute_script(&mut conn, &pair.up_sql).await {
             let detail = format!("{error} ({NONTRANSACTIONAL_NOTE})");
             mark_attempt_failed(&mut conn, attempt_id, &detail).await;
             return Err(AppError::persistence(format!(
@@ -573,6 +603,11 @@ where
         done.push(pair.migration.clone());
     }
     Ok(done)
+    }.await;
+    let released = super::release_migration_lock(&mut *conn).await;
+    let names = outcome?;
+    released?;
+    Ok(names)
 }
 
 fn migration_version(name: &str) -> Result<i64, AppError> {
@@ -596,6 +631,8 @@ where
         .acquire()
         .await
         .map_err(|e| AppError::persistence(format!("pair migrations: begin rollback: {e}")))?;
+    super::acquire_migration_lock(&mut *conn).await?;
+    let outcome: Result<Vec<String>, AppError> = async {
     let scanned = scan_pairs(root)?;
     install(&mut *conn).await?;
     verify_no_incomplete_attempts(&mut conn).await?;
@@ -710,7 +747,7 @@ where
             )));
         }
         let attempt_id = start_attempt(&mut conn, &name, "down", &pair.checksum_sha256).await?;
-        if let Err(error) = sqlx::raw_sql(&pair.down_sql).execute(&mut *conn).await {
+        if let Err(error) = execute_script(&mut conn, &pair.down_sql).await {
             let detail = format!("{error} ({NONTRANSACTIONAL_NOTE})");
             mark_attempt_failed(&mut conn, attempt_id, &detail).await;
             return Err(AppError::persistence(format!("{name} (down): {detail}")));
@@ -719,16 +756,26 @@ where
             .begin()
             .await
             .map_err(|e| AppError::persistence(format!("{name} (down): ledger begin: {e}")))?;
-        sqlx::query(&format!("DELETE FROM {PAIRS_TABLE} WHERE migration = ?"))
+        let removed = sqlx::query(&format!("DELETE FROM {PAIRS_TABLE} WHERE migration = ?"))
             .bind(&name)
             .execute(&mut *record_tx)
             .await
             .map_err(|e| AppError::persistence(format!("{name} (down): record: {e}")))?;
+        if removed.rows_affected() != 1 {
+            return Err(AppError::persistence(format!(
+                "{name} (down): applied ledger row disappeared before rollback commit"
+            )));
+        }
         sqlx::query("DELETE FROM eghil_migration_checksums WHERE migration = ?")
             .bind(&name)
             .execute(&mut *record_tx)
             .await
             .map_err(|e| AppError::persistence(format!("{name} (down): checksum record: {e}")))?;
+        sqlx::query("DELETE FROM eghil_migration_steps WHERE migration = ?")
+            .bind(&name)
+            .execute(&mut *record_tx)
+            .await
+            .map_err(|e| AppError::persistence(format!("{name} (down): steps clear: {e}")))?;
         sqlx::query(
             "UPDATE eghil_migration_adoptions SET state = 'rolled_back', updated_at = CURRENT_TIMESTAMP(6) WHERE migration = ? AND state IN ('adopted', 'reapplied')",
         )
@@ -736,13 +783,18 @@ where
         .execute(&mut *record_tx)
         .await
         .map_err(|e| AppError::persistence(format!("{name} (down): adoption state: {e}")))?;
-        sqlx::query(
+        let completed = sqlx::query(
             "UPDATE eghil_migration_attempts SET state = 'completed', finished_at = CURRENT_TIMESTAMP(6) WHERE id = ? AND state = 'started'",
         )
         .bind(attempt_id)
         .execute(&mut *record_tx)
         .await
         .map_err(|e| AppError::persistence(format!("{name} (down): attempt completion: {e}")))?;
+        if completed.rows_affected() != 1 {
+            return Err(AppError::persistence(format!(
+                "{name} (down): migration attempt {attempt_id} was not in started state; refusing rollback ledger publication"
+            )));
+        }
         record_tx
             .commit()
             .await
@@ -750,6 +802,11 @@ where
         done.push(name);
     }
     Ok(done)
+    }.await;
+    let released = super::release_migration_lock(&mut *conn).await;
+    let names = outcome?;
+    released?;
+    Ok(names)
 }
 
 /// Revert every applied pair (`rollback` with the full-history sentinel).

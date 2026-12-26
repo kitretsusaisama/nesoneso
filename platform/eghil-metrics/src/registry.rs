@@ -2,11 +2,8 @@
 //! bounded label cardinality (overflow collapses to a hashed bucket, never
 //! unbounded unique series).
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-
-use moka::sync::Cache;
 
 /// Fixed latency histogram buckets in milliseconds.
 pub const DEFAULT_BUCKETS_MS: &[f64] = &[
@@ -38,9 +35,9 @@ pub struct MetricsRegistry {
     gauges: Mutex<BTreeMap<MetricKey, f64>>,
     histograms: Mutex<BTreeMap<String, HistogramState>>,
     bound_ms: Vec<f64>,
-    /// Known label-set signatures; overflow collapses to a hashed bucket.
-    label_sets: Cache<String, ()>,
-    known_sets: AtomicU64,
+    /// Known label-set signatures, bounded by `max_label_sets`; unseen sets
+    /// past the cap collapse into one overflow bucket.
+    label_sets: Mutex<BTreeSet<String>>,
     max_label_sets: u64,
 }
 
@@ -51,8 +48,7 @@ impl MetricsRegistry {
             gauges: Mutex::new(BTreeMap::new()),
             histograms: Mutex::new(BTreeMap::new()),
             bound_ms: DEFAULT_BUCKETS_MS.to_vec(),
-            label_sets: Cache::builder().max_capacity(max_label_sets).build(),
-            known_sets: AtomicU64::new(0),
+            label_sets: Mutex::new(BTreeSet::new()),
             max_label_sets,
         }
     }
@@ -63,19 +59,18 @@ impl MetricsRegistry {
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join(";");
-        if self.label_sets.get(&signature).is_some() {
+        let mut known = self.label_sets.lock().expect("label sets poisoned");
+        if known.contains(&signature) {
             return labels;
         }
-        let len = self.known_sets.load(Ordering::Relaxed);
-        if len >= self.max_label_sets {
+        if known.len() as u64 >= self.max_label_sets {
             // Cardinality overflow (§22): collapse all unseen label sets into
             // ONE overflow bucket so total series stay bounded.
             let mut collapsed = BTreeMap::new();
             collapsed.insert("__overflow__".into(), "collapsed".into());
             return collapsed;
         }
-        self.label_sets.insert(signature, ());
-        self.known_sets.fetch_add(1, Ordering::Relaxed);
+        known.insert(signature);
         labels
     }
 
@@ -199,5 +194,37 @@ mod tests {
             s.counters.len()
         );
         assert!(s.counters.len() <= 4);
+    }
+
+    #[test]
+    fn known_label_sets_are_recognized_at_cap_and_only_new_ones_overflow() {
+        let r = MetricsRegistry::new(2);
+        let label = |v: &str| {
+            let mut l = BTreeMap::new();
+            l.insert("user".to_string(), v.to_string());
+            l
+        };
+        r.inc("hits", label("u0"), 1.0);
+        r.inc("hits", label("u1"), 1.0);
+        r.inc("hits", label("u0"), 1.0);
+        r.inc("hits", label("u2"), 1.0);
+        let s = r.snapshot();
+        let value = |user: &str| {
+            s.counters
+                .iter()
+                .find(|(k, _)| k.labels.get("user").map(String::as_str) == Some(user))
+                .map(|(_, v)| *v)
+        };
+        assert_eq!(value("u0"), Some(2.0), "existing set stays real at cap");
+        assert_eq!(value("u1"), Some(1.0));
+        assert_eq!(
+            s.counters
+                .iter()
+                .find(|(k, _)| k.labels.contains_key("__overflow__"))
+                .map(|(_, v)| *v),
+            Some(1.0),
+            "only a genuinely new set past the cap overflows"
+        );
+        assert_eq!(s.counters.len(), 3);
     }
 }

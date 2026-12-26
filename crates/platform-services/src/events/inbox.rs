@@ -57,10 +57,16 @@ pub struct InboxRecord {
     pub response_payload: Option<serde_json::Value>,
 }
 
+#[derive(Default)]
+struct DurableInboxState {
+    records: HashMap<String, InboxRecord>,
+    in_progress: HashMap<String, ContentDigest>,
+}
+
 /// Enhanced durable consumer inbox with payload integrity verification.
 #[derive(Default, Clone)]
 pub struct DurableConsumerInbox {
-    records: Arc<RwLock<HashMap<String, InboxRecord>>>,
+    state: Arc<RwLock<DurableInboxState>>,
 }
 
 impl DurableConsumerInbox {
@@ -75,6 +81,10 @@ impl DurableConsumerInbox {
     /// Executes consumer handler with idempotent gate protection and payload digest verification.
     /// If identical duplicate arrives: returns `(SkippedDuplicate, cached_response)`.
     /// If duplicate with DIFFERENT payload arrives: returns `Err(InboxError::ConflictingDuplicate)`.
+    ///
+    /// The key is reserved atomically under the state lock before the handler
+    /// runs, preventing concurrent deliveries from executing twice. A failed
+    /// handler releases the reservation without recording completion.
     pub async fn execute_verified<F, Fut>(
         &self,
         consumer_name: &str,
@@ -90,10 +100,10 @@ impl DurableConsumerInbox {
         let key = Self::deduplication_key(consumer_name, event_id);
         let incoming_digest = ContentDigest::of_bytes(payload_bytes);
 
-        // 1. Check if already processed
+        // 1. Atomically check completion or in-flight work, then reserve.
         {
-            let guard = self.records.read().unwrap();
-            if let Some(record) = guard.get(&key) {
+            let mut guard = self.state.write().unwrap();
+            if let Some(record) = guard.records.get(&key) {
                 if record.payload_digest != incoming_digest {
                     return Err(InboxError::ConflictingDuplicate {
                         consumer_name: consumer_name.to_string(),
@@ -107,15 +117,37 @@ impl DurableConsumerInbox {
                     record.response_payload.clone(),
                 ));
             }
+            if let Some(pending_digest) = guard.in_progress.get(&key) {
+                if *pending_digest != incoming_digest {
+                    return Err(InboxError::ConflictingDuplicate {
+                        consumer_name: consumer_name.to_string(),
+                        event_id,
+                        recorded_digest: pending_digest.to_hex(),
+                        incoming_digest: incoming_digest.to_hex(),
+                    });
+                }
+                return Ok((ConsumerOutcome::SkippedDuplicate, None));
+            }
+            guard
+                .in_progress
+                .insert(key.clone(), incoming_digest.clone());
         }
 
-        // 2. Execute business handler
-        let response = handler().await.map_err(InboxError::HandlerFailed)?;
+        // 2. Execute business handler; release reservation on failure.
+        let response = match handler().await {
+            Ok(response) => response,
+            Err(error) => {
+                let mut guard = self.state.write().unwrap();
+                guard.in_progress.remove(&key);
+                return Err(InboxError::HandlerFailed(error));
+            }
+        };
 
-        // 3. Atomically record processed status and cached response
+        // 3. Atomically commit processed status and cached response.
         {
-            let mut guard = self.records.write().unwrap();
-            guard.insert(
+            let mut guard = self.state.write().unwrap();
+            guard.in_progress.remove(&key);
+            guard.records.insert(
                 key,
                 InboxRecord {
                     consumer_name: consumer_name.to_string(),
@@ -132,33 +164,38 @@ impl DurableConsumerInbox {
 
     pub fn is_processed(&self, consumer_name: &str, event_id: Uuid) -> bool {
         let key = Self::deduplication_key(consumer_name, event_id);
-        let guard = self.records.read().unwrap();
-        guard.contains_key(&key)
+        let guard = self.state.read().unwrap();
+        guard.records.contains_key(&key)
     }
 
     pub fn get_record(&self, consumer_name: &str, event_id: Uuid) -> Option<InboxRecord> {
         let key = Self::deduplication_key(consumer_name, event_id);
-        let guard = self.records.read().unwrap();
-        guard.get(&key).cloned()
+        let guard = self.state.read().unwrap();
+        guard.records.get(&key).cloned()
     }
 
     pub fn clear(&self) {
-        let mut guard = self.records.write().unwrap();
-        guard.clear();
+        let mut guard = self.state.write().unwrap();
+        guard.records.clear();
+        guard.in_progress.clear();
     }
+}
+
+#[derive(Default)]
+struct LegacyInboxState {
+    processed: HashSet<String>,
+    in_progress: HashSet<String>,
 }
 
 /// Thread-safe in-memory consumer inbox tracking processed event IDs per consumer (Legacy compatibility).
 #[derive(Default, Clone)]
 pub struct ConsumerInbox {
-    processed: Arc<RwLock<HashSet<String>>>,
+    state: Arc<RwLock<LegacyInboxState>>,
 }
 
 impl ConsumerInbox {
     pub fn new() -> Self {
-        Self {
-            processed: Arc::new(RwLock::new(HashSet::new())),
-        }
+        Self::default()
     }
 
     /// Formats deterministic deduplication key for (consumer, event_id).
@@ -173,6 +210,10 @@ impl ConsumerInbox {
 
     /// Executes consumer handler with idempotent gate protection.
     /// If event was already processed by this consumer, execution is skipped and returns `SkippedDuplicate`.
+    ///
+    /// The key is atomically reserved before the handler runs and released on
+    /// failure so concurrent deliveries cannot execute twice and retries are
+    /// not poisoned.
     pub async fn execute_idempotent<F, Fut>(
         &self,
         consumer_name: &str,
@@ -185,21 +226,27 @@ impl ConsumerInbox {
     {
         let key = Self::deduplication_key(consumer_name, event_id);
 
-        // 1. Idempotency pre-check
+        // 1. Atomically check completion / in-flight work, then reserve.
         {
-            let guard = self.processed.read().unwrap();
-            if guard.contains(&key) {
+            let mut guard = self.state.write().unwrap();
+            if guard.processed.contains(&key) || guard.in_progress.contains(&key) {
                 return Ok(ConsumerOutcome::SkippedDuplicate);
             }
+            guard.in_progress.insert(key.clone());
         }
 
-        // 2. Execute business handler
-        handler().await?;
+        // 2. Execute business handler; release reservation on failure.
+        if let Err(error) = handler().await {
+            let mut guard = self.state.write().unwrap();
+            guard.in_progress.remove(&key);
+            return Err(error);
+        }
 
-        // 3. Commit processed status post-execution
+        // 3. Commit processed status.
         {
-            let mut guard = self.processed.write().unwrap();
-            guard.insert(key);
+            let mut guard = self.state.write().unwrap();
+            guard.in_progress.remove(&key);
+            guard.processed.insert(key);
         }
 
         Ok(ConsumerOutcome::Processed)
@@ -208,13 +255,14 @@ impl ConsumerInbox {
     /// Checks if a message was already processed.
     pub fn is_processed(&self, consumer_name: &str, event_id: Uuid) -> bool {
         let key = Self::deduplication_key(consumer_name, event_id);
-        let guard = self.processed.read().unwrap();
-        guard.contains(&key)
+        let guard = self.state.read().unwrap();
+        guard.processed.contains(&key)
     }
 
     /// Clears processed state for governed replay.
     pub fn clear(&self) {
-        let mut guard = self.processed.write().unwrap();
-        guard.clear();
+        let mut guard = self.state.write().unwrap();
+        guard.processed.clear();
+        guard.in_progress.clear();
     }
 }

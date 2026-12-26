@@ -376,12 +376,10 @@ fn same_job_identity(expected: &DurableJob, found: &DurableJob) -> bool {
     expected.id == found.id
         && expected.execution_id == found.execution_id
         && expected.name == found.name
-        && expected.schema_version == found.schema_version
         && expected.payload == found.payload
         && expected.queue == found.queue
         && expected.max_attempts == found.max_attempts
         && expected.deadline == found.deadline
-        && expected.available_at == found.available_at
         && expected.priority == found.priority
         && expected.causation_id == found.causation_id
         && expected.correlation_id == found.correlation_id
@@ -408,6 +406,29 @@ mod tests {
 
     fn pump(outbox: Arc<InMemoryOutboxStore>, jobs: Arc<InMemoryJobStore>) -> JobOutboxHandoffPump {
         JobOutboxHandoffPump::new(outbox, jobs, "kf13-test-worker").expect("valid worker")
+    }
+
+    #[test]
+    fn retry_or_migration_metadata_does_not_turn_a_legitimate_replay_into_a_conflict() {
+        let expected = sample_job();
+        let mut found = expected.clone();
+        found.available_at = expected.available_at + time::Duration::seconds(30);
+        found.schema_version = expected.schema_version + 1;
+        found.attempt = 2;
+        found.claim_generation = 7;
+        found.status = eghil_jobs::JobStatus::Succeeded;
+        found.claimed_by = Some("other-worker".into());
+        assert!(
+            same_job_identity(&expected, &found),
+            "mutable execution fields must not make a matching enqueue identity conflict"
+        );
+
+        let mut different_payload = expected.clone();
+        different_payload.payload = json!({"sample": false});
+        assert!(
+            !same_job_identity(&expected, &different_payload),
+            "the enqueue payload still participates in identity"
+        );
     }
 
     #[tokio::test]

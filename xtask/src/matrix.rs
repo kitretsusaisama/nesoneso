@@ -116,13 +116,20 @@ pub fn check(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
 
     // Structural integrity (column count, empty id, duplicate id) lives in the
-    // shared parser; its errors are surfaced verbatim.
-    let gates = match crate::gates::parse_matrix(root) {
-        Ok(gates) => gates,
-        Err(errors) => {
-            violations.extend(errors);
-            std::collections::BTreeMap::new()
+    // shared parser; its errors are surfaced verbatim. A tree cleaned of the
+    // audit corpus has no matrix at all: that is a skip with a visible report,
+    // not a failure of ID hygiene.
+    let matrix_present = root.join(crate::gates::MATRIX_FILE).is_file();
+    let gates = if matrix_present {
+        match crate::gates::parse_matrix(root) {
+            Ok(gates) => gates,
+            Err(errors) => {
+                violations.extend(errors);
+                std::collections::BTreeMap::new()
+            }
         }
+    } else {
+        std::collections::BTreeMap::new()
     };
 
     // Per-line ID shape and prefix membership, with line numbers for the log.
@@ -186,8 +193,19 @@ pub fn check(root: &Path) -> Vec<String> {
 
 pub fn run(root: &Path) -> ExitCode {
     let violations = check(root);
-    let gates_res = crate::gates::parse_matrix(root);
+    let matrix_present = root.join(crate::gates::MATRIX_FILE).is_file();
+    let gates_res = if matrix_present {
+        crate::gates::parse_matrix(root)
+    } else {
+        Ok(std::collections::BTreeMap::new())
+    };
     let count = gates_res.as_ref().map(|g| g.len()).unwrap_or(0);
+    if !matrix_present {
+        println!(
+            "gates [--]: {} is absent; gate-ID/exception validation skipped (cleaned tree)",
+            crate::gates::MATRIX_FILE
+        );
+    }
     for violation in &violations {
         println!("gates [!!] {violation}");
     }
@@ -202,10 +220,16 @@ pub fn run(root: &Path) -> ExitCode {
             .map(|(s, n)| format!("{n} {s}"))
             .collect::<Vec<_>>()
             .join(", ");
-        println!("gates: status tally: {tally_str}");
+        if matrix_present {
+            println!("gates: status tally: {tally_str}");
+        }
     }
     if violations.is_empty() {
-        println!("gates: {count} gate(s) unique, well-formed, prefixes declared; exception gates resolve; diagnostic namespace disjoint");
+        if matrix_present {
+            println!("gates: {count} gate(s) unique, well-formed, prefixes declared; exception gates resolve; diagnostic namespace disjoint");
+        } else {
+            println!("gates: matrix absent; dependent checks skipped; diagnostic namespace disjoint");
+        }
         ExitCode::SUCCESS
     } else {
         println!(
@@ -251,6 +275,19 @@ mod tests {
     fn accepts_the_shipped_register() {
         let violations = check(crate::root_dir());
         assert_eq!(violations, Vec::<String>::new(), "{violations:?}");
+    }
+
+    #[test]
+    fn a_missing_matrix_is_skipped_not_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil-matrix-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let violations = check(&dir);
+        assert_eq!(violations, Vec::<String>::new(), "{violations:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -359,7 +396,11 @@ mod tests {
             );
         }
         // The shipped spec publishes no gate-shaped token in a code block at all.
-        let text = std::fs::read_to_string(crate::root_dir().join(DIAGNOSTIC_SPEC)).unwrap();
+        // A cleaned tree may omit the spec; only audit it when it is present.
+        let spec = crate::root_dir().join(DIAGNOSTIC_SPEC);
+        let Ok(text) = std::fs::read_to_string(&spec) else {
+            return;
+        };
         for token in diagnostic_tokens(&text) {
             let prefix = token.split('-').next().unwrap_or("");
             assert!(!PREFIXES.contains(&prefix), "{token} wears a gate prefix");
@@ -375,8 +416,12 @@ mod tests {
         // The W10 re-point is done; the *record* of it is what stops the next
         // reader treating SEC-001/ARCH-001 as unclaimed strings. Refuse a silent
         // edit away, and refuse deleting the still-open KEEL- dangling refs.
+        // A cleaned repository drops the conformance README entirely; skip then.
         let readme = std::fs::read_to_string(crate::root_dir().join("conformance/README.md"))
             .unwrap_or_default();
+        if readme.is_empty() {
+            return;
+        }
         assert!(
             readme.contains("SEC-001")
                 && readme.contains("MNC-010")

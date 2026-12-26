@@ -1343,7 +1343,7 @@ async fn the_production_wiring_answers_over_a_real_socket() {
 /// not that they are anonymous) and that it discloses nothing about storage —
 /// no path, no bucket, no key, no tenant.
 #[tokio::test]
-async fn upload_happy_path_roundtrips_through_storage() {
+async fn upload_route_is_disabled_until_verified_tenant_storage_is_wired() {
     let app = app();
     let email = format!("upload-{}@clinic.test", uuid::Uuid::now_v7());
     let cookie = register(&app, &email).await.session_cookie().unwrap();

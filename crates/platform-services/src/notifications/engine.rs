@@ -114,11 +114,17 @@ impl ConsentRegistry {
     }
 }
 
+#[derive(Default)]
+struct DedupRegistry {
+    sent: HashMap<String, Instant>,
+    in_flight: HashSet<String>,
+}
+
 /// Enterprise notification dispatcher with consent checking and deduplication.
 #[derive(Clone)]
 pub struct NotificationEngine {
     consent_registry: Arc<ConsentRegistry>,
-    dedup_cache: Arc<RwLock<HashMap<String, Instant>>>,
+    dedup_registry: Arc<RwLock<DedupRegistry>>,
     sent_log: Arc<RwLock<Vec<NotificationReceipt>>>,
 }
 
@@ -126,9 +132,26 @@ impl NotificationEngine {
     pub fn new(consent_registry: Arc<ConsentRegistry>) -> Self {
         Self {
             consent_registry,
-            dedup_cache: Arc::new(RwLock::new(HashMap::new())),
+            dedup_registry: Arc::new(RwLock::new(DedupRegistry::default())),
             sent_log: Arc::new(RwLock::new(Vec::new())),
         }
+    }
+
+    fn namespaced_dedup_key(msg: &NotificationMessage) -> String {
+        let base = match &msg.idempotency_key {
+            Some(key) => key.clone(),
+            None => {
+                let preimage = format!(
+                    "{}:{}:{:?}:{}:{}",
+                    msg.tenant_id, msg.principal_id, msg.channel, msg.recipient, msg.subject
+                );
+                ContentDigest::of_bytes(preimage.as_bytes()).to_hex()
+            }
+        };
+        format!(
+            "{}:{}:{:?}:{}",
+            msg.tenant_id, msg.principal_id, msg.channel, base
+        )
     }
 
     /// Dispatches a notification, enforcing consent verification (MNC-022) and attachment caps.
@@ -167,22 +190,15 @@ impl NotificationEngine {
             }
         }
 
-        // 3. Deduplication check
-        let dedup_key = match &msg.idempotency_key {
-            Some(key) => key.clone(),
-            None => {
-                let preimage = format!(
-                    "{}:{}:{:?}:{}:{}",
-                    msg.tenant_id, msg.principal_id, msg.channel, msg.recipient, msg.subject
-                );
-                ContentDigest::of_bytes(preimage.as_bytes()).to_hex()
-            }
-        };
+        // 3. Deduplication reservation: keyed by tenant/principal/channel and
+        // reserved atomically before delivery so concurrent duplicates cannot
+        // both transmit. Failed deliveries release the reservation.
+        let dedup_key = Self::namespaced_dedup_key(&msg);
 
         let now = Instant::now();
         {
-            let mut dedup_lock = self.dedup_cache.write().await;
-            if let Some(prev_sent) = dedup_lock.get(&dedup_key) {
+            let mut dedup_lock = self.dedup_registry.write().await;
+            if let Some(prev_sent) = dedup_lock.sent.get(&dedup_key) {
                 // If sent within the past 10 minutes, return deduplicated receipt
                 if now.duration_since(*prev_sent) < Duration::from_secs(600) {
                     return Ok(NotificationReceipt {
@@ -194,20 +210,47 @@ impl NotificationEngine {
                     });
                 }
             }
-            dedup_lock.insert(dedup_key.clone(), now);
+            if dedup_lock.in_flight.contains(&dedup_key) {
+                return Ok(NotificationReceipt {
+                    delivery_id: format!("dedup-{dedup_key}"),
+                    channel: msg.channel,
+                    recipient: msg.recipient,
+                    delivered_at: SystemTime::now(),
+                    deduplicated: true,
+                });
+            }
+            dedup_lock.in_flight.insert(dedup_key.clone());
         }
 
-        // 4. Record successful simulated transmission
-        let receipt = NotificationReceipt {
-            delivery_id: format!("deliv-{}", uuid::Uuid::new_v4()),
-            channel: msg.channel,
-            recipient: msg.recipient,
-            delivered_at: SystemTime::now(),
-            deduplicated: false,
+        // 4. Deliver and commit; release the in-flight reservation on any error.
+        let delivery_result: Result<NotificationReceipt, AppError> = async {
+            let receipt = NotificationReceipt {
+                delivery_id: format!("deliv-{}", uuid::Uuid::new_v4()),
+                channel: msg.channel,
+                recipient: msg.recipient.clone(),
+                delivered_at: SystemTime::now(),
+                deduplicated: false,
+            };
+            let mut log = self.sent_log.write().await;
+            log.push(receipt.clone());
+            Ok(receipt)
+        }
+        .await;
+
+        let receipt = match delivery_result {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let mut dedup_lock = self.dedup_registry.write().await;
+                dedup_lock.in_flight.remove(&dedup_key);
+                return Err(error);
+            }
         };
 
-        let mut log = self.sent_log.write().await;
-        log.push(receipt.clone());
+        {
+            let mut dedup_lock = self.dedup_registry.write().await;
+            dedup_lock.in_flight.remove(&dedup_key);
+            dedup_lock.sent.insert(dedup_key, Instant::now());
+        }
 
         Ok(receipt)
     }

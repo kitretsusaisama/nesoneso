@@ -2,7 +2,7 @@
 
 use super::request_context::RequestContext;
 use super::request_scope::RequestScope;
-use kernel::error::AppError;
+use kernel::error::{code, AppError, ErrorCategory};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -125,7 +125,7 @@ impl RequestPipeline {
     }
 
     /// Enforces that the request context has been granted the required capability for the matched route/operation.
-    /// Route matching never implies authorization (Architecture Master Specification V2 §1.1).
+    /// Route matching never implies authorization.
     pub fn with_capability_boundary(&mut self, required_capability: impl Into<String>) {
         let cap = required_capability.into();
         self.use_middleware(move |ctx, payload, next| {
@@ -141,7 +141,24 @@ impl RequestPipeline {
         });
     }
 
+    fn cancellation_error(ctx: &RequestContext) -> AppError {
+        AppError::new(
+            code::CANCELLED,
+            "Request was cancelled before completion",
+            ErrorCategory::ResourceExhausted,
+        )
+        .with_correlation(ctx.correlation_id)
+    }
+
+    fn deadline_error(ctx: &RequestContext) -> AppError {
+        AppError::timeout().with_correlation(ctx.correlation_id)
+    }
+
     /// Executes the pipeline with the provided context, payload, and terminal handler.
+    ///
+    /// The whole middleware + handler chain is bounded by `ctx.timeout` and
+    /// cooperatively interrupted when `ctx.cancellation` fires. Deadline expiry
+    /// maps to `ERR_DEADLINE_EXCEEDED`; cancellation maps to `ERR_CANCELLED`.
     pub async fn execute<H, Fut>(
         &self,
         ctx: RequestContext,
@@ -154,14 +171,18 @@ impl RequestPipeline {
     {
         let ctx = Arc::new(ctx);
         if ctx.cancellation.is_cancelled() {
-            return Err(AppError::new(
-                kernel::error::code::DEADLINE_EXCEEDED,
-                "Request was cancelled before execution",
-                kernel::error::ErrorCategory::Internal,
-            ));
+            return Err(Self::cancellation_error(&ctx));
+        }
+        if ctx.timeout.is_zero() {
+            return Err(Self::deadline_error(&ctx));
         }
 
         let _scope = RequestScope::for_tenant(ctx.tenant_id);
+
+        // Bridge the synchronous kernel cancellation token into an async wake.
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let bridge = Arc::clone(&notify);
+        ctx.cancellation.register(move || bridge.notify_one());
 
         // Terminal handler
         let mut cur: Box<
@@ -175,7 +196,12 @@ impl RequestPipeline {
             cur = Box::new(move |c, p| mw(c, p, next));
         }
 
-        cur(ctx, payload).await
+        let execution = cur(Arc::clone(&ctx), payload);
+        tokio::select! {
+            result = execution => result,
+            _ = notify.notified() => Err(Self::cancellation_error(&ctx)),
+            _ = tokio::time::sleep(ctx.timeout) => Err(Self::deadline_error(&ctx)),
+        }
     }
 }
 

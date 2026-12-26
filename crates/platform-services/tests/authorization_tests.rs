@@ -90,3 +90,35 @@ fn test_unassigned_role_permission_denial() {
         .message
         .contains("Missing required permission"));
 }
+
+#[test]
+fn test_policy_cache_key_is_scoped_by_roles_and_tenant() {
+    let mut evaluator = PolicyEvaluator::new();
+    let read_reports = Permission::new("reports", "read");
+    evaluator.register_role(Role::new("reader").with_permission(read_reports.clone()));
+    evaluator.register_role(Role::new("guest"));
+
+    let reader = vec!["reader".to_string()];
+    let guest = vec!["guest".to_string()];
+
+    // Same subject with a different role set must not reuse the cached allow.
+    assert!(evaluator
+        .check_permission_cached("user-42", &reader, &read_reports)
+        .is_ok());
+    assert!(evaluator
+        .check_permission_cached("user-42", &guest, &read_reports)
+        .is_err());
+
+    // Tenant-scoped cache keys keep decisions separate per tenant.
+    let tenant_a = TenantId::new();
+    let tenant_b = TenantId::new();
+    assert!(evaluator
+        .check_permission_cached_for_tenant(&tenant_a, "user-42", &reader, &read_reports)
+        .is_ok());
+    assert!(evaluator
+        .check_permission_cached_for_tenant(&tenant_a, "user-42", &guest, &read_reports)
+        .is_err());
+    assert!(evaluator
+        .check_permission_cached_for_tenant(&tenant_b, "user-42", &reader, &read_reports)
+        .is_ok());
+}

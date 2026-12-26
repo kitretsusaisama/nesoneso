@@ -131,13 +131,29 @@ impl<S: ViewModel> LiveSession<S> {
     /// revision of the state it rendered; a re-render without a change
     /// between them returns the same revision again.
     pub fn rerender(&self, engine: &ViewsEngine) -> Result<LiveRender, crate::engine::ViewError> {
+        Ok(self.rerender_with_state(engine)?.0)
+    }
+
+    /// Re-render and snapshot the checked state under the same lock so the
+    /// reported revision always matches the state value sent on the wire.
+    pub(crate) fn rerender_with_state(
+        &self,
+        engine: &ViewsEngine,
+    ) -> Result<(LiveRender, serde_json::Value), crate::engine::ViewError> {
+        // Re-check the live opt-in on every render: constructing a session
+        // directly must not let a non-live binding host stateful renders.
+        engine.ensure_live_binding(&self.view)?;
         let inner = self.inner.lock().unwrap();
         let html = engine.render_bound(&self.view, json!({}), &inner.state)?;
-        Ok(LiveRender {
-            view: self.view.clone(),
-            html,
-            revision: inner.revision,
-        })
+        let state = crate::viewmodel::view_model_value(&inner.state)?;
+        Ok((
+            LiveRender {
+                view: self.view.clone(),
+                html,
+                revision: inner.revision,
+            },
+            state,
+        ))
     }
 }
 

@@ -4,6 +4,7 @@ use kernel::error::AppError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlatformConfigSchema {
     pub environment: String,
     pub service_name: String,
@@ -22,6 +23,16 @@ impl Default for PlatformConfigSchema {
 
 impl PlatformConfigSchema {
     pub fn validate(&self) -> Result<(), AppError> {
+        if self.environment.trim().is_empty() {
+            return Err(AppError::validation(
+                "Configuration environment cannot be empty",
+            ));
+        }
+        if self.service_name.trim().is_empty() {
+            return Err(AppError::validation(
+                "Configuration service_name cannot be empty",
+            ));
+        }
         if self.http_port == 0 {
             return Err(AppError::validation("HTTP port cannot be 0"));
         }

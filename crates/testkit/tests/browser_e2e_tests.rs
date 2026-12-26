@@ -1,7 +1,7 @@
 #![cfg(feature = "browser-e2e")]
 //! Opt-in browser E2E lane (Dusk-equivalent).
 //!
-//! Run: `cargo test -p testkit --features browser-e2e`
+//! Run: `mitts test -p testkit --features browser-e2e`
 //!
 //! Proves the headless driver executes client-side JavaScript: the asserted
 //! text only exists after Chrome runs the page's script. Fail-not-skip: if no
@@ -9,6 +9,15 @@
 
 use std::io::Write;
 use testkit::{BrowserDriver, RenderOptions};
+
+fn file_url(path: &std::path::Path) -> String {
+    let normalized = path.display().to_string().replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
 
 #[test]
 fn headless_chrome_executes_client_side_script() {
@@ -29,7 +38,7 @@ fn headless_chrome_executes_client_side_script() {
     .unwrap();
     drop(f);
 
-    let url = format!("file://{}", page.display().to_string().replace('\\', "/"));
+    let url = file_url(&page);
     let rendered = driver
         .render(&url, &RenderOptions::default())
         .expect("Chrome must render the page");
@@ -52,7 +61,7 @@ fn screenshot_is_produced() {
     std::fs::create_dir_all(&dir).unwrap();
     let page = dir.join("index.html");
     std::fs::write(&page, "<html><body><h1>shot</h1></body></html>").unwrap();
-    let url = format!("file://{}", page.display().to_string().replace('\\', "/"));
+    let url = file_url(&page);
     let shot = dir.join("page.png");
     driver
         .screenshot(&url, &shot, &RenderOptions::default())

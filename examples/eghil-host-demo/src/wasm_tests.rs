@@ -503,14 +503,19 @@ async fn guest_capability_checks_fail_closed_declared_and_scoped() {
         probe(&bus, scoped(), json!("probe")).await,
         json!({"allowed": true})
     );
-    // Ancestor path within the scope (prefix chain): allowed.
+    // Ancestor of the granted scope is OUTSIDE the resolved scope: denied.
     assert_eq!(
         probe(&bus, scoped(), json!("probe|LE1")).await,
-        json!({"allowed": true})
+        json!({"allowed": false})
     );
     // Exact node path: allowed.
     assert_eq!(
         probe(&bus, scoped(), json!("probe|LE1|LOC5")).await,
+        json!({"allowed": true})
+    );
+    // Descendant path inside the granted scope: allowed.
+    assert_eq!(
+        probe(&bus, scoped(), json!("probe|LE1|LOC5|DEPT1")).await,
         json!({"allowed": true})
     );
     // Sibling outside the resolved scope: denied.

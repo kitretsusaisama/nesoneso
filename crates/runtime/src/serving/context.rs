@@ -1,4 +1,4 @@
-//! The explicit per-request execution context (architecture plan §6).
+//! The explicit per-request execution context.
 //!
 //! Created once at ingress by [`super::ServingPlane::handle`] and passed to the
 //! controller alongside the pinned generation lease. It binds the verified
@@ -9,7 +9,7 @@
 //!
 //! Tenancy and capabilities here derive ONLY from the verified principal the
 //! resolver produced; an anonymous request carries `None` and every protected
-//! accessor fails closed (AGENTS.md §7). Nothing in this context is read from an
+//! accessor fails closed. Nothing in this context is read from an
 //! untrusted request field.
 
 use kernel::cancellation::CancellationToken;

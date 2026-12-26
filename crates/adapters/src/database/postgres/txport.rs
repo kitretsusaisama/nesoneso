@@ -7,6 +7,7 @@ use eghil_foundation::AppError;
 use eghil_foundation::Retryability;
 use eghil_transaction::{BoxFuture, IsolationLevel, TransactionPort, TxHandle, TxOptions};
 use sqlx::postgres::PgPool;
+use sqlx::Executor;
 
 /// Postgres SQLSTATEs that mean "this transaction lost a race; run it again":
 /// `40P01` (deadlock_detected) and `40001` (serialization_failure).
@@ -60,19 +61,28 @@ pub struct PgTxHandle {
     tx: Option<sqlx::Transaction<'static, sqlx::Postgres>>,
 }
 
+async fn raw_exec(
+    conn: &mut sqlx::postgres::PgConnection,
+    sql: &str,
+) -> Result<u64, AppError> {
+    let result = conn
+        .execute(sqlx::raw_sql(sql))
+        .await
+        .map_err(|e| tx_error("exec", &e))?;
+    Ok(result.rows_affected())
+}
+
+async fn exec_impl(handle: &mut PgTxHandle, sql: &str) -> Result<u64, AppError> {
+    let tx = handle
+        .tx
+        .as_mut()
+        .ok_or_else(|| AppError::internal("tx already completed"))?;
+    raw_exec(tx, sql).await
+}
+
 impl TxHandle for PgTxHandle {
     fn exec<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<u64, AppError>> {
-        Box::pin(async move {
-            let tx = self
-                .tx
-                .as_mut()
-                .ok_or_else(|| AppError::internal("tx already completed"))?;
-            let result = sqlx::query(sql)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| tx_error("exec", &e))?;
-            Ok(result.rows_affected())
-        })
+        Box::pin(exec_impl(self, sql))
     }
 
     fn commit(mut self: Box<Self>) -> BoxFuture<'static, Result<(), AppError>> {

@@ -134,9 +134,13 @@ impl DurableScheduleStore for MySqlScheduleStore {
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
             let now = db_now_ms(&mut tx).await?;
             let now_i64 = db_i64(now, "database clock")?;
-            let schedule_rows=sqlx::query("SELECT scope_kind,tenant_id,tenant_scope_id,schedule_key,schedule_version,definition_digest,item_payload,next_fire_at_epoch_ms FROM platform_scheduler_schedules WHERE enabled=TRUE AND next_fire_at_epoch_ms IS NOT NULL AND next_fire_at_epoch_ms<=? ORDER BY next_fire_at_epoch_ms,scope_kind,tenant_scope_id,schedule_key LIMIT 128 FOR UPDATE SKIP LOCKED")
+            let schedule_keys: Vec<(String, Uuid, String)> = sqlx::query_as("SELECT scope_kind,tenant_scope_id,schedule_key FROM platform_scheduler_schedules WHERE enabled=TRUE AND next_fire_at_epoch_ms IS NOT NULL AND next_fire_at_epoch_ms<=? ORDER BY next_fire_at_epoch_ms,scope_kind,tenant_scope_id,schedule_key LIMIT 128")
                 .bind(now_i64).fetch_all(&mut *tx).await.map_err(mysql_error)?;
-            for row in schedule_rows {
+            for (candidate_kind, candidate_scope, candidate_key) in schedule_keys {
+                let row = sqlx::query("SELECT scope_kind,tenant_id,tenant_scope_id,schedule_key,schedule_version,definition_digest,item_payload,next_fire_at_epoch_ms FROM platform_scheduler_schedules WHERE scope_kind=? AND tenant_scope_id=? AND schedule_key=? AND enabled=TRUE AND next_fire_at_epoch_ms IS NOT NULL AND next_fire_at_epoch_ms<=? FOR UPDATE SKIP LOCKED")
+                    .bind(&candidate_kind).bind(candidate_scope).bind(&candidate_key).bind(now_i64)
+                    .fetch_optional(&mut *tx).await.map_err(mysql_error)?;
+                let Some(row) = row else { continue };
                 let kind: String = row.try_get("scope_kind").map_err(mysql_error)?;
                 let tenant_id: Option<Uuid> = row.try_get("tenant_id").map_err(mysql_error)?;
                 let tenant_scope_id: Uuid = row.try_get("tenant_scope_id").map_err(mysql_error)?;
@@ -157,7 +161,7 @@ impl DurableScheduleStore for MySqlScheduleStore {
                 for scheduled in due {
                     let (occurrence_id, job_id) =
                         occurrence_identity(&key, from_db(version, "schedule version")?, scheduled);
-                    sqlx::query("INSERT IGNORE INTO platform_scheduler_occurrences (scope_kind,tenant_id,tenant_scope_id,occurrence_id,job_id,schedule_key,schedule_version,definition_digest,scheduled_for_epoch_ms,item_payload,status,attempt_count,available_at_epoch_ms) VALUES (?,?,?,?,?,?,?,?,?,?,'pending',0,?)")
+                    sqlx::query("INSERT INTO platform_scheduler_occurrences (scope_kind,tenant_id,tenant_scope_id,occurrence_id,job_id,schedule_key,schedule_version,definition_digest,scheduled_for_epoch_ms,item_payload,status,attempt_count,available_at_epoch_ms) VALUES (?,?,?,?,?,?,?,?,?,?,'pending',0,?) ON DUPLICATE KEY UPDATE occurrence_id=VALUES(occurrence_id)")
                         .bind(&kind).bind(tenant_id).bind(tenant_scope_id).bind(occurrence_id).bind(job_id).bind(&key).bind(version).bind(&definition_digest)
                         .bind(db_i64(scheduled,"occurrence time")?).bind(payload.clone()).bind(now_i64).execute(&mut *tx).await.map_err(mysql_error)?;
                 }
@@ -168,10 +172,18 @@ impl DurableScheduleStore for MySqlScheduleStore {
             let expiry = now
                 .checked_add(lease_ms)
                 .ok_or_else(|| ScheduleStoreError::new("scheduler lease timestamp overflow"))?;
-            let rows=sqlx::query("SELECT scope_kind,tenant_scope_id,occurrence_id,job_id,schedule_key,schedule_version,definition_digest,scheduled_for_epoch_ms,item_payload,fence_epoch,attempt_count FROM platform_scheduler_occurrences WHERE ((status IN ('pending','retrying') AND available_at_epoch_ms<=?) OR (status='claimed' AND lease_expires_at_epoch_ms<=?)) ORDER BY scheduled_for_epoch_ms,scope_kind,tenant_scope_id,occurrence_id LIMIT ? FOR UPDATE SKIP LOCKED")
-                .bind(now_i64).bind(now_i64).bind(i64::from(limit)).fetch_all(&mut *tx).await.map_err(mysql_error)?;
-            let mut claims = Vec::with_capacity(rows.len());
-            for row in rows {
+            let candidate_limit = i64::from(limit).saturating_mul(4).max(32).min(2000);
+            let occurrence_keys: Vec<(String, Uuid, Uuid)> = sqlx::query_as("SELECT scope_kind,tenant_scope_id,occurrence_id FROM platform_scheduler_occurrences WHERE ((status IN ('pending','retrying') AND available_at_epoch_ms<=?) OR (status='claimed' AND lease_expires_at_epoch_ms<=?)) ORDER BY scheduled_for_epoch_ms,scope_kind,tenant_scope_id,occurrence_id LIMIT ?")
+                .bind(now_i64).bind(now_i64).bind(candidate_limit).fetch_all(&mut *tx).await.map_err(mysql_error)?;
+            let mut claims = Vec::with_capacity(usize::from(limit).min(occurrence_keys.len()));
+            for (candidate_kind, candidate_scope, candidate_occurrence) in occurrence_keys {
+                if claims.len() >= usize::from(limit) {
+                    break;
+                }
+                let row = sqlx::query("SELECT scope_kind,tenant_scope_id,occurrence_id,job_id,schedule_key,schedule_version,definition_digest,scheduled_for_epoch_ms,item_payload,fence_epoch,attempt_count FROM platform_scheduler_occurrences WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND ((status IN ('pending','retrying') AND available_at_epoch_ms<=?) OR (status='claimed' AND lease_expires_at_epoch_ms<=?)) FOR UPDATE SKIP LOCKED")
+                    .bind(&candidate_kind).bind(candidate_scope).bind(candidate_occurrence).bind(now_i64).bind(now_i64)
+                    .fetch_optional(&mut *tx).await.map_err(mysql_error)?;
+                let Some(row) = row else { continue };
                 let kind: String = row.try_get("scope_kind").map_err(mysql_error)?;
                 let scope_id: Uuid = row.try_get("tenant_scope_id").map_err(mysql_error)?;
                 let occurrence_id: Uuid = row.try_get("occurrence_id").map_err(mysql_error)?;
@@ -232,20 +244,53 @@ impl DurableScheduleStore for MySqlScheduleStore {
                 ));
             }
             let (kind, _, scope_id) = scope(&claim.item)?;
+            let lease_i64 = i64::try_from(lease_ms)
+                .map_err(|_| ScheduleStoreError::new("scheduler lease exceeds SQL BIGINT"))?;
+            let fence_i64 = db_i64(claim.fence_epoch, "scheduler fence")?;
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
-            let now = db_now_ms(&mut tx).await?;
-            let expiry = now
-                .checked_add(lease_ms)
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new("scheduler claim lease lost"));
+            };
+            let now_i64 = db_i64(db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new("scheduler claim lease lost"));
+            }
+            let requested = now_i64
+                .checked_add(lease_i64)
                 .ok_or_else(|| ScheduleStoreError::new("scheduler lease timestamp overflow"))?;
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET lease_expires_at_epoch_ms=?,updated_at=UTC_TIMESTAMP(6) WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=? AND lease_expires_at_epoch_ms>?")
-                .bind(db_i64(expiry,"lease expiry")?).bind(kind).bind(scope_id).bind(claim.occurrence_id).bind(claim.claim_token).bind(db_i64(claim.fence_epoch,"scheduler fence")?).bind(db_i64(now,"database clock")?)
-                .execute(&mut *tx).await.map_err(mysql_error)?;
+            let expiry_i64 = lease.unwrap_or(requested).max(requested);
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET lease_expires_at_epoch_ms=?,updated_at=UTC_TIMESTAMP(6)
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=?",
+            )
+            .bind(expiry_i64)
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new("scheduler claim lease lost"));
             }
             tx.commit().await.map_err(mysql_error)?;
             let mut value = claim.clone();
-            value.lease_expires_at_epoch_ms = expiry;
+            value.lease_expires_at_epoch_ms = from_db(expiry_i64, "lease expiry")?;
             Ok(value)
         })
     }
@@ -253,11 +298,44 @@ impl DurableScheduleStore for MySqlScheduleStore {
     fn mark_published<'a>(&'a self, claim: &'a ScheduleOccurrenceClaim) -> ScheduleFuture<'a, ()> {
         Box::pin(async move {
             let (kind, _, scope_id) = scope(&claim.item)?;
+            let fence_i64 = db_i64(claim.fence_epoch, "scheduler fence")?;
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
-            let now = db_now_ms(&mut tx).await?;
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET status='published',claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=NULL,updated_at=UTC_TIMESTAMP(6) WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=? AND lease_expires_at_epoch_ms>?")
-                .bind(kind).bind(scope_id).bind(claim.occurrence_id).bind(claim.claim_token).bind(db_i64(claim.fence_epoch,"scheduler fence")?).bind(db_i64(now,"database clock")?)
-                .execute(&mut *tx).await.map_err(mysql_error)?;
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before publication acknowledgement",
+                ));
+            };
+            let now_i64 = db_i64(db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before publication acknowledgement",
+                ));
+            }
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET status='published',claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=NULL,updated_at=UTC_TIMESTAMP(6)
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=?",
+            )
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new(
                     "scheduler claim was stale or expired before publication acknowledgement",
@@ -276,15 +354,52 @@ impl DurableScheduleStore for MySqlScheduleStore {
     ) -> ScheduleFuture<'a, ()> {
         Box::pin(async move {
             let (kind, _, scope_id) = scope(&claim.item)?;
+            let fence_i64 = db_i64(claim.fence_epoch, "scheduler fence")?;
             let mut tx = self.pool.begin().await.map_err(mysql_error)?;
-            let now = db_now_ms(&mut tx).await?;
-            let retry = now
-                .checked_add(retry_after_ms.min(86_400_000))
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before failure acknowledgement",
+                ));
+            };
+            let now_i64 = db_i64(db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before failure acknowledgement",
+                ));
+            }
+            let retry_i64 = i64::try_from(retry_after_ms.min(86_400_000))
+                .map_err(|_| ScheduleStoreError::new("scheduler retry timestamp overflow"))?;
+            let retry = now_i64
+                .checked_add(retry_i64)
                 .ok_or_else(|| ScheduleStoreError::new("scheduler retry timestamp overflow"))?;
             let safe_error: String = error.chars().take(2048).collect();
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET status='retrying',available_at_epoch_ms=?,claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=?,updated_at=UTC_TIMESTAMP(6) WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=? AND lease_expires_at_epoch_ms>?")
-                .bind(db_i64(retry,"retry timestamp")?).bind(safe_error).bind(kind).bind(scope_id).bind(claim.occurrence_id).bind(claim.claim_token)
-                .bind(db_i64(claim.fence_epoch,"scheduler fence")?).bind(db_i64(now,"database clock")?).execute(&mut *tx).await.map_err(mysql_error)?;
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET status='retrying',available_at_epoch_ms=?,claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=?,updated_at=UTC_TIMESTAMP(6)
+                 WHERE scope_kind=? AND tenant_scope_id=? AND occurrence_id=? AND status='claimed' AND claim_token=? AND fence_epoch=?",
+            )
+            .bind(retry)
+            .bind(safe_error)
+            .bind(kind)
+            .bind(scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(mysql_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new(
                     "scheduler claim was stale or expired before failure acknowledgement",

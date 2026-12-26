@@ -1,6 +1,6 @@
 //! # EGHIL Platform Services
 //!
-//! Purpose: Reusable platform infrastructure and services (ADR 0051).
+//! Purpose: Reusable platform infrastructure and services.
 //!
 //! Subsystems:
 //! - Tenancy: multi-tenant boundary resolution and policies.
@@ -91,7 +91,8 @@ pub use notifications::{
 pub use observability::{redact_sensitive_data, PrometheusMetricsRegistry, W3cTraceContext};
 pub use persistence::{Migration, Repository, Transaction, UnitOfWork};
 pub use realtime::{
-    global_channel, presence_channel, tenant_channel, RealtimeEvent, RealtimeHub, CHANNEL_CAPACITY,
+    global_channel, global_channel_permission, presence_channel, tenant_channel, RealtimeEvent,
+    RealtimeHub, CHANNEL_CAPACITY,
 };
 pub use recovery::{
     BackupComponent, BackupComponentType, BackupManifest, BackupManifestId, BackupPolicy,

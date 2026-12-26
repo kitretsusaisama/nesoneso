@@ -144,7 +144,20 @@ pub fn format_currency(value: f64, currency: &str, locale: &str) -> String {
 /// always renders 2 decimals (the minor-unit table applies to
 /// [`format_currency`], whose input is a plain value).
 pub fn format_cents(cents: &MoneyCents, locale: &str) -> String {
-    format_currency(cents.amount as f64 / 100.0, cents.currency_str(), locale)
+    let rules = rules_for(locale);
+    let sign = if cents.amount < 0 { "-" } else { "" };
+    let magnitude = cents.amount.unsigned_abs();
+    let text = format!("{}.{:02}", magnitude / 100, magnitude % 100);
+    let body = localize(&text, &rules);
+    let currency = cents.currency_str();
+    let symbol = currency_symbol(currency);
+    let symbol = if symbol.is_empty() { currency } else { symbol };
+    let gap = if rules.symbol_gap { " " } else { "" };
+    if rules.symbol_before {
+        format!("{sign}{symbol}{body}")
+    } else {
+        format!("{sign}{body}{gap}{symbol}")
+    }
 }
 
 /// Percentage formatting: `value` IS the percentage (75 renders `75%`),
@@ -238,6 +251,11 @@ mod tests {
         assert_eq!(format_cents(&cents, "fr"), "1 234,56 $");
         let owed = MoneyCents::new(-500, "USD").expect("iso code");
         assert_eq!(format_cents(&owed, "en"), "-$5.00");
+        // Zero-decimal currencies still use the MoneyCents hundredths contract.
+        let yen = MoneyCents::new(123_456, "JPY").expect("iso code");
+        assert_eq!(format_cents(&yen, "en"), "¥1,234.56");
+        let won = MoneyCents::new(500, "KRW").expect("iso code");
+        assert_eq!(format_cents(&won, "en"), "₩5.00");
     }
 
     #[test]

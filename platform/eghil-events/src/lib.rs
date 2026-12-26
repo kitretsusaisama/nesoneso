@@ -26,11 +26,20 @@ mod tests {
     /// Append-time fixture: computes the Â§5.2 key exactly like the real
     /// append paths do (key = f(event, tenant, payload)).
     fn event_for(name: &str, tenant: Option<TenantId>, payload: serde_json::Value) -> OutboxEvent {
+        event_in_stream(name, "test", tenant, payload)
+    }
+
+    fn event_in_stream(
+        name: &str,
+        topic: &str,
+        tenant: Option<TenantId>,
+        payload: serde_json::Value,
+    ) -> OutboxEvent {
         let key = idempotency_key(name, tenant, &payload);
         OutboxEvent {
             id: Uuid::now_v7(),
             event: name.into(),
-            topic: "test".into(),
+            topic: topic.into(),
             tenant_id: tenant,
             payload,
             idempotency_key: key,
@@ -406,6 +415,171 @@ mod tests {
             "both tenants' events dispatched"
         );
         assert_eq!(outbox.unpublished(), 0);
+    }
+
+    // -------------------------------------- delivery/order/retry probes
+
+    /// At-most-once listener failure is terminal: the event is not retried
+    /// on the next pass, and its failure is still reported.
+    #[tokio::test]
+    async fn at_most_once_listener_failure_is_not_retried() {
+        let outbox = Arc::new(InMemoryOutbox::new());
+        outbox.push(event("StockAdjusted"));
+        let recorder = Recorder::new(10); // always fails
+        let mut registry = ListenerRegistry::new();
+        registry
+            .register(
+                ListenerSpec {
+                    event: "StockAdjusted".into(),
+                    handler: "fire-and-forget".into(),
+                    delivery: DeliveryMode::AtMostOnce,
+                    ordering: Ordering::BestEffort,
+                    retry_max: 3,
+                    idempotent: false,
+                    tenant: None,
+                },
+                recorder.clone(),
+            )
+            .unwrap();
+        let pump = OutboxPump::new(outbox.clone(), Arc::new(registry));
+
+        let first = pump.run_once().await.unwrap();
+        assert_eq!(first.fetched, 1);
+        assert_eq!(first.failed, 1);
+        assert_eq!(first.dead_lettered, 0, "at-most-once drop is not retry exhaustion");
+        assert_eq!(outbox.unpublished(), 0, "the failed event is terminal");
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 1);
+
+        let second = pump.run_once().await.unwrap();
+        assert_eq!(second.fetched, 0, "no retry after the first failure");
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    /// Strict ordering holds later events in the same stream back while an
+    /// earlier event is pending redelivery; once it succeeds the stream drains
+    /// in order on the next pass.
+    #[tokio::test]
+    async fn strict_ordering_blocks_later_events_for_a_failed_stream() {
+        let outbox = Arc::new(InMemoryOutbox::new());
+        outbox.push(event_for("StockAdjusted", None, json!({"seq": 1})));
+        outbox.push(event_for("StockAdjusted", None, json!({"seq": 2})));
+        let recorder = Recorder::new(1); // first dispatch fails, then succeeds
+        let mut registry = ListenerRegistry::new();
+        registry
+            .register(
+                ListenerSpec {
+                    event: "StockAdjusted".into(),
+                    handler: "ordered-sync".into(),
+                    delivery: DeliveryMode::AtLeastOnce,
+                    ordering: Ordering::Strict,
+                    retry_max: 3,
+                    idempotent: true,
+                    tenant: None,
+                },
+                recorder.clone(),
+            )
+            .unwrap();
+        let pump = OutboxPump::new(outbox.clone(), Arc::new(registry));
+
+        let first = pump.run_once().await.unwrap();
+        assert_eq!(first.fetched, 2);
+        assert_eq!(first.failed, 1, "the first event failed");
+        assert_eq!(first.blocked, 1, "the later event was held back");
+        assert_eq!(first.dispatched, 0);
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(outbox.unpublished(), 2, "both rows remain pending");
+
+        let second = pump.run_once().await.unwrap();
+        assert_eq!(second.failed, 0);
+        assert_eq!(second.blocked, 0);
+        assert_eq!(second.dispatched, 2, "both drain once the head succeeds");
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 3);
+        assert_eq!(outbox.unpublished(), 0);
+    }
+
+    /// A failed strict stream only blocks its own stream; events in another
+    /// stream still dispatch.
+    #[tokio::test]
+    async fn strict_ordering_does_not_block_other_streams() {
+        let outbox = Arc::new(InMemoryOutbox::new());
+        outbox.push(event_in_stream(
+            "StockAdjusted",
+            "stream-a",
+            None,
+            json!({"seq": 1}),
+        ));
+        outbox.push(event_in_stream(
+            "StockAdjusted",
+            "stream-b",
+            None,
+            json!({"seq": 2}),
+        ));
+        let recorder = Recorder::new(1);
+        let mut registry = ListenerRegistry::new();
+        registry
+            .register(
+                ListenerSpec {
+                    event: "StockAdjusted".into(),
+                    handler: "ordered-sync".into(),
+                    delivery: DeliveryMode::AtLeastOnce,
+                    ordering: Ordering::Strict,
+                    retry_max: 3,
+                    idempotent: true,
+                    tenant: None,
+                },
+                recorder.clone(),
+            )
+            .unwrap();
+        let pump = OutboxPump::new(outbox.clone(), Arc::new(registry));
+
+        let report = pump.run_once().await.unwrap();
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.blocked, 0);
+        assert_eq!(report.dispatched, 1, "stream-b is independent");
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(outbox.unpublished(), 1, "only stream-a's head stays pending");
+    }
+
+    /// Exhausting `retry_max` dead-letters the event: it stops being claimed
+    /// for redelivery and is recorded in the in-memory dead-letter ledger.
+    #[tokio::test]
+    async fn retry_max_exhaustion_dead_letters_the_event() {
+        let outbox = Arc::new(InMemoryOutbox::new());
+        let failed = event("StockAdjusted");
+        let failed_id = failed.id;
+        outbox.push(failed);
+        let recorder = Recorder::new(10); // always fails
+        let mut registry = ListenerRegistry::new();
+        registry
+            .register(
+                ListenerSpec {
+                    event: "StockAdjusted".into(),
+                    handler: "sync".into(),
+                    delivery: DeliveryMode::AtLeastOnce,
+                    ordering: Ordering::BestEffort,
+                    retry_max: 1, // initial attempt + 1 retry
+                    idempotent: true,
+                    tenant: None,
+                },
+                recorder.clone(),
+            )
+            .unwrap();
+        let pump = OutboxPump::new(outbox.clone(), Arc::new(registry));
+
+        let first = pump.run_once().await.unwrap();
+        assert_eq!(first.failed, 1);
+        assert_eq!(first.dead_lettered, 0);
+        assert_eq!(outbox.unpublished(), 1, "retry budget remains");
+
+        let second = pump.run_once().await.unwrap();
+        assert_eq!(second.failed, 1);
+        assert_eq!(second.dead_lettered, 1, "retry budget exhausted");
+        assert_eq!(outbox.unpublished(), 0, "dead-lettered row stops retrying");
+        assert_eq!(pump.dead_letters(), vec![failed_id]);
+
+        let third = pump.run_once().await.unwrap();
+        assert_eq!(third.fetched, 0);
+        assert_eq!(recorder.calls.load(AtomicOrdering::SeqCst), 2);
     }
 
     // -------------------------------------- pentest (Phase 5, Â§9 box 2)

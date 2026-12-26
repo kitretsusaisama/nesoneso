@@ -116,3 +116,112 @@ fn test_wasm_default_zero_capabilities() {
     assert!(ctx_with_cap.check_capability("storage.blob_read").is_ok());
     assert!(ctx_with_cap.check_capability("storage.blob_write").is_err());
 }
+
+#[test]
+fn test_wasm_initial_fuel_is_capped_to_engine_maximum() {
+    let limits = WasmResourceLimits {
+        max_fuel: 1_234,
+        ..WasmResourceLimits::default()
+    };
+    let engine = Arc::new(WasmEngine::new(limits).unwrap());
+    let sandbox = WasmSandbox::new(engine);
+
+    let mut store = sandbox
+        .create_store(WasmGuestContext::new(TenantId::new()), 1_000_000)
+        .expect("store creation succeeds");
+    assert_eq!(
+        store.get_fuel().unwrap(),
+        1_234,
+        "requested fuel must be capped at the engine's max_fuel"
+    );
+}
+
+#[test]
+fn test_wasm_sandbox_enforces_memory_limit() {
+    let limits = WasmResourceLimits {
+        max_memory_bytes: 64 * 1024, // one 64KiB page
+        ..WasmResourceLimits::default()
+    };
+    let engine = Arc::new(WasmEngine::new(limits).unwrap());
+    let sandbox = WasmSandbox::new(engine);
+
+    // Module declares two pages: instantiation must refuse the sandbox cap.
+    let too_large = r#"
+        (module
+            (memory 2)
+        )
+    "#;
+    let refused = match sandbox.compile_module(too_large.as_bytes()) {
+        Err(_) => true,
+        Ok(module) => {
+            let mut store = sandbox
+                .create_store(WasmGuestContext::new(TenantId::new()), 10_000)
+                .unwrap();
+            Instance::new(&mut store, &module, &[]).is_err()
+        }
+    };
+    assert!(
+        refused,
+        "module minimum memory above the cap must be refused"
+    );
+
+    // Growth past the cap is denied by the store limiter.
+    let grower = r#"
+        (module
+            (memory 1)
+            (func (export "grow") (result i32)
+                (memory.grow (i32.const 1)))
+        )
+    "#;
+    let grow_module = sandbox.compile_module(grower.as_bytes()).unwrap();
+    let mut store = sandbox
+        .create_store(WasmGuestContext::new(TenantId::new()), 10_000)
+        .unwrap();
+    let instance = Instance::new(&mut store, &grow_module, &[]).unwrap();
+    let grow = instance
+        .get_typed_func::<(), i32>(&mut store, "grow")
+        .unwrap();
+    assert_eq!(
+        grow.call(&mut store, ()).unwrap(),
+        -1,
+        "memory.grow beyond max_memory_bytes must fail"
+    );
+}
+
+#[test]
+fn test_wasm_sandbox_enforces_wall_clock_execution_limit() {
+    let limits = WasmResourceLimits {
+        max_fuel: 1_000_000_000,
+        max_execution_ms: 25,
+        ..WasmResourceLimits::default()
+    };
+    let engine = Arc::new(WasmEngine::new(limits).unwrap());
+    let sandbox = WasmSandbox::new(engine);
+
+    let wat = r#"
+        (module
+            (func (export "spin")
+                (loop br 0)
+            )
+        )
+    "#;
+    let module = sandbox.compile_module(wat.as_bytes()).unwrap();
+    let mut store = sandbox
+        .create_store(WasmGuestContext::new(TenantId::new()), 1_000_000_000)
+        .unwrap();
+    let instance = Instance::new(&mut store, &module, &[]).unwrap();
+    let spin = instance
+        .get_typed_func::<(), ()>(&mut store, "spin")
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let result = spin.call(&mut store, ());
+    assert!(
+        result.is_err(),
+        "wall-clock execution limit must interrupt an infinite loop"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "epoch deadline must cut execution off near max_execution_ms"
+    );
+}

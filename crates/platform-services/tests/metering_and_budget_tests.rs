@@ -48,4 +48,13 @@ fn test_resource_cost_calculation_and_budget_states() {
         .unwrap_err();
 
     assert!(matches!(err, MeteringError::HardBudgetCapExceeded { .. }));
+
+    // Rejected usage must be rolled back and never persisted.
+    assert_eq!(engine.calculate_tenant_spend_micros(&tenant_id), 105_000);
+
+    // Checked arithmetic rejects prospective overflow without recording.
+    assert!(engine
+        .record_usage(tenant_id, MeteredResource::ApiRequests(u64::MAX), now,)
+        .is_err());
+    assert_eq!(engine.calculate_tenant_spend_micros(&tenant_id), 105_000);
 }

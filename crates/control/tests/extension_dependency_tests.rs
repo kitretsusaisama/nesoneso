@@ -28,7 +28,7 @@ fn test_dependency_resolution_and_cycle_rejection() {
         dependencies: vec![ExtensionDependency::required(ext_b.clone(), "^1.0.0")],
     };
 
-    let order = DependencyResolver::resolve(&[node_c, node_a, node_b]).expect("resolves cleanly");
+    let order = DependencyResolver::resolve(&[node_c, node_a.clone(), node_b]).expect("resolves cleanly");
     assert_eq!(order, vec![ext_a.clone(), ext_b.clone(), ext_c.clone()]);
 
     // Circular dependency: X depends on Y, Y depends on X -> MUST FAIL CLOSED
@@ -52,4 +52,17 @@ fn test_dependency_resolution_and_cycle_rejection() {
         .unwrap_err()
         .to_string()
         .contains("Circular dependency"));
+
+    // Unsatisfied version requirement must fail closed
+    let incompatible = DependencyNode {
+        extension_id: ExtensionId::new("ext.incompatible").unwrap(),
+        version: v1,
+        dependencies: vec![ExtensionDependency::required(ext_a.clone(), "^2.0.0")],
+    };
+    let mismatch = DependencyResolver::resolve(&[incompatible, node_a]);
+    assert!(mismatch.is_err());
+    assert!(mismatch
+        .unwrap_err()
+        .to_string()
+        .contains("does not satisfy"));
 }

@@ -1175,28 +1175,6 @@ fn process_one(
 ) -> bool {
     let event = &mut item.event;
 
-    // WAL anchoring happens AFTER normalize (durability may escalate) and
-    // BEFORE export. Replayed items keep their original LSN.
-    if event.durability == Durability::Durable && item.lsn.is_none() {
-        if let Some(w) = wal {
-            *lsn_counter += 1;
-            let lsn = *lsn_counter;
-            if let Ok(bytes) = serde_json::to_vec(&*event) {
-                match w.append(lsn, &bytes, true) {
-                    Ok(()) => item.lsn = Some(lsn),
-                    Err(e) => {
-                        runtime.inner.metrics.inc(
-                            "telemetry_wal_errors_total",
-                            BTreeMap::new(),
-                            1.0,
-                        );
-                        eprintln!("eghil-observability: WAL append failed: {e}");
-                    }
-                }
-            }
-        }
-    }
-
     // Processing DAG.
     if let Err(reason) = graph.process(event) {
         runtime.count_drop(&reason);
@@ -1228,7 +1206,7 @@ fn process_one(
         .unwrap_or(false);
     let facts = PolicyFacts { incident_active };
     let decision = runtime.policy.evaluate(event, &facts);
-    if decision.drop && !decision.retain {
+    if decision.drop {
         runtime.count_drop("policy");
         terminal_lsn(item, last_processed_lsn);
         return true;
@@ -1236,6 +1214,31 @@ fn process_one(
     if !decision.redact.is_empty() || !decision.hash.is_empty() {
         apply_field_actions(event, &decision.redact, &decision.hash);
     }
+
+    // WAL anchoring happens AFTER the mutating DAG, tenant guard and policy
+    // redaction/drop decisions, so replayed durable events carry the
+    // normalized/redacted form and dropped events are never persisted.
+    // Replayed items keep their original LSN.
+    if event.durability == Durability::Durable && item.lsn.is_none() {
+        if let Some(w) = wal {
+            *lsn_counter += 1;
+            let lsn = *lsn_counter;
+            if let Ok(bytes) = serde_json::to_vec(&*event) {
+                match w.append(lsn, &bytes, true) {
+                    Ok(()) => item.lsn = Some(lsn),
+                    Err(e) => {
+                        runtime.inner.metrics.inc(
+                            "telemetry_wal_errors_total",
+                            BTreeMap::new(),
+                            1.0,
+                        );
+                        eprintln!("eghil-observability: WAL append failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+
     if decision.alert {
         if let Some(fields) = event.payload.fields_mut() {
             fields.insert("alert".into(), serde_json::Value::Bool(true));
@@ -1377,28 +1380,16 @@ fn ack_watermark(wal: Option<&mut Wal>, pending: &[WorkItem], last_processed_lsn
 }
 
 fn apply_field_actions(event: &mut Event, redact: &[String], hash: &[String]) {
-    let Some(fields) = event.payload.fields_mut() else {
-        return;
-    };
-    for key in redact {
-        if fields.contains_key(key) {
-            fields.insert(key.clone(), serde_json::Value::String("[REDACTED]".into()));
+    if let Some(fields) = event.payload.fields_mut() {
+        for key in redact {
+            if fields.contains_key(key) {
+                fields.insert(key.clone(), serde_json::Value::String("[REDACTED]".into()));
+            }
         }
     }
-    for key in hash {
-        if let Some(value) = fields.get(key).cloned() {
-            let digest = eghil_telemetry::fingerprint::normalize_component(&value.to_string());
-            let mut bytes = [0u8; 8];
-            let src = digest.as_bytes();
-            let n = src.len().min(8);
-            bytes[..n].copy_from_slice(&src[..n]);
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            fields.insert(
-                key.clone(),
-                serde_json::Value::String(format!("hash:{hex}")),
-            );
-        }
-    }
+    // Policy `hash:` uses the same SHA-256 prefix scheme as the pipeline's
+    // `hash_fields`, so a policy hash and a pipeline hash are identical.
+    eghil_pipeline::processors::hash_fields(event, hash);
 }
 
 // ---------------------------------------------------------------------------

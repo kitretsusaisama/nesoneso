@@ -229,6 +229,27 @@ impl DeltaTransportCoordinator {
             )));
         }
 
+        if !self.active_nodes.contains(&ack.node_id) {
+            return Err(AppError::conflict(format!(
+                "Ack from unknown or inactive node: {}",
+                ack.node_id
+            )));
+        }
+
+        if ack.target_rev != proposal.target_rev {
+            return Err(AppError::conflict(format!(
+                "Mismatched target_rev from node {}: expected {}, got {}",
+                ack.node_id, proposal.target_rev, ack.target_rev
+            )));
+        }
+
+        if ack.checksum != proposal.sha256_digest {
+            return Err(AppError::conflict(format!(
+                "Mismatched proposal checksum from node {}",
+                ack.node_id
+            )));
+        }
+
         if !ack.prepared {
             return Err(AppError::conflict(format!(
                 "Node {} rejected proposal: {:?}",
@@ -242,10 +263,9 @@ impl DeltaTransportCoordinator {
 
     /// Issues commit order if quorum is satisfied.
     pub fn issue_commit(&mut self, fence_token: u64) -> Result<CommitOrder, AppError> {
-        let proposal = self
-            .pending_proposal
-            .take()
-            .ok_or_else(|| AppError::conflict("No pending proposal to commit"))?;
+        if self.pending_proposal.is_none() {
+            return Err(AppError::conflict("No pending proposal to commit"));
+        }
 
         if self.prepared_nodes.len() < self.quorum_size {
             return Err(AppError::conflict(format!(
@@ -254,6 +274,11 @@ impl DeltaTransportCoordinator {
                 self.quorum_size
             )));
         }
+
+        let proposal = self
+            .pending_proposal
+            .take()
+            .ok_or_else(|| AppError::conflict("No pending proposal to commit"))?;
 
         self.current_epoch = proposal.target_rev;
         self.applied.insert(proposal.change_set_id.clone());

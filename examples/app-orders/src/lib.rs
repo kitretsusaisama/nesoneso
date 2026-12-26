@@ -196,7 +196,13 @@ fn parse_line(item: &Value, order_currency: &str, index: usize) -> Result<OrderL
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("l{}", index + 1));
-    let quantity = Quantity::new(quantity as u32).map_err(map_domain_err)?;
+    let quantity = u32::try_from(quantity).map_err(|_| {
+        AppError::validation(format!(
+            "lines[{index}].quantity must be between 0 and {}",
+            u32::MAX
+        ))
+    })?;
+    let quantity = Quantity::new(quantity).map_err(map_domain_err)?;
     let unit_price = Money::new(amount, currency).map_err(map_domain_err)?;
     Ok(OrderLine::new(id, sku, quantity, unit_price))
 }
@@ -253,26 +259,29 @@ impl OperationHandler for PlaceHandler {
                 let base = order.version();
                 order.add_line(base, line).map_err(map_domain_err)?;
             }
-            // Persist the draft + lines, then commit it. Two store writes; the
-            // engine's transactional unit (D-53) is the durable all-or-nothing
-            // boundary on the SQL backend through the live host seam.
+            let before = order_json(&order)?;
+            let target_version = order.version();
+            order
+                .place(target_version, now_ms())
+                .map_err(map_domain_err)?;
+            // Persist the fully-placed aggregate (root + lines) through one
+            // store operation. There is no separate draft insert that a later
+            // transition failure could orphan, and the mutation trail is
+            // recorded only after the store accepted the order.
             let stored = self.store.insert(&order)?;
-            let placed = self
-                .store
-                .place(kt, *stored.id(), stored.version(), now_ms())?;
-            queue_domain_events(&placed, unit)?;
+            queue_domain_events(&order, unit)?;
             unit.record_mutation(MutationRecord {
                 resource_type: "order".into(),
-                resource_id: Some(*placed.id().as_uuid()),
-                resource_version: placed.version() as i64,
-                before: Some(order_json(&stored)?),
-                after: order_json(&placed)?,
+                resource_id: Some(*stored.id().as_uuid()),
+                resource_version: stored.version() as i64,
+                before: Some(before),
+                after: order_json(&stored)?,
                 stream: None,
             });
             Ok((
-                order_json(&placed)?,
+                order_json(&stored)?,
                 EVENT_ORDER_PLACED.to_string(),
-                notify_payload(&placed)?,
+                notify_payload(&stored)?,
             ))
         })();
         Box::pin(async move {
@@ -541,7 +550,10 @@ impl OperationHandler for ListHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eghil_context::{PrincipalContext, ScopeSnapshot, TenantContext};
+    use eghil_context::{
+        ContextIssuer, ContextReplayGuard, ContextTrustKey, ContextTrustRoot, ContextVerifier,
+        InMemoryContextReplayGuard, PrincipalContext, ScopeSnapshot, TenantContext,
+    };
     use eghil_execution::{
         AuditRecord, Engine, IdempotencyKey, InMemoryBackend, InMemoryIdempotency, OperationOutcome,
     };
@@ -550,6 +562,71 @@ mod tests {
     use eghil_identity::{Membership, MembershipStatus};
     use eghil_models::ModelStoreRef;
     use eghil_policy::{AccessSnapshot, PolicyAuthz, PolicyEngine};
+
+    /// Test issuer/verifier pair mirroring the host boot: the engine only
+    /// accepts a signed context verified against its pinned trust root.
+    fn test_attestor() -> (ContextIssuer, Arc<ContextVerifier>) {
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend_from_slice(&[0x42; 32]);
+        let issuer = ContextIssuer::from_pkcs8_der(
+            "orders-test-issuer",
+            "orders-test-key",
+            "eghil-engine",
+            30_000,
+            &pkcs8,
+        )
+        .expect("test signing key");
+        let trust = ContextTrustRoot {
+            schema_version: ContextTrustRoot::VERSION,
+            keys: vec![ContextTrustKey {
+                issuer_id: "orders-test-issuer".into(),
+                key_id: "orders-test-key".into(),
+                public_key_hex: issuer.public_key_hex(),
+                audiences: vec!["eghil-engine".into()],
+                max_ttl_ms: 30_000,
+                revoked: false,
+            }],
+        };
+        let replay: Arc<dyn ContextReplayGuard> = Arc::new(InMemoryContextReplayGuard::default());
+        let verifier = Arc::new(
+            ContextVerifier::new_local_for_development(trust, "eghil-engine", 1_000, replay)
+                .expect("test verifier"),
+        );
+        (issuer, verifier)
+    }
+
+    /// Engine wrapper that signs each builder context at ingress and dispatches
+    /// it through the verified-context path, like the host edge does.
+    struct TestEngine {
+        engine: Engine,
+        issuer: ContextIssuer,
+    }
+
+    impl TestEngine {
+        async fn execute_verified(
+            &self,
+            context: Arc<ExecutionContext>,
+            handler: &dyn OperationHandler,
+            input: Value,
+            key: Option<IdempotencyKey>,
+        ) -> Result<OperationOutcome, AppError> {
+            let signed = self
+                .issuer
+                .sign_context(context.as_ref())
+                .expect("test issuer signs context");
+            let verified = self
+                .engine
+                .verify_context(signed)
+                .await
+                .expect("test engine trusts issuer");
+            self.engine
+                .execute_verified_context(&verified, handler, input, key)
+                .await
+        }
+    }
 
     /// These tests are the host for what a native build has nowhere to put: a
     /// transition DECLAREs its event (ADR 0020 §5) and a native SDK has no
@@ -565,7 +642,7 @@ mod tests {
     fn fixture(
         capabilities: &[&str],
     ) -> (
-        Arc<Engine>,
+        TestEngine,
         Arc<InMemoryBackend>,
         Arc<OrderStore>,
         PrincipalId,
@@ -605,13 +682,15 @@ mod tests {
             computed_at: OffsetDateTime::now_utc(),
         });
         let backend = Arc::new(InMemoryBackend::new());
-        let engine = Arc::new(Engine::new(
+        let (issuer, verifier) = test_attestor();
+        let engine = Engine::new(
             Arc::new(PolicyAuthz { engine: policies }),
             backend.clone(),
             Arc::new(InMemoryIdempotency::new()),
-        ));
+        )
+        .with_context_verifier(verifier);
         (
-            engine,
+            TestEngine { engine, issuer },
             backend,
             Arc::new(OrderStore::in_memory()),
             principal,
@@ -652,13 +731,13 @@ mod tests {
     }
 
     async fn place(
-        engine: &Engine,
+        engine: &TestEngine,
         context: &Arc<ExecutionContext>,
         store: &Arc<OrderStore>,
         key: &str,
     ) -> Result<OperationOutcome, AppError> {
         engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &PlaceHandler::new(store.clone()),
                 place_input(),
@@ -721,7 +800,7 @@ mod tests {
         assert_eq!(placed.receipt.outbox_queued, 1);
 
         let paid = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &PayHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": v1 }),
@@ -734,7 +813,7 @@ mod tests {
         let v2 = paid.result["version"].as_u64().unwrap();
 
         let invoiced = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &InvoiceHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": v2, "invoice_id": "inv-001" }),
@@ -765,7 +844,7 @@ mod tests {
         let v1 = placed.result["version"].as_u64().unwrap();
 
         engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &PayHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": v1 }),
@@ -775,7 +854,7 @@ mod tests {
             .unwrap();
         // Replaying pay on the now-stale base v1 is refused: exactly one winner.
         let again = engine
-            .execute(
+            .execute_verified(
                 context,
                 &PayHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": v1 }),
@@ -806,7 +885,7 @@ mod tests {
         let stones_before = backend.stones().len();
         let wrong_base = placed.result["version"].as_u64().unwrap() + 7;
         let err = engine
-            .execute(
+            .execute_verified(
                 context,
                 &PayHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": wrong_base }),
@@ -832,7 +911,7 @@ mod tests {
         let their_id = theirs.id().to_string();
 
         let get_err = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &GetHandler::new(store.clone()),
                 json!({ "id": their_id }),
@@ -847,7 +926,7 @@ mod tests {
         );
 
         let pay_err = engine
-            .execute(
+            .execute_verified(
                 context,
                 &PayHandler::new(store.clone()),
                 json!({ "id": their_id, "expected_version": theirs.version() }),
@@ -888,7 +967,7 @@ mod tests {
         let (engine, _backend, store, principal, tenant) = fixture(&[OP_PLACE]);
         let context = ctx(principal, tenant);
         let no_lines = engine
-            .execute(
+            .execute_verified(
                 context.clone(),
                 &PlaceHandler::new(store.clone()),
                 json!({ "customer_email": "buyer@acme.corp", "currency": "USD", "lines": [] }),
@@ -899,7 +978,7 @@ mod tests {
         assert_eq!(no_lines.code, codes::VALIDATION);
 
         let bad_email = engine
-            .execute(
+            .execute_verified(
                 context,
                 &PlaceHandler::new(store.clone()),
                 json!({
@@ -919,6 +998,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn place_rejects_a_quantity_that_does_not_fit_u32() {
+        let (engine, _backend, store, principal, tenant) = fixture(&[OP_PLACE]);
+        let context = ctx(principal, tenant);
+        let too_large = u64::from(u32::MAX) + 1;
+        let err = engine
+            .execute_verified(
+                context,
+                &PlaceHandler::new(store.clone()),
+                json!({
+                    "customer_email": "buyer@acme.corp",
+                    "currency": "USD",
+                    "lines": [ { "sku": "SKU-A", "quantity": too_large, "unit_price_amount": 100 } ]
+                }),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::VALIDATION);
+        let page = store
+            .list(kernel_tenant(tenant), eghil_query::PageReq::default())
+            .unwrap();
+        assert!(page.items.is_empty(), "an out-of-range quantity writes nothing");
+    }
+
+    #[tokio::test]
     async fn invoice_requires_paid_status() {
         let (engine, _backend, store, principal, tenant) = fixture(&[OP_PLACE, OP_ISSUE_INVOICE]);
         let context = ctx(principal, tenant);
@@ -927,7 +1031,7 @@ mod tests {
         let v1 = placed.result["version"].as_u64().unwrap();
         // Skipping pay: a placed (not paid) order cannot be invoiced.
         let err = engine
-            .execute(
+            .execute_verified(
                 context,
                 &InvoiceHandler::new(store.clone()),
                 json!({ "id": id, "expected_version": v1, "invoice_id": "inv-x" }),
@@ -947,7 +1051,7 @@ mod tests {
         placed_in(&store, TenantId::new(), "other@acme.corp");
 
         let outcome = engine
-            .execute(context, &ListHandler::new(store.clone()), json!({}), None)
+            .execute_verified(context, &ListHandler::new(store.clone()), json!({}), None)
             .await
             .unwrap();
         let rows = outcome.result["orders"].as_array().unwrap();

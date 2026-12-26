@@ -11,9 +11,11 @@ instead of `cargo`. Every `mitts` command takes the same flags as the matching
 ## Quick start
 
 ```bash
-# 1. Database: dedicated local PostgreSQL 19 + MySQL 8 databases
+# 1. Database: dedicated local PostgreSQL 16 + MySQL 8 databases
+#    (docker compose provisions both and runs the bootstrap below)
 #    PostgreSQL: postgres://eghil:eghil_dev_only@127.0.0.1:5432/eghil
 #    MySQL:      mysql://eghil:eghil_dev_only@127.0.0.1:3306/eghil
+docker compose up -d
 mitts run -p eghil-cli -- migrate                    # PostgreSQL (config/dev.toml)
 mitts run -p eghil-cli -- migrate:status
 EGHIL_CONFIG=config/dev-mysql.toml mitts run -p eghil-cli -- migrate   # MySQL

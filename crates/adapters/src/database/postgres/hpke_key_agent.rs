@@ -18,6 +18,16 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+/// Preserve the driver detail in logs before mapping a persistence failure to
+/// the closest public key-agent classification.
+fn db_fail(
+    error: impl std::fmt::Display,
+    classification: KeyAgentServiceError,
+) -> KeyAgentServiceError {
+    tracing::error!(error = %error, classification = %classification, "KF23 key-agent SQL operation failed");
+    classification
+}
+
 const CURRENT_BINDING_SQL: &str = r#"
 SELECT a.attestation_id, a.authority_key, a.node_id
 FROM eghil_runtime_fleet_host_attestations a
@@ -117,7 +127,7 @@ impl PgHpkeKeyAgentStore {
         let role: String = sqlx::query_scalar("SELECT current_user::text")
             .fetch_one(&mut **tx)
             .await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if role != expected {
             return Err(KeyAgentServiceError::ReplayOrFenceRejected);
         }
@@ -128,7 +138,7 @@ impl PgHpkeKeyAgentStore {
         claims: &ArtifactReleaseCapabilityClaimsV1,
     ) -> Result<String, KeyAgentServiceError> {
         let canonical =
-            serde_json::to_vec(claims).map_err(|_| KeyAgentServiceError::CapabilityRejected)?;
+            serde_json::to_vec(claims).map_err(|error| db_fail(error, KeyAgentServiceError::CapabilityRejected))?;
         Ok(hex_sha256(&canonical))
     }
 
@@ -152,7 +162,7 @@ impl PgHpkeKeyAgentStore {
             .issuer_pool
             .begin()
             .await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         Self::require_database_role(&mut tx, "eghil_trust_verifier").await?;
         // Validate current state before reading the grant. The issuer role is
         // intentionally SELECT/INSERT-only for grants, so reconciliation does
@@ -163,29 +173,29 @@ impl PgHpkeKeyAgentStore {
         )
             .bind(challenge_id)
             .fetch_optional(&mut *tx).await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
             .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
         let stored_jti: String = row
             .try_get("jti")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let stored_grant_id: String = row
             .try_get("grant_id")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let stored_digest: String = row
             .try_get("claims_sha256")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let stored_bytes: Option<Vec<u8>> = row
             .try_get("claims_canonical_json")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let consumed_at: Option<time::OffsetDateTime> = row
             .try_get("consumed_at")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let expires_at: time::OffsetDateTime = row
             .try_get("expires_at")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let live: bool = row
             .try_get("live")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if consumed_at.is_some() || !live {
             return Err(KeyAgentServiceError::ReplayOrFenceRejected);
         }
@@ -193,9 +203,9 @@ impl PgHpkeKeyAgentStore {
             Some(bytes) => {
                 let persisted: ArtifactReleaseCapabilityClaimsV1 =
                     serde_json::from_slice(&bytes)
-                        .map_err(|_| KeyAgentServiceError::CapabilityRejected)?;
+                        .map_err(|error| db_fail(error, KeyAgentServiceError::CapabilityRejected))?;
                 let canonical = serde_json::to_vec(&persisted)
-                    .map_err(|_| KeyAgentServiceError::CapabilityRejected)?;
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::CapabilityRejected))?;
                 if canonical != bytes
                     || hex_sha256(&bytes) != stored_digest
                     || !persisted.same_issuance_intent(claims)
@@ -203,7 +213,7 @@ impl PgHpkeKeyAgentStore {
                     || stored_grant_id != persisted.grant_id
                     || expires_at.unix_timestamp()
                         != i64::try_from(persisted.expires_at_unix_seconds)
-                            .map_err(|_| KeyAgentServiceError::BindingRejected)?
+                            .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?
                 {
                     return Err(KeyAgentServiceError::ReplayOrFenceRejected);
                 }
@@ -218,7 +228,7 @@ impl PgHpkeKeyAgentStore {
                     || stored_grant_id != claims.grant_id
                     || expires_at.unix_timestamp()
                         != i64::try_from(claims.expires_at_unix_seconds)
-                            .map_err(|_| KeyAgentServiceError::BindingRejected)?
+                            .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?
                 {
                     return Err(KeyAgentServiceError::ReplayOrFenceRejected);
                 }
@@ -227,7 +237,7 @@ impl PgHpkeKeyAgentStore {
         };
         tx.commit()
             .await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         Ok(resolved)
     }
 
@@ -238,30 +248,30 @@ impl PgHpkeKeyAgentStore {
         let head = sqlx::query(
             "SELECT membership_epoch,minimum_protocol_version,legacy_bridge_sealed,inventory_sha256,inventory_complete FROM eghil_runtime_fleet_heads WHERE authority_key=$1 FOR SHARE"
         ).bind(authority_key).fetch_optional(&mut **tx).await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
             .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
         let epoch: i64 = head
             .try_get("membership_epoch")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let _minimum_protocol: i32 = head
             .try_get("minimum_protocol_version")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let sealed: bool = head
             .try_get("legacy_bridge_sealed")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let stored_digest: Option<String> = head
             .try_get("inventory_sha256")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let inventory_complete: bool = head
             .try_get("inventory_complete")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let expected_events = epoch
             .checked_sub(1)
             .filter(|v| *v >= 0)
             .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
         let (event_count, distinct_count, first_epoch, last_epoch): (i64,i64,Option<i64>,Option<i64>) = sqlx::query_as(
             "SELECT COUNT(*),COUNT(DISTINCT fleet_epoch),MIN(fleet_epoch),MAX(fleet_epoch) FROM (SELECT fleet_epoch FROM eghil_runtime_fleet_member_events WHERE authority_key=$1 UNION ALL SELECT fleet_epoch FROM eghil_runtime_fleet_head_events WHERE authority_key=$1) AS kf19_events"
-        ).bind(authority_key).fetch_one(&mut **tx).await.map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+        ).bind(authority_key).fetch_one(&mut **tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if event_count != expected_events
             || distinct_count != event_count
             || (event_count == 0 && (first_epoch.is_some() || last_epoch.is_some()))
@@ -271,7 +281,7 @@ impl PgHpkeKeyAgentStore {
         }
         let rows = sqlx::query(
             "SELECT authority_key,node_id,status,membership_epoch,node_incarnation_id,protocol_version,capabilities_sha256,failure_code FROM eghil_runtime_fleet_members WHERE authority_key=$1 ORDER BY node_id FOR SHARE"
-        ).bind(authority_key).fetch_all(&mut **tx).await.map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+        ).bind(authority_key).fetch_all(&mut **tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if rows.is_empty() {
             return Err(KeyAgentServiceError::ReplayOrFenceRejected);
         }
@@ -279,7 +289,7 @@ impl PgHpkeKeyAgentStore {
         for row in &rows {
             let status_text: String = row
                 .try_get("status")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let status = match status_text.as_str() {
                 "expected" => RuntimeFleetMemberStatus::Expected,
                 "enrolled" => RuntimeFleetMemberStatus::Enrolled,
@@ -293,62 +303,62 @@ impl PgHpkeKeyAgentStore {
             let member = RuntimeFleetMemberRecord {
                 authority_key: row
                     .try_get("authority_key")
-                    .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 node_id: row
                     .try_get("node_id")
-                    .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 status,
                 membership_epoch: u64::try_from(
                     row.try_get::<i64, _>("membership_epoch")
-                        .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                        .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 )
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 node_incarnation_id: row
                     .try_get("node_incarnation_id")
-                    .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 protocol_version: u32::try_from(
                     row.try_get::<i32, _>("protocol_version")
-                        .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                        .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 )
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 capabilities_sha256: row
                     .try_get("capabilities_sha256")
-                    .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
                 failure_code: row
                     .try_get("failure_code")
-                    .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?,
             };
             if member.membership_epoch == 0 {
                 return Err(KeyAgentServiceError::ReplayOrFenceRejected);
             }
             let (count, first, last): (i64,Option<i64>,Option<i64>) = sqlx::query_as(
                 "SELECT COUNT(*),MIN(node_membership_epoch),MAX(node_membership_epoch) FROM eghil_runtime_fleet_member_events WHERE authority_key=$1 AND node_id=$2"
-            ).bind(authority_key).bind(&member.node_id).fetch_one(&mut **tx).await.map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            ).bind(authority_key).bind(&member.node_id).fetch_one(&mut **tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let node_epoch = i64::try_from(member.membership_epoch)
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             if count != node_epoch || first != Some(1) || last != Some(node_epoch) {
                 return Err(KeyAgentServiceError::ReplayOrFenceRejected);
             }
             let latest = sqlx::query(
                 "SELECT status,node_incarnation_id,protocol_version,capabilities_sha256,failure_code FROM eghil_runtime_fleet_member_events WHERE authority_key=$1 AND node_id=$2 AND node_membership_epoch=$3"
             ).bind(authority_key).bind(&member.node_id).bind(node_epoch).fetch_optional(&mut **tx).await
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
                 .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
             let latest_status: String = latest
                 .try_get("status")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let latest_incarnation: Option<Uuid> = latest
                 .try_get("node_incarnation_id")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let latest_protocol: i32 = latest
                 .try_get("protocol_version")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let latest_capabilities: Option<String> = latest
                 .try_get("capabilities_sha256")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let latest_failure: Option<String> = latest
                 .try_get("failure_code")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             if latest_status != member.status.as_str()
                 || latest_incarnation != member.node_incarnation_id
                 || u32::try_from(latest_protocol).ok() != Some(member.protocol_version)
@@ -360,21 +370,21 @@ impl PgHpkeKeyAgentStore {
             members.push(member);
         }
         let computed = fleet_inventory_sha256(&members)
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if !sealed || !inventory_complete || stored_digest.as_deref() != Some(computed.as_str()) {
             return Err(KeyAgentServiceError::ReplayOrFenceRejected);
         }
         let head_event = sqlx::query(
             "SELECT event_kind,inventory_sha256 FROM eghil_runtime_fleet_head_events WHERE authority_key=$1 AND fleet_epoch=$2"
         ).bind(authority_key).bind(epoch).fetch_optional(&mut **tx).await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
             .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
         let kind: String = head_event
             .try_get("event_kind")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let event_digest: String = head_event
             .try_get("inventory_sha256")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if !matches!(kind.as_str(), "legacy_bridge_sealed" | "inventory_attested")
             || event_digest != computed
         {
@@ -388,7 +398,7 @@ impl PgHpkeKeyAgentStore {
         claims: &ArtifactReleaseCapabilityClaimsV1,
     ) -> Result<(), KeyAgentServiceError> {
         let evidence_id = Uuid::parse_str(&claims.evidence_receipt_id)
-            .map_err(|_| KeyAgentServiceError::BindingRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?;
         let locked = sqlx::query_scalar::<_, String>(
             "SELECT i.authority_key FROM eghil_runtime_fleet_expected_host_identities i \
              WHERE EXISTS (SELECT 1 FROM eghil_runtime_fleet_host_attestations a \
@@ -400,7 +410,7 @@ impl PgHpkeKeyAgentStore {
         .bind(&claims.host_identity_sha256)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+        .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         if locked.is_none() {
             return Err(KeyAgentServiceError::ReplayOrFenceRejected);
         }
@@ -433,29 +443,29 @@ impl PgHpkeKeyAgentStore {
             .bind(Self::positive_i64(claims.policy_epoch)?)
             .bind(
                 i64::try_from(claims.issued_at_unix_seconds)
-                    .map_err(|_| KeyAgentServiceError::BindingRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?,
             )
             .bind(
                 i64::try_from(claims.expires_at_unix_seconds)
-                    .map_err(|_| KeyAgentServiceError::BindingRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?,
             )
             .bind(
                 Uuid::parse_str(&claims.challenge_id)
-                    .map_err(|_| KeyAgentServiceError::BindingRejected)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?,
             )
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
             .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
         let attestation_id: Uuid = row
             .try_get("attestation_id")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let authority_key: String = row
             .try_get("authority_key")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         let node_id: String = row
             .try_get("node_id")
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
         Self::validate_fleet_integrity(tx, &authority_key).await?;
         Ok((attestation_id, authority_key, node_id))
     }
@@ -470,9 +480,9 @@ impl PgHpkeKeyAgentStore {
             KeyAgentAuditOutcome::DecryptionRejected => "decryption_rejected",
         };
         let attestation_id = Uuid::parse_str(&event.evidence_receipt_id)
-            .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
         let challenge_id = Uuid::parse_str(&event.challenge_id)
-            .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
         let result = sqlx::query(
             "INSERT INTO eghil_runtime_hpke_key_agent_audit (event_id,outcome,jti,grant_id,challenge_id,attestation_id,authority_key,node_id,host_identity_sha256,client_certificate_sha256,tenant_id,artifact_id,release_id,recipient_key_id,recipient_public_key_sha256,envelope_sha256,aad_sha256,runtime_generation,fencing_token,policy_epoch) SELECT $1,$2,$3,$4,$5,$6,g.authority_key,g.node_id,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18 FROM eghil_runtime_hpke_key_agent_grants g WHERE g.jti=$3 AND g.grant_id=$4 AND g.challenge_id=$5 AND g.attestation_id=$6 AND g.host_identity_sha256=$7 AND g.client_certificate_sha256=$8 AND g.tenant_id=$9 AND g.artifact_id=$10 AND g.release_id=$11 AND g.recipient_key_id=$12 AND g.recipient_public_key_sha256=$13 AND g.envelope_sha256=$14 AND g.aad_sha256=$15 AND g.runtime_generation=$16 AND g.fencing_token=$17 AND g.policy_epoch=$18 AND g.consumed_at IS NOT NULL"
         )
@@ -481,10 +491,10 @@ impl PgHpkeKeyAgentStore {
             .bind(&event.client_certificate_sha256).bind(&event.tenant_id).bind(&event.artifact_id)
             .bind(&event.release_id).bind(&event.recipient_key_id)
             .bind(&event.recipient_public_key_sha256).bind(&event.envelope_sha256).bind(&event.aad_sha256)
-            .bind(Self::positive_i64(event.runtime_generation).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-            .bind(Self::positive_i64(event.fencing_token).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-            .bind(Self::positive_i64(event.policy_epoch).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-            .execute(&mut **tx).await.map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+            .bind(Self::positive_i64(event.runtime_generation).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+            .bind(Self::positive_i64(event.fencing_token).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+            .bind(Self::positive_i64(event.policy_epoch).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+            .execute(&mut **tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
         if result.rows_affected() != 1 {
             return Err(KeyAgentServiceError::AuditUnavailable);
         }
@@ -499,15 +509,15 @@ impl ArtifactKeyAgentGrantRegistrar for PgHpkeKeyAgentStore {
     ) -> BoxFuture<'a, Result<ArtifactReleaseCapabilityClaimsV1, KeyAgentServiceError>> {
         Box::pin(async move {
             let challenge_id = Uuid::parse_str(&claims.challenge_id)
-                .map_err(|_| KeyAgentServiceError::BindingRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?;
             let canonical_claims =
-                serde_json::to_vec(claims).map_err(|_| KeyAgentServiceError::CapabilityRejected)?;
+                serde_json::to_vec(claims).map_err(|error| db_fail(error, KeyAgentServiceError::CapabilityRejected))?;
             let digest = hex_sha256(&canonical_claims);
             let mut tx = self
                 .issuer_pool
                 .begin()
                 .await
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             Self::require_database_role(&mut tx, "eghil_trust_verifier").await?;
             let (attestation_id, authority_key, node_id) =
                 Self::validate_current_binding(&mut tx, claims).await?;
@@ -522,8 +532,8 @@ impl ArtifactKeyAgentGrantRegistrar for PgHpkeKeyAgentStore {
                 .bind(&claims.envelope_sha256).bind(&claims.aad_sha256)
                 .bind(Self::positive_i64(claims.runtime_generation)?).bind(Self::positive_i64(claims.fencing_token)?)
                 .bind(Self::positive_i64(claims.policy_epoch)?)
-                .bind(i64::try_from(claims.issued_at_unix_seconds).map_err(|_| KeyAgentServiceError::BindingRejected)?)
-                .bind(i64::try_from(claims.expires_at_unix_seconds).map_err(|_| KeyAgentServiceError::BindingRejected)?)
+                .bind(i64::try_from(claims.issued_at_unix_seconds).map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?)
+                .bind(i64::try_from(claims.expires_at_unix_seconds).map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?)
                 .bind(&canonical_claims)
                 .execute(&mut *tx).await;
             let inserted = matches!(insert, Ok(ref result) if result.rows_affected() == 1);
@@ -552,13 +562,13 @@ impl ArtifactKeyAgentReplayLedger for PgHpkeKeyAgentStore {
                 return Err(KeyAgentServiceError::BindingRejected);
             }
             let challenge_id = Uuid::parse_str(&claims.challenge_id)
-                .map_err(|_| KeyAgentServiceError::BindingRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?;
             let digest = Self::claims_digest(claims)?;
             let mut tx = self
                 .agent_pool
                 .begin()
                 .await
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             Self::require_database_role(&mut tx, "eghil_key_agent").await?;
             let (attestation_id, authority_key, node_id) =
                 Self::validate_current_binding(&mut tx, claims).await?;
@@ -568,32 +578,32 @@ impl ArtifactKeyAgentReplayLedger for PgHpkeKeyAgentStore {
             let grant = sqlx::query(
                 "SELECT claims_sha256,consumed_at,expires_at>clock_timestamp() AS live FROM eghil_runtime_hpke_key_agent_grants WHERE jti=$1 AND grant_id=$2 AND challenge_id=$3 AND attestation_id=$4 FOR UPDATE"
             ).bind(&claims.jti).bind(&claims.grant_id).bind(challenge_id).bind(attestation_id)
-                .fetch_optional(&mut *tx).await.map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+                .fetch_optional(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
                 .ok_or(KeyAgentServiceError::ReplayOrFenceRejected)?;
             let stored_digest: String = grant
                 .try_get("claims_sha256")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let consumed_at: Option<time::OffsetDateTime> = grant
                 .try_get("consumed_at")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             let live: bool = grant
                 .try_get("live")
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             if stored_digest != digest || consumed_at.is_some() || !live {
                 return Err(KeyAgentServiceError::ReplayOrFenceRejected);
             }
             let update = sqlx::query("UPDATE eghil_runtime_hpke_key_agent_grants SET consumed_at=clock_timestamp() WHERE jti=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()")
-                .bind(&claims.jti).execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?;
+                .bind(&claims.jti).execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?;
             if update.rows_affected() != 1 {
                 return Err(KeyAgentServiceError::ReplayOrFenceRejected);
             }
             // Consumption and its authorization audit are one atomic commit.
             Self::insert_audit_event_tx(&mut tx, &authorization_consumed_event(claims))
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             tx.commit()
                 .await
-                .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))
         })
     }
 }
@@ -613,17 +623,17 @@ impl ArtifactKeyAgentAudit for PgHpkeKeyAgentStore {
                 KeyAgentAuditOutcome::DecryptionRejected => "decryption_rejected",
             };
             let attestation_id = Uuid::parse_str(&event.evidence_receipt_id)
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             let challenge_id = Uuid::parse_str(&event.challenge_id)
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             let mut tx = self
                 .agent_pool
                 .begin()
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             Self::require_database_role(&mut tx, "eghil_key_agent")
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             let result = sqlx::query(
                 "INSERT INTO eghil_runtime_hpke_key_agent_audit (event_id,outcome,jti,grant_id,challenge_id,attestation_id,authority_key,node_id,host_identity_sha256,client_certificate_sha256,tenant_id,artifact_id,release_id,recipient_key_id,recipient_public_key_sha256,envelope_sha256,aad_sha256,runtime_generation,fencing_token,policy_epoch) SELECT $1,$2,$3,$4,$5,$6,g.authority_key,g.node_id,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18 FROM eghil_runtime_hpke_key_agent_grants g WHERE g.jti=$3 AND g.grant_id=$4 AND g.challenge_id=$5 AND g.attestation_id=$6 AND g.host_identity_sha256=$7 AND g.client_certificate_sha256=$8 AND g.tenant_id=$9 AND g.artifact_id=$10 AND g.release_id=$11 AND g.recipient_key_id=$12 AND g.recipient_public_key_sha256=$13 AND g.envelope_sha256=$14 AND g.aad_sha256=$15 AND g.runtime_generation=$16 AND g.fencing_token=$17 AND g.policy_epoch=$18 AND g.consumed_at IS NOT NULL"
             )
@@ -631,16 +641,16 @@ impl ArtifactKeyAgentAudit for PgHpkeKeyAgentStore {
                 .bind(attestation_id).bind(&event.host_identity_sha256).bind(&event.client_certificate_sha256)
                 .bind(&event.tenant_id).bind(&event.artifact_id).bind(&event.release_id).bind(&event.recipient_key_id)
                 .bind(&event.recipient_public_key_sha256).bind(&event.envelope_sha256).bind(&event.aad_sha256)
-                .bind(Self::positive_i64(event.runtime_generation).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-                .bind(Self::positive_i64(event.fencing_token).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-                .bind(Self::positive_i64(event.policy_epoch).map_err(|_| KeyAgentServiceError::AuditUnavailable)?)
-                .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .bind(Self::positive_i64(event.runtime_generation).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+                .bind(Self::positive_i64(event.fencing_token).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+                .bind(Self::positive_i64(event.policy_epoch).map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?)
+                .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             if result.rows_affected() != 1 {
                 return Err(KeyAgentServiceError::AuditUnavailable);
             }
             tx.commit()
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             Ok(())
         })
     }
@@ -658,10 +668,10 @@ impl ArtifactKeyAgentAudit for PgHpkeKeyAgentStore {
                 .agent_pool
                 .begin()
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             Self::require_database_role(&mut tx, "eghil_key_agent")
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             // `validate_current_binding` locks the KF20 expected-host parent row
             // and checks active mTLS certificate, recipient key, policy epoch,
             // serving generation and fence in this same transaction. Lifecycle
@@ -669,11 +679,11 @@ impl ArtifactKeyAgentAudit for PgHpkeKeyAgentStore {
             // linearization point.
             Self::validate_current_binding(&mut tx, claims)
                 .await
-                .map_err(|_| KeyAgentServiceError::BindingRejected)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::BindingRejected))?;
             Self::insert_audit_event_tx(&mut tx, &event).await?;
             tx.commit()
                 .await
-                .map_err(|_| KeyAgentServiceError::AuditUnavailable)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::AuditUnavailable))?;
             Ok(())
         })
     }
@@ -716,15 +726,15 @@ impl PgHpkeKeyAgentStore {
         command: &HpkeKeyLifecycleCommand,
     ) -> Result<String, KeyAgentServiceError> {
         let bytes = serde_json::to_vec(command)
-            .map_err(|_| KeyAgentServiceError::InvalidLifecycleCommand)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::InvalidLifecycleCommand))?;
         Ok(hex_sha256(&bytes))
     }
 
     fn lifecycle_timestamp(seconds: u64) -> Result<time::OffsetDateTime, KeyAgentServiceError> {
         let seconds =
-            i64::try_from(seconds).map_err(|_| KeyAgentServiceError::InvalidLifecycleCommand)?;
+            i64::try_from(seconds).map_err(|error| db_fail(error, KeyAgentServiceError::InvalidLifecycleCommand))?;
         time::OffsetDateTime::from_unix_timestamp(seconds)
-            .map_err(|_| KeyAgentServiceError::InvalidLifecycleCommand)
+            .map_err(|error| db_fail(error, KeyAgentServiceError::InvalidLifecycleCommand))
     }
 
     fn lifecycle_action(value: &str) -> Result<&'static str, KeyAgentServiceError> {
@@ -745,28 +755,28 @@ impl PgHpkeKeyAgentStore {
             "SELECT event_id,correlation_id,command_sha256,credential_kind,action,credential_id,epoch \
              FROM eghil_runtime_hpke_key_lifecycle_events WHERE correlation_id=$1"
         ).bind(command.correlation_id).fetch_optional(&mut **tx).await
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         let Some(row) = row else {
             return Ok(None);
         };
         let stored_digest: String = row
             .try_get("command_sha256")
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         if stored_digest != command_digest {
             return Err(KeyAgentServiceError::LifecycleConflict);
         }
         let kind: String = row
             .try_get("credential_kind")
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         let action: String = row
             .try_get("action")
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         let credential_id: String = row
             .try_get("credential_id")
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         let epoch: i64 = row
             .try_get("epoch")
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         let credential_kind = match kind.as_str() {
             "peer_certificate" => "peer_certificate",
             "recipient_key" => "recipient_key",
@@ -775,14 +785,14 @@ impl PgHpkeKeyAgentStore {
         Ok(Some(HpkeKeyLifecycleReceipt {
             event_id: row
                 .try_get("event_id")
-                .map_err(|_| KeyAgentServiceError::LifecycleConflict)?,
+                .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?,
             correlation_id: row
                 .try_get("correlation_id")
-                .map_err(|_| KeyAgentServiceError::LifecycleConflict)?,
+                .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?,
             credential_kind,
             action: Self::lifecycle_action(&action)?,
             credential_id,
-            epoch: u64::try_from(epoch).map_err(|_| KeyAgentServiceError::LifecycleConflict)?,
+            epoch: u64::try_from(epoch).map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?,
         }))
     }
 
@@ -795,14 +805,14 @@ impl PgHpkeKeyAgentStore {
             .issuer_pool
             .begin()
             .await
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         Self::require_database_role(&mut tx, "eghil_trust_verifier").await?;
         let receipt = Self::find_lifecycle_receipt_tx(&mut tx, command, command_digest)
             .await?
             .ok_or(KeyAgentServiceError::LifecycleConflict)?;
         tx.commit()
             .await
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         Ok(receipt)
     }
 
@@ -818,7 +828,7 @@ impl PgHpkeKeyAgentStore {
         .bind(&command.node_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| KeyAgentServiceError::LifecycleConflict)?
+        .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?
         .ok_or(KeyAgentServiceError::LifecycleConflict)
     }
 
@@ -830,7 +840,7 @@ impl PgHpkeKeyAgentStore {
             "SELECT COALESCE(MAX(certificate_epoch),0)+1 FROM eghil_runtime_hpke_peer_certificates WHERE authority_key=$1 AND node_id=$2"
         ).bind(&command.authority_key).bind(&command.node_id)
             .fetch_one(&mut **tx).await
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))
     }
 
     async fn next_recipient_key_epoch(
@@ -841,7 +851,7 @@ impl PgHpkeKeyAgentStore {
             "SELECT COALESCE(MAX(key_epoch),0)+1 FROM eghil_runtime_hpke_recipient_keys WHERE authority_key=$1 AND node_id=$2"
         ).bind(&command.authority_key).bind(&command.node_id)
             .fetch_one(&mut **tx).await
-            .map_err(|_| KeyAgentServiceError::LifecycleConflict)
+            .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))
     }
 
     async fn append_lifecycle_event(
@@ -865,7 +875,7 @@ impl PgHpkeKeyAgentStore {
             .bind(&command.authority_key).bind(&command.node_id).bind(kind).bind(action)
             .bind(credential_id).bind(previous_credential_id).bind(credential_sha256)
             .bind(epoch).bind(&command.actor_id).bind(&command.reason_code)
-            .execute(&mut **tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+            .execute(&mut **tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
         if result.rows_affected() != 1 {
             return Err(KeyAgentServiceError::LifecycleConflict);
         }
@@ -881,7 +891,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
         Box::pin(async move {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| KeyAgentServiceError::ClockUnavailable)?
+                .map_err(|error| db_fail(error, KeyAgentServiceError::ClockUnavailable))?
                 .as_secs();
             validate_hpke_key_lifecycle_command(command, now)?;
             let command_digest = Self::lifecycle_command_digest(command)?;
@@ -889,7 +899,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                 .issuer_pool
                 .begin()
                 .await
-                .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
             Self::require_database_role(&mut tx, "eghil_trust_verifier").await?;
             // Lock the host identity before the first consistent read. In
             // MySQL REPEATABLE READ this ensures the read snapshot is created
@@ -902,7 +912,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
             {
                 tx.commit()
                     .await
-                    .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                 return Ok(receipt);
             }
             let (kind, action, credential_id, previous_id, digest, epoch) = match &command.mutation
@@ -923,7 +933,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                         .bind(host_identity_sha256).bind(epoch)
                         .bind(Self::lifecycle_timestamp(*not_before_unix_seconds)?)
                         .bind(Self::lifecycle_timestamp(*not_after_unix_seconds)?)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     (
                         "peer_certificate",
                         "enrolled",
@@ -950,7 +960,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                         "UPDATE eghil_runtime_hpke_peer_certificates SET status='retired' WHERE authority_key=$1 AND node_id=$2 AND certificate_sha256=$3 AND host_identity_sha256=$4 AND certificate_epoch=$5 AND status='active'"
                     ).bind(&command.authority_key).bind(&command.node_id).bind(current_certificate_sha256)
                         .bind(host_identity_sha256).bind(expected).execute(&mut *tx).await
-                        .map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     if update.rows_affected() != 1 {
                         return Err(KeyAgentServiceError::LifecycleConflict);
                     }
@@ -960,7 +970,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                         .bind(host_identity_sha256).bind(epoch)
                         .bind(Self::lifecycle_timestamp(*not_before_unix_seconds)?)
                         .bind(Self::lifecycle_timestamp(*not_after_unix_seconds)?)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     (
                         "peer_certificate",
                         "rotated",
@@ -978,7 +988,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                     let update = sqlx::query(
                         "UPDATE eghil_runtime_hpke_peer_certificates SET status='revoked',revoked_at=clock_timestamp() WHERE authority_key=$1 AND node_id=$2 AND certificate_sha256=$3 AND certificate_epoch=$4 AND status='active'"
                     ).bind(&command.authority_key).bind(&command.node_id).bind(certificate_sha256).bind(expected)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     if update.rows_affected() != 1 {
                         return Err(KeyAgentServiceError::LifecycleConflict);
                     }
@@ -1004,7 +1014,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                         .bind(public_key_sha256).bind(epoch)
                         .bind(Self::lifecycle_timestamp(*not_before_unix_seconds)?)
                         .bind(Self::lifecycle_timestamp(*not_after_unix_seconds)?)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     (
                         "recipient_key",
                         "enrolled",
@@ -1027,7 +1037,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                     let update = sqlx::query(
                         "UPDATE eghil_runtime_hpke_recipient_keys SET status='retired' WHERE authority_key=$1 AND node_id=$2 AND recipient_key_id=$3 AND key_epoch=$4 AND status='active'"
                     ).bind(&command.authority_key).bind(&command.node_id).bind(current_recipient_key_id).bind(expected)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     if update.rows_affected() != 1 {
                         return Err(KeyAgentServiceError::LifecycleConflict);
                     }
@@ -1037,7 +1047,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                         .bind(new_public_key_sha256).bind(epoch)
                         .bind(Self::lifecycle_timestamp(*not_before_unix_seconds)?)
                         .bind(Self::lifecycle_timestamp(*not_after_unix_seconds)?)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     (
                         "recipient_key",
                         "rotated",
@@ -1055,12 +1065,12 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                     let digest: String = sqlx::query_scalar(
                         "SELECT public_key_sha256 FROM eghil_runtime_hpke_recipient_keys WHERE authority_key=$1 AND node_id=$2 AND recipient_key_id=$3 AND key_epoch=$4 AND status='active' FOR UPDATE"
                     ).bind(&command.authority_key).bind(&command.node_id).bind(recipient_key_id).bind(expected)
-                        .fetch_optional(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?
+                        .fetch_optional(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?
                         .ok_or(KeyAgentServiceError::LifecycleConflict)?;
                     let update = sqlx::query(
                         "UPDATE eghil_runtime_hpke_recipient_keys SET status='revoked',revoked_at=clock_timestamp() WHERE authority_key=$1 AND node_id=$2 AND recipient_key_id=$3 AND key_epoch=$4 AND status='active'"
                     ).bind(&command.authority_key).bind(&command.node_id).bind(recipient_key_id).bind(expected)
-                        .execute(&mut *tx).await.map_err(|_| KeyAgentServiceError::LifecycleConflict)?;
+                        .execute(&mut *tx).await.map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?;
                     if update.rows_affected() != 1 {
                         return Err(KeyAgentServiceError::LifecycleConflict);
                     }
@@ -1101,7 +1111,7 @@ impl ArtifactHpkeKeyLifecycleAdmin for PgHpkeKeyAgentStore {
                 credential_kind: kind,
                 action: Self::lifecycle_action(action)?,
                 credential_id,
-                epoch: u64::try_from(epoch).map_err(|_| KeyAgentServiceError::LifecycleConflict)?,
+                epoch: u64::try_from(epoch).map_err(|error| db_fail(error, KeyAgentServiceError::LifecycleConflict))?,
             };
             match tx.commit().await {
                 Ok(()) => Ok(receipt),
@@ -1144,19 +1154,19 @@ impl KeyAgentPeerIdentityResolver for PgHpkeKeyAgentStore {
             .bind(client_certificate_sha256)
             .fetch_optional(&self.agent_pool)
             .await
-            .map_err(|_| KeyAgentServiceError::ReplayOrFenceRejected)?
+            .map_err(|error| db_fail(error, KeyAgentServiceError::ReplayOrFenceRejected))?
             .ok_or(KeyAgentServiceError::UnauthenticatedPeer)?;
 
             let identity = ResolvedKeyAgentPeerIdentity {
                 authority_key: row
                     .try_get("authority_key")
-                    .map_err(|_| KeyAgentServiceError::UnauthenticatedPeer)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::UnauthenticatedPeer))?,
                 node_id: row
                     .try_get("node_id")
-                    .map_err(|_| KeyAgentServiceError::UnauthenticatedPeer)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::UnauthenticatedPeer))?,
                 host_identity_sha256: row
                     .try_get("host_identity_sha256")
-                    .map_err(|_| KeyAgentServiceError::UnauthenticatedPeer)?,
+                    .map_err(|error| db_fail(error, KeyAgentServiceError::UnauthenticatedPeer))?,
             };
             if !is_lowercase_sha256(&identity.host_identity_sha256) {
                 return Err(KeyAgentServiceError::UnauthenticatedPeer);

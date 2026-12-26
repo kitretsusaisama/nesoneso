@@ -92,10 +92,113 @@ pub fn check_paths(schema: &[FieldSchema], paths: &[String], view: &str) -> Resu
 /// the leaf, so `@foreach(rows as row){{ row.name }}` reads no root while
 /// `{{ row.name }}` outside the loop does.
 pub fn root_reads(nodes: &[Node]) -> Vec<String> {
+    root_reads_with_locals(nodes, &[])
+}
+
+/// Like [`root_reads`], but treating `extra_locals` as bound names (the
+/// include/component data keys injected into a child template's scope).
+pub fn root_reads_with_locals(nodes: &[Node], extra_locals: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    collect_root_reads(nodes, &mut Vec::new(), &mut out);
+    let mut locals = extra_locals.to_vec();
+    collect_root_reads(nodes, &mut locals, &mut out);
     out.sort();
     out.dedup();
+    out
+}
+
+/// A template referenced from inside another template (`@extends`,
+/// `@include*`, `@component`) together with the local names its render
+/// scope inherits from the call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildTemplate {
+    pub name: String,
+    pub locals: Vec<String>,
+    pub only_if_exists: bool,
+}
+
+/// Collect the child templates (`@include*` / `@component`) referenced
+/// anywhere in `nodes`, carrying the locals visible at each call site.
+pub fn child_templates(nodes: &[Node], initial_locals: &[String]) -> Vec<ChildTemplate> {
+    fn walk(nodes: &[Node], locals: &[String], out: &mut Vec<ChildTemplate>) {
+        for node in nodes {
+            match node {
+                Node::ForEach {
+                    vars,
+                    body,
+                    empty,
+                    ..
+                } => {
+                    let mut inner = locals.to_vec();
+                    if let Some(key) = &vars.key {
+                        inner.push(key.clone());
+                    }
+                    inner.push(vars.item.clone());
+                    walk(body, &inner, out);
+                    if let Some(empty) = empty {
+                        walk(empty, locals, out);
+                    }
+                    continue;
+                }
+                Node::For { spec, body } => {
+                    let mut inner = locals.to_vec();
+                    let var = match spec {
+                        ForSpec::Range { var, .. } | ForSpec::CStyle { var, .. } => var,
+                    };
+                    inner.push(var.clone());
+                    walk(body, &inner, out);
+                    continue;
+                }
+                Node::Error { body, .. } => {
+                    let mut inner = locals.to_vec();
+                    inner.push("message".to_string());
+                    walk(body, &inner, out);
+                    continue;
+                }
+                Node::Include {
+                    name,
+                    data,
+                    only_if_exists,
+                    ..
+                } => {
+                    let mut child_locals = locals.to_vec();
+                    child_locals.extend(data.iter().map(|(key, _)| key.clone()));
+                    out.push(ChildTemplate {
+                        name: name.clone(),
+                        locals: child_locals,
+                        only_if_exists: *only_if_exists,
+                    });
+                }
+                Node::Component {
+                    name,
+                    data,
+                    slots,
+                    body,
+                } => {
+                    let mut child_locals = locals.to_vec();
+                    child_locals.extend(data.iter().map(|(key, _)| key.clone()));
+                    child_locals.push("slot".to_string());
+                    child_locals.extend(slots.iter().map(|(slot, _)| slot.clone()));
+                    out.push(ChildTemplate {
+                        name: name.clone(),
+                        locals: child_locals,
+                        only_if_exists: false,
+                    });
+                    for (_, slot_body) in slots {
+                        walk(slot_body, locals, out);
+                    }
+                    walk(body, locals, out);
+                    continue;
+                }
+                _ => {}
+            }
+            for body in bodies(node) {
+                walk(body, locals, out);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(nodes, initial_locals, &mut out);
     out
 }
 
@@ -120,6 +223,13 @@ fn collect_root_reads(nodes: &[Node], locals: &mut Vec<String>, out: &mut Vec<St
             Node::Js { expr } => push_root_expr(expr, locals, out),
             Node::Isset { path, .. } => push_root_path(path, locals, out),
             Node::Empty { operand, .. } => push_root_operand(operand, locals, out),
+            Node::Error { body, .. } => {
+                // The renderer binds `message` inside @error(...) bodies.
+                let mut inner = locals.clone();
+                inner.push("message".to_string());
+                collect_root_reads(body, &mut inner, out);
+                continue;
+            }
             Node::If { branches, .. } => {
                 for (cond, _) in branches {
                     push_root_cond(cond, locals, out);
@@ -468,10 +578,39 @@ mod tests {
     }
 
     #[test]
+    fn error_body_message_is_a_local_not_a_root_read() {
+        let reads = root_reads(&nodes("@vm@error(\"email\"){{ message }}@enderror"));
+        assert!(reads.is_empty(), "{reads:?}");
+    }
+
+    #[test]
     fn a_loop_variable_is_not_local_outside_its_loop() {
         let reads = root_reads(&nodes(
             "@vm@foreach(vm.rows as row){{ row.name }}@endforeach{{ row.name }}",
         ));
         assert_eq!(reads, vec!["row.name"]);
+    }
+
+    #[test]
+    fn child_templates_carry_call_site_locals() {
+        let children = child_templates(
+            &nodes(
+                "@vm@foreach(vm.rows as row)@include(\"row\", [\"extra\" => row.x])@endforeach@component(\"card\", [\"level\" => vm.title])@slot(\"title\")T@endslot body @endcomponent",
+            ),
+            &[],
+        );
+        let include = children
+            .iter()
+            .find(|child| child.name == "row")
+            .expect("include collected");
+        assert!(include.locals.contains(&"row".to_string()));
+        assert!(include.locals.contains(&"extra".to_string()));
+        let component = children
+            .iter()
+            .find(|child| child.name == "card")
+            .expect("component collected");
+        assert!(component.locals.contains(&"level".to_string()));
+        assert!(component.locals.contains(&"slot".to_string()));
+        assert!(component.locals.contains(&"title".to_string()));
     }
 }

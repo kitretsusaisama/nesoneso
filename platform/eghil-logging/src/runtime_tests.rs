@@ -104,6 +104,56 @@ fn policy_drop_rule_stops_events() {
 }
 
 #[test]
+fn policy_drop_wins_over_retain() {
+    let base = temp_dir("policy-drop-retain");
+    let log_file = base.join("app.jsonl");
+    let mut cfg = base_config(&base, &log_file);
+    cfg.policy.push(PolicyRuleConfig {
+        name: "drop-and-retain".into(),
+        when: "level == \"debug\"".into(),
+        actions: vec!["drop".into(), "retain".into()],
+    });
+    let runtime = ObservabilityRuntime::new(cfg, ServiceIdentity::new("t", "test"), &[]).unwrap();
+    runtime.start().unwrap();
+
+    runtime.debug("must be dropped", crate::fields!());
+    runtime.shutdown(Duration::from_secs(2));
+
+    let lines = read_lines(&log_file);
+    assert!(
+        !lines.iter().any(|l| l.contains("must be dropped")),
+        "documented drop-wins precedence: {lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn policy_hash_action_uses_sha256_prefix_not_plaintext() {
+    let base = temp_dir("policy-hash");
+    let log_file = base.join("app.jsonl");
+    let mut cfg = base_config(&base, &log_file);
+    cfg.policy.push(PolicyRuleConfig {
+        name: "hash-account".into(),
+        when: "level == \"info\"".into(),
+        actions: vec!["hash:account".into()],
+    });
+    let runtime = ObservabilityRuntime::new(cfg, ServiceIdentity::new("t", "test"), &[]).unwrap();
+    runtime.start().unwrap();
+
+    runtime.info("hashed event", crate::fields!("account" => "acct-12345"));
+    runtime.shutdown(Duration::from_secs(2));
+
+    let lines = read_lines(&log_file);
+    let line = lines
+        .iter()
+        .find(|l| l.contains("hashed event"))
+        .expect("event exported");
+    assert!(!line.contains("acct-12345"), "plaintext leaked: {line}");
+    assert!(line.contains("sha256:"), "expected sha256 prefix: {line}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn queue_overflow_counts_drops_and_protects_queue() {
     let base = temp_dir("overflow");
     let log_file = base.join("app.jsonl");
@@ -208,6 +258,57 @@ fn wal_replay_recovers_durable_events_after_outage() {
     assert!(
         lines.iter().any(|l| l.contains("payment gateway down")),
         "replayed event exported: {lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn wal_anchors_after_redaction_and_never_persists_dropped_events() {
+    let base = temp_dir("wal-redact");
+    let log_file = base.join("app.jsonl");
+    let mut cfg = base_config(&base, &log_file);
+    cfg.exporters.remove("file"); // keep the WAL unacked with the failing exporter
+    cfg.policy.push(PolicyRuleConfig {
+        name: "drop-critical".into(),
+        when: "level == \"critical\"".into(),
+        actions: vec!["drop".into()],
+    });
+    let runtime = ObservabilityRuntime::new(
+        cfg,
+        ServiceIdentity::new("t", "test"),
+        &[Box::new(FlakyPlugin {
+            failures_until: u64::MAX,
+        })],
+    )
+    .unwrap();
+    runtime.start().unwrap();
+    runtime.emit_log(
+        eghil_telemetry::Level::Critical,
+        "policy-dropped durable",
+        crate::fields!(),
+    );
+    runtime.error(
+        "durable secret",
+        crate::fields!("password" => "hunter2", "keep" => "ok"),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    runtime.shutdown(Duration::from_secs(2));
+
+    let wal_cfg = eghil_buffer::wal::WalConfig::new(base.join("wal"));
+    let wal = eghil_buffer::wal::Wal::open(wal_cfg).unwrap();
+    let (records, _) = wal.replay(0).unwrap();
+    let body = records
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.bytes))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!records.is_empty(), "durable event must be WAL-anchored");
+    assert!(!body.contains("hunter2"), "plaintext secret in WAL: {body}");
+    assert!(body.contains("[REDACTED]"), "redacted value in WAL: {body}");
+    assert!(body.contains("keep"), "non-secret field preserved: {body}");
+    assert!(
+        !body.contains("policy-dropped durable"),
+        "policy-dropped event must not be WAL-anchored: {body}"
     );
     let _ = std::fs::remove_dir_all(&base);
 }

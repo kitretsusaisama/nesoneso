@@ -22,7 +22,7 @@ fn snapshot(principal: PrincipalId, tenant: TenantId, capabilities: &[&str]) -> 
         capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
         capability_condition_sets: std::collections::BTreeMap::new(),
         valid_until: None,
-        scope_paths: ["clinic/1".to_string()].into_iter().collect(),
+        scope_paths: ["CLINIC|1".to_string()].into_iter().collect(),
         authorization_revision: AuthorizationRevision::ZERO,
         feature_revision: FeatureRevision::ZERO,
         module_revision: ModuleRevision::ZERO,
@@ -97,12 +97,12 @@ fn an_undecidable_request_is_denied_and_says_which_conjunct_refused_it() {
     assert_eq!(locked.via, "policy.state", "a locked resource refuses");
 
     let inside = engine.decide(&DecisionInput {
-        resource_owner_path: Some("clinic/1"),
+        resource_owner_path: Some("CLINIC|1"),
         ..input(principal, tenant, "patient.read")
     });
     assert!(inside.allowed, "a resource inside the scope is reachable");
     let outside = engine.decide(&DecisionInput {
-        resource_owner_path: Some("clinic/2"),
+        resource_owner_path: Some("CLINIC|2"),
         ..input(principal, tenant, "patient.read")
     });
     assert_eq!(
@@ -140,7 +140,7 @@ fn a_stale_snapshot_forces_the_safe_path_instead_of_a_ttl() {
     let current = engine.bump_revision();
     let stale = engine.decide(&input(principal, tenant, "patient.read"));
     assert!(!stale.allowed);
-    assert_eq!(stale.via, "policy.stale-revision");
+    assert_eq!(stale.via, "policy.stale-snapshot");
     assert_eq!(engine.revision(), current, "the engine carries the new revision");
 
     // Re-hydration at the current revision decides again.

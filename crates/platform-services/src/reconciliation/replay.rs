@@ -1,8 +1,5 @@
 //! Historical event replay engine with side-effect classification (P14.11).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use crate::events::EventEnvelope;
@@ -81,9 +78,9 @@ impl HistoricalReplayEngine {
         H: Fn(EventEnvelope, SideEffectClassification) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let scanned = events.len();
-        let replayed = Arc::new(AtomicUsize::new(0));
-        let skipped = Arc::new(AtomicUsize::new(0));
+        let mut scanned = 0usize;
+        let mut replayed = 0usize;
+        let mut skipped = 0usize;
 
         for envelope in events {
             // Apply tenant filter
@@ -100,40 +97,70 @@ impl HistoricalReplayEngine {
                 }
             }
 
+            // Apply time-window filters with checked epoch-millisecond
+            // conversion; unrepresentable timestamps fail closed.
+            if filter.from_epoch_ms.is_some() || filter.to_epoch_ms.is_some() {
+                let Some(timestamp_ms) = event_epoch_millis(envelope) else {
+                    continue;
+                };
+                if let Some(from) = filter.from_epoch_ms {
+                    if timestamp_ms < from {
+                        continue;
+                    }
+                }
+                if let Some(to) = filter.to_epoch_ms {
+                    if timestamp_ms > to {
+                        continue;
+                    }
+                }
+            }
+
+            scanned += 1;
+
             // Classify side effect
             let classification = SideEffectClassifier::classify(&envelope.event_type);
 
             match mode {
                 ReplayMode::DryRun => {
-                    // Dry run: do not execute handler
+                    // Dry run: count what would execute without invoking handler
                     if classification == SideEffectClassification::ExternalNonIdempotentSideEffect {
-                        skipped.fetch_add(1, Ordering::SeqCst);
+                        skipped += 1;
+                    } else {
+                        replayed += 1;
                     }
-                    replayed.fetch_add(1, Ordering::SeqCst);
                 }
                 ReplayMode::ProjectionRebuild => {
                     // Suppress external non-idempotent side effects
                     if classification == SideEffectClassification::ExternalNonIdempotentSideEffect {
-                        skipped.fetch_add(1, Ordering::SeqCst);
+                        skipped += 1;
                         // Skip handler execution!
                     } else {
                         handler(envelope.clone(), classification).await;
-                        replayed.fetch_add(1, Ordering::SeqCst);
+                        replayed += 1;
                     }
                 }
                 ReplayMode::LiveReplay => {
                     // Execute all handlers
                     handler(envelope.clone(), classification).await;
-                    replayed.fetch_add(1, Ordering::SeqCst);
+                    replayed += 1;
                 }
             }
         }
 
         ReplayReport {
             events_scanned: scanned,
-            events_replayed: replayed.load(Ordering::SeqCst),
-            side_effects_skipped: skipped.load(Ordering::SeqCst),
+            events_replayed: replayed,
+            side_effects_skipped: skipped,
             mode,
         }
     }
+}
+
+fn event_epoch_millis(envelope: &EventEnvelope) -> Option<u64> {
+    let nanos = envelope.timestamp.unix_timestamp_nanos();
+    let millis = nanos.div_euclid(1_000_000);
+    if millis < 0 {
+        return None;
+    }
+    u64::try_from(millis).ok()
 }

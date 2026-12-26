@@ -150,6 +150,10 @@ pub use runtime_fleet_trust::{
     KF20_MIN_SERVING_PROTOCOL_VERSION, KF20_PROVIDER_IDENTITY_SCHEMA,
     KF21_MAX_CONCURRENT_NATIVE_EVIDENCE, KF21_MAX_NATIVE_EVIDENCE_BYTES,
     KF21_PROVIDER_IDENTITY_SCHEMA, KF21_PROVIDER_VERIFY_TIMEOUT_MS, KF21_REMOTE_SIGN_TIMEOUT_MS,
+    LEGACY_KF20_HOST_ATTESTATION_SCHEMA, LEGACY_KF20_PROVIDER_IDENTITY_SCHEMA,
+    LEGACY_KF21_PROVIDER_IDENTITY_SCHEMA, is_kf20_provider_identity_schema,
+    is_kf21_provider_identity_schema, is_supported_host_attestation_schema,
+    is_supported_provider_identity_schema,
 };
 
 pub use key_agent::{
@@ -159,5 +163,7 @@ pub use key_agent::{
     HpkeKeyLifecycleReceipt, KeyAgentAuditEvent, KeyAgentAuditOutcome,
     KeyAgentPeerIdentityResolver, KeyAgentPeerScope, KeyAgentServiceError,
     ResolvedKeyAgentPeerIdentity, KF23_KEY_AGENT_AUDIENCE, KF23_KEY_AGENT_CAPABILITY_SCHEMA,
-    KF23_KEY_AGENT_HPKE_SUITE,
+    KF23_KEY_AGENT_HPKE_SUITE, LEGACY_KF23_KEY_AGENT_AUDIENCE,
+    LEGACY_KF23_KEY_AGENT_CAPABILITY_SCHEMA, is_supported_key_agent_audience,
+    is_supported_key_agent_capability_schema,
 };

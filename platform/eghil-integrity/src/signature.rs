@@ -23,6 +23,8 @@ pub const TRUST_ROOT_FILE: &str = "trust/release-signing.toml";
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 /// The module attestation predicate type.
 pub const MODULE_PREDICATE_TYPE: &str = "https://eghil.dev/attestation/module/v1";
+/// Pre-rename module attestation predicate type kept for verification.
+pub const LEGACY_MODULE_PREDICATE_TYPE: &str = "https://kelson.dev/attestation/module/v1";
 /// The only signature algorithm v1 accepts.
 pub const ENVELOPE_ALG: &str = "ed25519";
 
@@ -81,6 +83,102 @@ impl std::error::Error for AttestationError {}
 
 fn malformed(message: impl Into<String>) -> AttestationError {
     AttestationError::new(MALFORMED, message)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Semver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
+}
+
+fn parse_semver(value: &str) -> Option<Semver> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let (without_build, build) = match value.split_once('+') {
+        Some((core, build)) => (core, Some(build)),
+        None => (value, None),
+    };
+    if build.is_some_and(|build| {
+        build.is_empty()
+            || build.contains('+')
+            || build
+                .split('.')
+                .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }) {
+        return None;
+    }
+    let (core, prerelease) = match without_build.split_once('-') {
+        Some((core, pre)) => {
+            if pre.is_empty()
+                || pre.split('.').any(|id| {
+                    id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return None;
+            }
+            (core, Some(pre.to_string()))
+        }
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major_text = parts.next()?;
+    let minor_text = parts.next()?;
+    let patch_text = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    for part in [major_text, minor_text, patch_text] {
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+    }
+    Some(Semver {
+        major: major_text.parse().ok()?,
+        minor: minor_text.parse().ok()?,
+        patch: patch_text.parse().ok()?,
+        prerelease,
+    })
+}
+
+fn compare_prerelease(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(a), Some(b)) => {
+                let order = match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(a), Ok(b)) => a.cmp(&b),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => a.cmp(b),
+                };
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+fn compare_semver(left: &Semver, right: &Semver) -> std::cmp::Ordering {
+    (left.major, left.minor, left.patch)
+        .cmp(&(right.major, right.minor, right.patch))
+        .then_with(|| match (&left.prerelease, &right.prerelease) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => compare_prerelease(a, b),
+        })
 }
 
 // ------------------------------------------------------------------ trust root
@@ -159,8 +257,21 @@ impl TrustRoot {
         let mut min_version = None;
         let mut revoked_keys = Vec::new();
         let mut epoch = 1_u64;
-        if let Some(policy) = table.get("policy").and_then(toml::Value::as_table) {
-            if let Some(mode_str) = policy.get("mode").and_then(toml::Value::as_str) {
+        if let Some(policy_value) = table.get("policy") {
+            let policy = policy_value
+                .as_table()
+                .ok_or_else(|| malformed("trust root: [policy] must be a table"))?;
+            for name in policy.keys() {
+                if !matches!(name.as_str(), "mode" | "min_version" | "epoch" | "revoked_keys") {
+                    return Err(malformed(format!(
+                        "trust root: [policy] unknown field {name:?}"
+                    )));
+                }
+            }
+            if let Some(mode_value) = policy.get("mode") {
+                let mode_str = mode_value
+                    .as_str()
+                    .ok_or_else(|| malformed("trust root: [policy].mode must be a string"))?;
                 policy_mode = match mode_str {
                     "enforce" => TrustPolicyMode::Enforce,
                     "record-only" => TrustPolicyMode::RecordOnly,
@@ -171,7 +282,15 @@ impl TrustRoot {
                     }
                 };
             }
-            if let Some(mv) = policy.get("min_version").and_then(toml::Value::as_str) {
+            if let Some(mv_value) = policy.get("min_version") {
+                let mv = mv_value.as_str().ok_or_else(|| {
+                    malformed("trust root: [policy].min_version must be a string")
+                })?;
+                if parse_semver(mv).is_none() {
+                    return Err(malformed(format!(
+                        "trust root: [policy].min_version {mv:?} is not valid semver"
+                    )));
+                }
                 min_version = Some(mv.to_string());
             }
             if let Some(value) = policy.get("epoch") {
@@ -183,38 +302,80 @@ impl TrustRoot {
                         malformed("trust root: [policy].epoch must be a positive integer")
                     })?;
             }
-            if let Some(revoked) = policy.get("revoked_keys").and_then(toml::Value::as_array) {
+            if let Some(revoked_value) = policy.get("revoked_keys") {
+                let revoked = revoked_value.as_array().ok_or_else(|| {
+                    malformed("trust root: [policy].revoked_keys must be an array of key ids")
+                })?;
                 for item in revoked {
-                    if let Some(k) = item.as_str() {
-                        revoked_keys.push(k.to_string());
-                    }
+                    let key_id = item
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .ok_or_else(|| {
+                            malformed(
+                                "trust root: [policy].revoked_keys entries must be non-empty strings",
+                            )
+                        })?;
+                    revoked_keys.push(key_id.to_string());
                 }
             }
         }
         let mut publishers = Vec::new();
-        if let Some(pub_arr) = table.get("publisher").and_then(toml::Value::as_array) {
-            for entry in pub_arr {
-                let Some(tbl) = entry.as_table() else {
-                    continue;
-                };
+        if let Some(publisher_value) = table.get("publisher") {
+            let pub_arr = publisher_value
+                .as_array()
+                .ok_or_else(|| malformed("trust root: [[publisher]] must be an array of tables"))?;
+            for (idx, entry) in pub_arr.iter().enumerate() {
+                let tbl = entry.as_table().ok_or_else(|| {
+                    malformed(format!("trust root: [[publisher]] entry {idx} is not a table"))
+                })?;
+                for name in tbl.keys() {
+                    if !matches!(name.as_str(), "id" | "key_ids") {
+                        return Err(malformed(format!(
+                            "trust root: [[publisher]] entry {idx}: unknown field {name:?}"
+                        )));
+                    }
+                }
                 let id = tbl
                     .get("id")
                     .and_then(toml::Value::as_str)
-                    .unwrap_or_default()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| {
+                        malformed(format!(
+                            "trust root: [[publisher]] entry {idx}: missing non-empty `id`"
+                        ))
+                    })?
                     .to_string();
-                let key_ids = tbl
+                let raw_key_ids = tbl
                     .get("key_ids")
                     .and_then(toml::Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(toml::Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !id.is_empty() {
-                    publishers.push(TrustedPublisher { id, key_ids });
+                    .ok_or_else(|| {
+                        malformed(format!(
+                            "trust root: [[publisher]] entry {idx}: missing `key_ids` array"
+                        ))
+                    })?;
+                if raw_key_ids.is_empty() {
+                    return Err(malformed(format!(
+                        "trust root: [[publisher]] entry {idx}: `key_ids` must not be empty"
+                    )));
                 }
+                let mut key_ids = Vec::with_capacity(raw_key_ids.len());
+                for item in raw_key_ids {
+                    let key_id = item
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .ok_or_else(|| {
+                            malformed(format!(
+                                "trust root: [[publisher]] entry {idx}: key_ids entries must be non-empty strings"
+                            ))
+                        })?;
+                    if key_ids.iter().any(|existing| existing == key_id) {
+                        return Err(malformed(format!(
+                            "trust root: [[publisher]] entry {idx}: duplicate key id {key_id:?}"
+                        )));
+                    }
+                    key_ids.push(key_id.to_string());
+                }
+                publishers.push(TrustedPublisher { id, key_ids });
             }
         }
         let entries = table
@@ -264,8 +425,23 @@ impl TrustRoot {
             }
             keys.push(key);
         }
+        for publisher in &publishers {
+            if let Some(unknown) = publisher
+                .key_ids
+                .iter()
+                .find(|key_id| !keys.iter().any(|key| key.id == **key_id))
+            {
+                return Err(malformed(format!(
+                    "trust root: publisher {:?} references unknown key {:?}",
+                    publisher.id, unknown
+                )));
+            }
+        }
         let mut roles = BTreeMap::new();
-        if let Some(role_table) = table.get("roles").and_then(toml::Value::as_table) {
+        if let Some(role_value) = table.get("roles") {
+            let role_table = role_value
+                .as_table()
+                .ok_or_else(|| malformed("trust root: [roles] must be a table"))?;
             for (role, value) in role_table {
                 if role.trim().is_empty() {
                     return Err(malformed("trust root: role name must not be empty"));
@@ -409,7 +585,18 @@ impl TrustRoot {
 
     pub fn check_anti_replay(&self, version: &str) -> Result<(), AttestationError> {
         if let Some(min_v) = &self.min_version {
-            if version < min_v.as_str() {
+            let current = parse_semver(version).ok_or_else(|| {
+                AttestationError::new(
+                    REPLAY_REJECTED,
+                    format!("policy violation: module version {version:?} is not valid semver"),
+                )
+            })?;
+            let floor = parse_semver(min_v).ok_or_else(|| {
+                malformed(format!(
+                    "policy violation: anti-replay floor {min_v:?} is not valid semver"
+                ))
+            })?;
+            if compare_semver(&current, &floor) == std::cmp::Ordering::Less {
                 return Err(AttestationError::new(
                     REPLAY_REJECTED,
                     format!(
@@ -684,9 +871,12 @@ impl ModuleAttestation {
                 statement.statement_type
             )));
         }
-        if statement.predicate_type != MODULE_PREDICATE_TYPE {
+        if !matches!(
+            statement.predicate_type.as_str(),
+            MODULE_PREDICATE_TYPE | LEGACY_MODULE_PREDICATE_TYPE
+        ) {
             return Err(malformed(format!(
-                "attestation statement: predicateType {:?} is not {MODULE_PREDICATE_TYPE:?}",
+                "attestation statement: predicateType {:?} is neither {MODULE_PREDICATE_TYPE:?} nor {LEGACY_MODULE_PREDICATE_TYPE:?}",
                 statement.predicate_type
             )));
         }
@@ -1239,5 +1429,56 @@ mod tests {
             revoked_env.verify(&trust, b"stmt").unwrap_err().code,
             REVOKED_KEY
         );
+        trust
+            .check_anti_replay("0.10.0")
+            .expect("semver 0.10.0 is newer than 0.2.0");
+        assert_eq!(
+            trust.check_anti_replay("corrupt").unwrap_err().code,
+            REPLAY_REJECTED
+        );
+    }
+
+    #[test]
+    fn trust_root_rejects_unknown_or_malformed_policy_and_publisher_fields() {
+        let signing = key(34);
+        let public = signing.public_key_hex();
+        let base_keys = format!(
+            "\n[[key]]\nid = \"{KEY_ID}\"\npublic_key = \"{public}\"\n"
+        );
+        assert!(TrustRoot::from_toml(&format!(
+            "[policy]\nrevoked_key = [\"{KEY_ID}\"]\n{base_keys}"
+        ))
+        .is_err());
+        assert!(TrustRoot::from_toml(&format!(
+            "[policy]\nrevoked_keys = \"{KEY_ID}\"\n{base_keys}"
+        ))
+        .is_err());
+        assert!(TrustRoot::from_toml(&format!(
+            "[policy]\nmin_version = \"not-semver\"\n{base_keys}"
+        ))
+        .is_err());
+        assert!(TrustRoot::from_toml(&format!(
+            "[[publisher]]\nid = \"publisher\"\nkey_ids = [\"missing-key\"]\n{base_keys}"
+        ))
+        .is_err());
+        assert!(TrustRoot::from_toml(&format!(
+            "[[publisher]]\nid = \"publisher\"\nkey_ids = [\"{KEY_ID}\"]\nextra = true\n{base_keys}"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn legacy_module_predicate_type_still_parses() {
+        let mut statement = ModuleAttestation::new(
+            "module.wasm",
+            &"a".repeat(64),
+            "notes",
+            "0.1.0",
+            &["notes.read".to_string()],
+            None,
+        );
+        statement.predicate_type = LEGACY_MODULE_PREDICATE_TYPE.to_string();
+        let raw = serde_json::to_vec(&statement).expect("serializes");
+        assert!(ModuleAttestation::parse(&raw).is_ok());
     }
 }

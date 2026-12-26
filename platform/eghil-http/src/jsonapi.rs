@@ -120,8 +120,12 @@ pub fn split(result: &Value) -> Split {
                 .cloned();
             let included = map.get("included").and_then(Value::as_array).cloned();
             let payload = match map.get("data") {
+                Some(Value::Null) => Value::Null,
                 Some(data) if data.is_object() || data.is_array() => data.clone(),
-                _ => {
+                // A scalar/null `data` slot fails closed to null rather than
+                // being re-read as an attribute of a synthesized resource.
+                Some(_) => Value::Null,
+                None => {
                     let mut body = map.clone();
                     if meta.is_some() {
                         body.remove("meta");
@@ -501,6 +505,17 @@ mod tests {
             document["data"]["relationships"]["author"]["data"]["type"],
             "people"
         );
+    }
+
+    #[test]
+    fn null_primary_data_renders_as_null_not_an_empty_resource() {
+        let body = json!({ "data": null });
+        let document = doc("notes", body, None, "/notes/n-1");
+        assert_eq!(document["data"], Value::Null);
+        assert!(document["data"].get("attributes").is_none());
+
+        let scalar_slot = doc("notes", json!({ "data": "oops" }), None, "/notes");
+        assert_eq!(scalar_slot["data"], Value::Null);
     }
 
     #[test]

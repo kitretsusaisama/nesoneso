@@ -22,15 +22,17 @@ fn field_constraints(tokens: &[String]) -> (serde_json::Map<String, serde_json::
     // 3.1 type array (["string", "null"]) instead of a separate keyword.
     let mut declared: Option<&'static str> = None;
     let mut nullable = false;
+    let mut min_bound: Option<u64> = None;
+    let mut max_bound: Option<u64> = None;
     let rules = eghil_validation::parse_rules(tokens).unwrap_or_default();
     for rule in &rules {
         match rule {
             eghil_validation::Rule::Required => required = true,
             eghil_validation::Rule::Min(n) => {
-                schema.insert("minLength".into(), json!(n));
+                min_bound = Some(*n);
             }
             eghil_validation::Rule::Max(n) => {
-                schema.insert("maxLength".into(), json!(n));
+                max_bound = Some(*n);
             }
             eghil_validation::Rule::OneOf(values) => {
                 schema.insert("enum".into(), json!(values));
@@ -48,9 +50,9 @@ fn field_constraints(tokens: &[String]) -> (serde_json::Map<String, serde_json::
             eghil_validation::Rule::Uuid => {
                 schema.insert("format".into(), json!("uuid"));
             }
-            eghil_validation::Rule::Date => {
-                schema.insert("format".into(), json!("date-time"));
-            }
+            // Runtime accepts date, minute-precision, and RFC3339 timestamps;
+            // a single `format: date-time` would reject valid date-only input.
+            eghil_validation::Rule::Date => {}
             eghil_validation::Rule::E164 => {}
             // Wave 4 types -> JSON Schema types (OpenAPI 3.1).
             eghil_validation::Rule::Nullable => nullable = true,
@@ -154,6 +156,17 @@ fn field_constraints(tokens: &[String]) -> (serde_json::Map<String, serde_json::
             | eghil_validation::Rule::Lte(_) => {}
         }
     }
+    let (min_kw, max_kw) = match declared {
+        Some("integer" | "number") => ("minimum", "maximum"),
+        Some("array") => ("minItems", "maxItems"),
+        _ => ("minLength", "maxLength"),
+    };
+    if let Some(n) = min_bound {
+        schema.insert(min_kw.into(), json!(n));
+    }
+    if let Some(n) = max_bound {
+        schema.insert(max_kw.into(), json!(n));
+    }
     let ty = match (declared, nullable) {
         (Some(t), true) => json!([t, "null"]),
         (Some(t), false) => json!(t),
@@ -253,6 +266,18 @@ fn responses() -> serde_json::Value {
 pub fn emit_openapi(graph: &PlatformGraph, title: &str, version: &str) -> serde_json::Value {
     let mut paths: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>> =
         std::collections::BTreeMap::new();
+    let mut operation_uses: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for module in &graph.modules {
+        for route in &module.routes {
+            let qualified_operation = if route.operation.contains('.') {
+                route.operation.clone()
+            } else {
+                format!("{}.{}", module.name(), route.operation)
+            };
+            *operation_uses.entry(qualified_operation).or_default() += 1;
+        }
+    }
 
     for module in &graph.modules {
         for route in &module.routes {
@@ -262,13 +287,28 @@ pub fn emit_openapi(graph: &PlatformGraph, title: &str, version: &str) -> serde_
             } else {
                 format!("{}.{}", module.name(), route.operation)
             };
+            // Route-file routes live in synthetic modules (`routes_api`) but
+            // belong to the module named by the qualified operation prefix.
+            let owner = route
+                .operation
+                .split_once('.')
+                .and_then(|(prefix, _)| graph.modules.iter().find(|m| m.name() == prefix));
+            let tag_module = owner.unwrap_or(module).name().to_string();
+            let mut operation_id = qualified_operation.replace('.', "__");
+            if operation_uses.get(&qualified_operation).copied().unwrap_or(0) > 1 {
+                let path_token: String = route
+                    .path
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect::<String>()
+                    .trim_matches('_')
+                    .to_string();
+                operation_id = format!("{operation_id}__{method}_{path_token}");
+            }
             let mut operation = serde_json::Map::new();
-            operation.insert(
-                "operationId".into(),
-                json!(qualified_operation.replace('.', "__")),
-            );
+            operation.insert("operationId".into(), json!(operation_id));
             operation.insert("summary".into(), json!(qualified_operation));
-            operation.insert("tags".into(), json!([module.name().to_string()]));
+            operation.insert("tags".into(), json!([tag_module]));
             operation.insert("x-eghil-capability".into(), json!(route.capability));
             operation.insert(
                 "x-eghil-plane".into(),
@@ -312,7 +352,20 @@ pub fn emit_openapi(graph: &PlatformGraph, title: &str, version: &str) -> serde_
             // (body methods only), plus the OpenAPI-native deprecation
             // marker for deprecated routes (L72).
             if matches!(method.as_str(), "post" | "put" | "patch") {
-                if let Some(schema) = request_body_schema(module, &route.operation) {
+                let schema = request_body_schema(module, &route.operation).or_else(|| {
+                    route.operation.split_once('.').and_then(|(prefix, op)| {
+                        if owner.is_some() {
+                            graph
+                                .modules
+                                .iter()
+                                .find(|m| m.name() == prefix)
+                                .and_then(|owner| request_body_schema(owner, op))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some(schema) = schema {
                     let body_required = schema
                         .get("required")
                         .and_then(|v| v.as_array())
@@ -682,6 +735,72 @@ rules = ["string", "max:16"]
         assert!(required.contains(&json!("amount")));
         assert!(!required.contains(&json!("note")));
     }
+    #[test]
+    fn openapi_uses_type_aware_bounds_and_disambiguates_shared_operation_ids() {
+        let manifest = ModuleManifest::from_toml(
+            r#"
+[module]
+name = "people"
+version = "0.1.0"
+api = 1
+maturity = "L0"
+plane = "tenant"
+description = "People"
+
+[capabilities]
+update = { profile = "COMMAND" }
+create = { profile = "COMMAND" }
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/people/{id}"
+operation = "update"
+capability = "update"
+
+[[routes]]
+method = "PATCH"
+path = "/api/v1/people/{id}"
+operation = "update"
+capability = "update"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/people"
+operation = "create"
+capability = "create"
+
+[[validation]]
+operation = "update"
+field = "age"
+rules = ["integer", "min:18", "max:120"]
+
+[[validation]]
+operation = "update"
+field = "born"
+rules = ["date"]
+
+[[validation]]
+operation = "update"
+field = "tags"
+rules = ["array", "min:1", "max:5"]
+"#,
+        )
+        .expect("manifest parses");
+        let graph = PlatformGraph::compile(vec![manifest]).expect("graph compiles");
+        let doc = emit_openapi(&graph, "eghil-platform", "0.1.0");
+        let put = &doc["paths"]["/api/v1/people/{id}"]["put"];
+        let patch = &doc["paths"]["/api/v1/people/{id}"]["patch"];
+        assert_ne!(put["operationId"], patch["operationId"]);
+        assert_eq!(doc["paths"]["/api/v1/people"]["post"]["operationId"], "people__create");
+        let schema = &put["requestBody"]["content"]["application/json"]["schema"];
+        assert_eq!(schema["properties"]["age"]["minimum"], json!(18));
+        assert_eq!(schema["properties"]["age"]["maximum"], json!(120));
+        assert!(schema["properties"]["age"].get("minLength").is_none());
+        assert_eq!(schema["properties"]["tags"]["minItems"], json!(1));
+        assert_eq!(schema["properties"]["tags"]["maxItems"], json!(5));
+        assert!(schema["properties"]["born"].get("format").is_none());
+    }
+
     #[test]
     fn openapi_publishes_bounded_ingress_and_precondition_error_contracts() {
         let graph = PlatformGraph::compile(vec![manifest()]).expect("graph compiles");

@@ -277,6 +277,36 @@ pub trait FlagStore: Send + Sync {
         stage: RolloutStage,
     ) -> Result<FlagState, AppError>;
     fn revision(&self) -> Result<FeatureRevision, AppError>;
+
+    /// Atomically transform a flag's global stage (read + update + persist
+    /// under the store's own lock/serialization). A missing entry starts at
+    /// `fallback`. The default fallback is non-atomic but preserves source
+    /// compatibility for external implementations; built-in stores override it.
+    fn update_stage(
+        &self,
+        name: &str,
+        fallback: RolloutStage,
+        update: &(dyn Fn(RolloutStage) -> RolloutStage),
+    ) -> Result<FlagState, AppError> {
+        let current = self.get(name)?.map(|state| state.stage).unwrap_or(fallback);
+        self.set_stage(name, update(current))
+    }
+
+    /// Read all flag states together with the revision they belong to. Must be
+    /// a consistent pair so a snapshot cannot mix states from one revision
+    /// with the revision of another concurrent mutation.
+    fn snapshot_state(&self) -> Result<(Vec<FlagState>, FeatureRevision), AppError> {
+        for _ in 0..3 {
+            let before = self.revision()?;
+            let states = self.all()?;
+            let after = self.revision()?;
+            if before == after {
+                return Ok((states, after));
+            }
+        }
+        let states = self.all()?;
+        Ok((states, self.revision()?))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -353,13 +383,45 @@ impl FlagStore for InMemoryFlagStore {
     fn revision(&self) -> Result<FeatureRevision, AppError> {
         Ok(self.inner.read().unwrap().1)
     }
+
+    fn update_stage(
+        &self,
+        name: &str,
+        fallback: RolloutStage,
+        update: &(dyn Fn(RolloutStage) -> RolloutStage),
+    ) -> Result<FlagState, AppError> {
+        let mut guard = self.inner.write().unwrap();
+        let (states, revision) = &mut *guard;
+        let state = match states.iter_mut().find(|s| s.name == name) {
+            Some(existing) => existing,
+            None => {
+                states.push(FlagState {
+                    name: name.to_string(),
+                    stage: fallback,
+                    tenant_stages: vec![],
+                });
+                states.last_mut().expect("just pushed")
+            }
+        };
+        state.stage = update(state.stage);
+        let out = state.clone();
+        *revision = FeatureRevision(revision.0 + 1);
+        Ok(out)
+    }
+
+    fn snapshot_state(&self) -> Result<(Vec<FlagState>, FeatureRevision), AppError> {
+        let guard = self.inner.read().unwrap();
+        Ok((guard.0.clone(), guard.1))
+    }
 }
 
 /// File-backed store for single-node + CLI usage (`storage/framework/flags.json`).
-/// Same semantics as InMemoryFlagStore plus atomic-enough persistence
-/// (write temp file, rename). Multi-node deployments get a postgres store.
+/// Same semantics as InMemoryFlagStore plus atomic persistence (unique temp
+/// file, then rename) serialized by an in-process mutex. Multi-node
+/// deployments get a postgres store.
 pub struct FileFlagStore {
     path: std::path::PathBuf,
+    gate: std::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -372,7 +434,16 @@ struct FileFlagDocument {
 
 impl FileFlagStore {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            gate: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn load(&self) -> Result<FileFlagDocument, AppError> {
@@ -391,14 +462,29 @@ impl FileFlagStore {
         }
         let raw =
             serde_json::to_string_pretty(doc).map_err(|e| AppError::internal(e.to_string()))?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, raw).map_err(|e| AppError::internal(format!("flags write: {e}")))?;
-        std::fs::rename(&tmp, &self.path)
-            .map_err(|e| AppError::internal(format!("flags rename: {e}")))?;
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("flags.json");
+        let tmp = self.path.with_file_name(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = std::fs::write(&tmp, raw) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::internal(format!("flags write: {e}")));
+        }
+        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::internal(format!("flags rename: {e}")));
+        }
         Ok(())
     }
 
     fn mutate(&self, name: &str, f: impl FnOnce(&mut FlagState)) -> Result<FlagState, AppError> {
+        let _guard = self.lock();
         let mut doc = self.load()?;
         let state = match doc.states.iter_mut().find(|s| s.name == name) {
             Some(existing) => existing,
@@ -421,10 +507,12 @@ impl FileFlagStore {
 
 impl FlagStore for FileFlagStore {
     fn get(&self, name: &str) -> Result<Option<FlagState>, AppError> {
+        let _guard = self.lock();
         Ok(self.load()?.states.into_iter().find(|s| s.name == name))
     }
 
     fn all(&self) -> Result<Vec<FlagState>, AppError> {
+        let _guard = self.lock();
         self.load().map(|doc| doc.states)
     }
 
@@ -448,7 +536,40 @@ impl FlagStore for FileFlagStore {
     }
 
     fn revision(&self) -> Result<FeatureRevision, AppError> {
+        let _guard = self.lock();
         self.load().map(|doc| doc.revision)
+    }
+
+    fn update_stage(
+        &self,
+        name: &str,
+        fallback: RolloutStage,
+        update: &(dyn Fn(RolloutStage) -> RolloutStage),
+    ) -> Result<FlagState, AppError> {
+        let _guard = self.lock();
+        let mut doc = self.load()?;
+        let state = match doc.states.iter_mut().find(|s| s.name == name) {
+            Some(existing) => existing,
+            None => {
+                doc.states.push(FlagState {
+                    name: name.to_string(),
+                    stage: fallback,
+                    tenant_stages: vec![],
+                });
+                doc.states.last_mut().expect("just pushed")
+            }
+        };
+        state.stage = update(state.stage);
+        let out = state.clone();
+        doc.revision = FeatureRevision(doc.revision.0 + 1);
+        self.save(&doc)?;
+        Ok(out)
+    }
+
+    fn snapshot_state(&self) -> Result<(Vec<FlagState>, FeatureRevision), AppError> {
+        let _guard = self.lock();
+        let doc = self.load()?;
+        Ok((doc.states, doc.revision))
     }
 }
 
@@ -460,7 +581,7 @@ pub fn resolve_snapshot(
     store: &dyn FlagStore,
     input: &FlagInput<'_>,
 ) -> Result<FeatureSnapshot, AppError> {
-    let states = store.all()?;
+    let (states, revision) = store.snapshot_state()?;
     let mut enabled = BTreeSet::new();
     for def in registry.definitions() {
         let state = states.iter().find(|s| s.name == def.name);
@@ -469,7 +590,7 @@ pub fn resolve_snapshot(
         }
     }
     Ok(FeatureSnapshot {
-        revision: store.revision()?,
+        revision,
         flags: enabled,
     })
 }
@@ -501,26 +622,24 @@ impl FlagService {
         self.store.set_tenant_stage(name, tenant, stage)
     }
 
-    /// Advance one ladder step (100% stays at 100%).
+    /// Advance one ladder step (100% stays at 100%). A flag with no stored
+    /// state yet starts from its definition's `default_stage`.
     pub fn advance(&self, name: &str) -> Result<FlagState, AppError> {
-        self.require_known(name)?;
-        let current = self
-            .store
-            .get(name)?
-            .map(|s| s.stage)
-            .unwrap_or(RolloutStage::Disabled);
-        self.store.set_stage(name, current.advance())
+        let def = self.require_known(name)?;
+        self.store
+            .update_stage(name, def.default_stage, &|stage: RolloutStage| {
+                stage.advance()
+            })
     }
 
-    /// Roll back one ladder step (disabled stays disabled).
+    /// Roll back one ladder step (disabled stays disabled). A flag with no
+    /// stored state yet starts from its definition's `default_stage`.
     pub fn rollback(&self, name: &str) -> Result<FlagState, AppError> {
-        self.require_known(name)?;
-        let current = self
-            .store
-            .get(name)?
-            .map(|s| s.stage)
-            .unwrap_or(RolloutStage::Disabled);
-        self.store.set_stage(name, current.rollback())
+        let def = self.require_known(name)?;
+        self.store
+            .update_stage(name, def.default_stage, &|stage: RolloutStage| {
+                stage.rollback()
+            })
     }
 
     pub fn enabled(&self, name: &str, input: &FlagInput<'_>) -> Result<bool, AppError> {
@@ -861,5 +980,133 @@ mod tests {
         assert_eq!(state.stage, RolloutStage::Percent10);
         assert_eq!(store2.revision().unwrap(), FeatureRevision(1));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn advance_and_rollback_fall_back_to_definition_default_stage() {
+        let mut reg = FlagRegistry::new();
+        for name in ["gradual.roll", "gradual.adv"] {
+            reg.register(FlagDefinition {
+                name: name.into(),
+                description: String::new(),
+                default_stage: RolloutStage::Percent10,
+                rules: vec![],
+            })
+            .unwrap();
+        }
+        let svc = FlagService::new(Arc::new(reg), Arc::new(InMemoryFlagStore::new()));
+        assert_eq!(
+            svc.rollback("gradual.roll").unwrap().stage,
+            RolloutStage::Percent1
+        );
+        assert_eq!(
+            svc.advance("gradual.adv").unwrap().stage,
+            RolloutStage::Percent50
+        );
+        // Once stored, later steps use the stored stage.
+        assert_eq!(
+            svc.advance("gradual.roll").unwrap().stage,
+            RolloutStage::Percent10
+        );
+    }
+
+    #[test]
+    fn concurrent_advances_are_atomic_and_serialize_through_the_store() {
+        let mut reg = FlagRegistry::new();
+        reg.register(def("race.v2")).unwrap();
+        let svc = Arc::new(FlagService::new(
+            Arc::new(reg),
+            Arc::new(InMemoryFlagStore::new()),
+        ));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let svc = svc.clone();
+            handles.push(std::thread::spawn(move || svc.advance("race.v2").unwrap()));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let state = svc.store.get("race.v2").unwrap().unwrap();
+        assert_eq!(state.stage, RolloutStage::Percent50);
+        assert_eq!(svc.store.revision().unwrap(), FeatureRevision(4));
+    }
+
+    #[test]
+    fn file_store_serializes_writes_and_uses_unique_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil-flags-race-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let path = dir.join("flags.json");
+        let store = Arc::new(FileFlagStore::new(&path));
+        let mut handles = Vec::new();
+        for worker in 0..4u8 {
+            let store = store.clone();
+            handles.push(std::thread::spawn(move || {
+                for step in 0..10u8 {
+                    let stage = if (worker + step) % 2 == 0 {
+                        RolloutStage::Percent10
+                    } else {
+                        RolloutStage::Percent50
+                    };
+                    store.set_stage("billing.v2", stage).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(store.revision().unwrap(), FeatureRevision(40));
+        assert_eq!(store.all().unwrap().len(), 1);
+        let mut entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec!["flags.json".to_string()],
+            "no temp files may remain after atomic saves"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_reads_states_and_revision_from_the_same_point() {
+        let store: Arc<dyn FlagStore> = Arc::new(InMemoryFlagStore::new());
+        store.set_stage("toggle.v2", RolloutStage::Disabled).unwrap();
+        let writer_store = store.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer_stop = stop.clone();
+        let writer = std::thread::spawn(move || {
+            let mut i = 0u64;
+            while !writer_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let stage = if i % 2 == 0 {
+                    RolloutStage::Percent100
+                } else {
+                    RolloutStage::Disabled
+                };
+                writer_store.set_stage("toggle.v2", stage).unwrap();
+                i += 1;
+                std::thread::yield_now();
+            }
+        });
+        let mut reg = FlagRegistry::new();
+        reg.register(def("toggle.v2")).unwrap();
+        let svc = FlagService::new(Arc::new(reg), store);
+        let eval_input = input("prod", PrincipalId::new());
+        for _ in 0..2_000 {
+            let snap = svc.snapshot(&eval_input).unwrap();
+            let expected = snap.revision.0 % 2 == 0;
+            assert_eq!(
+                snap.flags.contains("toggle.v2"),
+                expected,
+                "states and revision must come from the same snapshot (rev {})",
+                snap.revision.0
+            );
+            std::thread::yield_now();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
     }
 }

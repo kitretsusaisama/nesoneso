@@ -2,6 +2,7 @@ use control::marketplace::{
     DistributionChannel, ExtensionCapability, ExtensionManifest, ExtensionRevocationList,
     FleetExtensionDistributor, MarketplaceCatalog, MarketplaceError, PublisherId, PublisherRecord,
 };
+use eghil_integrity::signature::SigningKey;
 use std::time::SystemTime;
 
 #[test]
@@ -9,11 +10,12 @@ fn test_publisher_lifecycle_and_verification() {
     let mut catalog = MarketplaceCatalog::new();
     let publisher_id = PublisherId::new();
     let now = SystemTime::now();
+    let signing_key = SigningKey::from_seed(&[31u8; 32]).unwrap();
 
     let record = PublisherRecord::new(
         publisher_id,
         "Acme Security Inc".to_string(),
-        "ed25519_pub_acme_12345".to_string(),
+        signing_key.public_key_hex(),
         "security@acme.corp".to_string(),
         now,
     );
@@ -47,14 +49,29 @@ fn test_publisher_lifecycle_and_verification() {
     // 2. Verify publisher
     catalog.verify_publisher(&publisher_id).unwrap();
 
-    // 3. Publishing succeeds after verification
+    // 2b. Invalid signature is rejected before publication
+    let bad_sig = catalog
+        .publish_extension(
+            &publisher_id,
+            "acme.zero-trust".to_string(),
+            "0.9.0".to_string(),
+            wasm_bytes,
+            "sig_invalid".to_string(),
+            manifest.clone(),
+            now,
+        )
+        .unwrap_err();
+    assert!(matches!(bad_sig, MarketplaceError::InvalidSignature { .. }));
+
+    // 3. Publishing succeeds after verification with a real Ed25519 signature
+    let signature = signing_key.sign("publisher", wasm_bytes).sig;
     let release = catalog
         .publish_extension(
             &publisher_id,
             "acme.zero-trust".to_string(),
             "1.0.0".to_string(),
             wasm_bytes,
-            "sig_acme_valid_signature".to_string(),
+            signature.clone(),
             manifest.clone(),
             now,
         )
@@ -69,7 +86,7 @@ fn test_publisher_lifecycle_and_verification() {
             "acme.zero-trust".to_string(),
             "1.0.0".to_string(),
             wasm_bytes,
-            "sig_acme_valid_signature".to_string(),
+            signature,
             manifest,
             now,
         )
@@ -86,11 +103,12 @@ fn test_publisher_revocation_cascades_quarantine_fail_closed() {
     let mut catalog = MarketplaceCatalog::new();
     let publisher_id = PublisherId::new();
     let now = SystemTime::now();
+    let signing_key = SigningKey::from_seed(&[32u8; 32]).unwrap();
 
     let record = PublisherRecord::new(
         publisher_id,
         "Rogue Publisher Ltd".to_string(),
-        "ed25519_pub_rogue".to_string(),
+        signing_key.public_key_hex(),
         "rogue@attacker.org".to_string(),
         now,
     );
@@ -113,7 +131,7 @@ fn test_publisher_revocation_cascades_quarantine_fail_closed() {
             "rogue.collector".to_string(),
             "1.0.0".to_string(),
             wasm_bytes,
-            "sig_rogue_signature".to_string(),
+            signing_key.sign("publisher", wasm_bytes).sig,
             manifest,
             now,
         )
@@ -155,12 +173,13 @@ fn test_fleet_extension_distribution_package_and_revocation_list() {
     };
 
     let wasm_bytes = b"\x00asm\x01\x00\x00\x00_metrics_exporter".to_vec();
+    let signing_key = SigningKey::from_seed(&[33u8; 32]).unwrap();
 
     let mut catalog = MarketplaceCatalog::new();
     catalog.register_publisher(PublisherRecord::new(
         publisher_id,
         "Prometheus Team".to_string(),
-        "ed25519_prom".to_string(),
+        signing_key.public_key_hex(),
         "admin@prom.org".to_string(),
         now,
     ));
@@ -172,7 +191,7 @@ fn test_fleet_extension_distribution_package_and_revocation_list() {
             "prom.metrics".to_string(),
             "2.1.0".to_string(),
             &wasm_bytes,
-            "sig_prom_valid".to_string(),
+            signing_key.sign("publisher", &wasm_bytes).sig,
             manifest,
             now,
         )

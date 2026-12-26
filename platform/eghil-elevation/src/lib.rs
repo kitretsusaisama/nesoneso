@@ -229,11 +229,27 @@ impl ElevationStore {
         is_write: bool,
         now: OffsetDateTime,
     ) -> Result<ElevationLease, AppError> {
-        let lease = self
-            .active_lease(operator, tenant, capability, now)
-            .ok_or_else(|| AppError::validation("no active elevation lease"))?;
-        lease.authorize_resource(resource_path, is_write, now)?;
-        Ok(lease)
+        let active: Vec<ElevationLease> = self
+            .leases
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|lease| {
+                lease.operator == operator
+                    && lease.target_tenant == tenant
+                    && lease.capability == capability
+                    && !lease.expired(now)
+            })
+            .cloned()
+            .collect();
+        let mut last_error = None;
+        for lease in active {
+            match lease.authorize_resource(resource_path, is_write, now) {
+                Ok(()) => return Ok(lease),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| AppError::validation("no active elevation lease")))
     }
 
     /// Revocation is retained as a tombstone in this in-memory store. A durable
@@ -405,6 +421,29 @@ mod tests {
         assert!(store
             .active_lease(op, tenant, "support.view", now)
             .is_none());
+    }
+
+    #[test]
+    fn authorize_checks_every_active_lease_not_only_the_first() {
+        let store = ElevationStore::new();
+        let now = OffsetDateTime::now_utc();
+        let mut read_only = lease_at(true, 60, "read incident", now);
+        let operator = read_only.operator;
+        let tenant = read_only.target_tenant;
+        read_only.scope_paths = vec!["LE1|BR1".into()];
+        let mut write = lease_at(false, 60, "write incident", now);
+        write.operator = operator;
+        write.target_tenant = tenant;
+        write.scope_paths = vec!["LE1|BR2".into()];
+        store.grant(read_only, now).unwrap();
+        store.grant(write, now).unwrap();
+        let authorized = store
+            .authorize_resource(operator, tenant, "support.view", Some("LE1|BR2|DEPT1"), true, now)
+            .expect("the second lease authorizes the write");
+        assert!(!authorized.read_only);
+        assert!(store
+            .authorize_resource(operator, tenant, "support.view", Some("LE1|BR3"), true, now)
+            .is_err());
     }
 }
 

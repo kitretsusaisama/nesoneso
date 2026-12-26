@@ -92,24 +92,31 @@ fn diff_walk(before: &Value, after: &Value, path: String, out: &mut Vec<DiffEntr
             }
         }
         (Value::Array(previous), Value::Array(current)) => {
+            let array_path = |index: usize| {
+                if path.is_empty() {
+                    index.to_string()
+                } else {
+                    format!("{path}.{index}")
+                }
+            };
             let common = previous.len().min(current.len());
             for index in 0..common {
                 diff_walk(
                     &previous[index],
                     &current[index],
-                    format!("{path}.{index}"),
+                    array_path(index),
                     out,
                 );
             }
             for (index, value) in current.iter().enumerate().skip(common) {
                 out.push(DiffEntry {
-                    path: format!("{path}.{index}"),
+                    path: array_path(index),
                     after: value.clone(),
                 });
             }
             for index in common..previous.len() {
                 out.push(DiffEntry {
-                    path: format!("{path}.{index}"),
+                    path: array_path(index),
                     after: Value::Null,
                 });
             }
@@ -154,6 +161,17 @@ pub trait LiveNode: Send + Sync + std::fmt::Debug {
     fn state_value(&self) -> Result<Value, ViewError>;
     /// Re-render through the spine's checked render.
     fn rerender(&self, engine: &ViewsEngine) -> Result<LiveRender, ViewError>;
+    /// Render and snapshot the state atomically (the default locks twice;
+    /// `LiveSession` overrides it to hold one lock so the revision reported
+    /// always matches the state diff).
+    fn rerender_with_state(
+        &self,
+        engine: &ViewsEngine,
+    ) -> Result<(LiveRender, Value), ViewError> {
+        let render = self.rerender(engine)?;
+        let state = self.state_value()?;
+        Ok((render, state))
+    }
 }
 
 impl<S: ViewModel + Send + 'static> LiveNode for LiveSession<S> {
@@ -171,6 +189,13 @@ impl<S: ViewModel + Send + 'static> LiveNode for LiveSession<S> {
 
     fn rerender(&self, engine: &ViewsEngine) -> Result<LiveRender, ViewError> {
         LiveSession::rerender(self, engine)
+    }
+
+    fn rerender_with_state(
+        &self,
+        engine: &ViewsEngine,
+    ) -> Result<(LiveRender, Value), ViewError> {
+        LiveSession::rerender_with_state(self, engine)
     }
 }
 
@@ -279,11 +304,30 @@ impl LiveWire {
     pub fn publish(
         &self,
         id: &LiveId,
-        node: &dyn LiveNode,
+        _node: &dyn LiveNode,
     ) -> Result<Option<Vec<DiffEntry>>, ViewError> {
-        self.sessions.get(id)?;
-        let render = node.rerender(&self.engine)?;
-        let after = node.state_value()?;
+        let hosted = match self.sessions.get(id) {
+            Ok(node) => node,
+            Err(error) => {
+                self.published.lock().unwrap().remove(id);
+                return Err(error);
+            }
+        };
+        // Lazily drop remembered state for sessions that are no longer hosted.
+        {
+            let keys: Vec<LiveId> = self.published.lock().unwrap().keys().copied().collect();
+            let stale: Vec<LiveId> = keys
+                .into_iter()
+                .filter(|key| *key != *id && self.sessions.get(key).is_err())
+                .collect();
+            if !stale.is_empty() {
+                let mut published = self.published.lock().unwrap();
+                for key in stale {
+                    published.remove(&key);
+                }
+            }
+        }
+        let (render, after) = hosted.rerender_with_state(&self.engine)?;
         let mut published = self.published.lock().unwrap();
         let before = published.get(id).cloned().unwrap_or_else(|| json!({}));
         let diff = state_diff(&before, &after);

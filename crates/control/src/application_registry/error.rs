@@ -9,6 +9,9 @@ pub enum ApplicationRegistryError {
     #[error("Application {0} was not found")]
     ApplicationNotFound(ApplicationId),
 
+    #[error("Application {0} already exists")]
+    ApplicationAlreadyExists(ApplicationId),
+
     #[error("Application slug '{0}' already exists in organization {1}")]
     SlugAlreadyExists(String, OrganizationId),
 

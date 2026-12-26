@@ -382,7 +382,7 @@ pub(crate) fn check(
         // A wrong password, a missing verifier and a missing principal are
         // indistinguishable from the outside — all read "incorrect".
         Rule::CurrentPassword => match v {
-            Value::String(s) => match ctx.verifier() {
+            Value::String(s) if ctx.principal().is_some() => match ctx.verifier() {
                 Some(verify) if verify(s) => None,
                 _ => Some("is incorrect".into()),
             },
@@ -834,17 +834,29 @@ fn decimal_message(n: u8) -> String {
 }
 
 /// Decimal places in an already-numeric string. `None` = not decimal-shaped
-/// (exponent notation fails, mirroring Laravel's `/^[+-]?\d*\.?(\d*)$/`).
+/// (exponent notation, a trailing dot or a bare sign fails; mirrors Laravel's
+/// `/^[+-]?\d*\.?(\d*)$/` with at least one digit).
 fn decimal_places(s: &str) -> Option<usize> {
-    match s.find('.') {
-        None => Some(0),
-        Some(i) => {
-            let frac = &s[i + 1..];
-            if frac.is_empty() || frac.chars().all(|c| c.is_ascii_digit()) {
-                Some(frac.len())
-            } else {
-                None
+    let body = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if body.is_empty() {
+        return None;
+    }
+    match body.split_once('.') {
+        None => body.chars().all(|c| c.is_ascii_digit()).then_some(0),
+        Some((whole, frac)) => {
+            if whole.is_empty() && frac.is_empty() {
+                return None;
             }
+            if !whole.chars().all(|c| c.is_ascii_digit())
+                || frac.is_empty()
+                || !frac.chars().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            Some(frac.len())
         }
     }
 }
@@ -1718,6 +1730,11 @@ mod tests {
         assert!(fails(Rule::Decimal(2), json!("1.250")));
         assert!(fails(Rule::Decimal(2), json!("abc")));
         assert!(fails(Rule::Decimal(2), json!("1e3")), "exponent shape");
+        // Exponent notation / trailing dot fail even at zero decimal places.
+        assert!(fails(Rule::Decimal(0), json!("1e3")), "exponent shape");
+        assert!(fails(Rule::Decimal(0), json!("1.")), "trailing dot");
+        assert!(fails(Rule::Decimal(0), json!(".")), "bare dot");
+        assert!(passes(Rule::Decimal(1), json!("0.5")));
 
         assert!(passes(Rule::Digits(4), json!("1234")));
         assert!(passes(Rule::Digits(4), json!(1234)));

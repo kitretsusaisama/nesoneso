@@ -31,17 +31,12 @@
 //! eghil_framework = { package = "eghil", path = "../../framework/eghil" }
 //! ```
 //!
-//! # The configuration-path trap
+//! # Configuration path behaviour
 //!
-//! `Eghil::configuration`'s doc comment says the path may be a "file or
-//! directory", and `docs/APP-AUTHORING.md` §1 repeats that "a missing path falls
-//! back to the default configuration". The implementation in
-//! `framework/eghil/src/builder.rs` calls `PlatformConfig::load(Some(path))` — and
-//! `PlatformConfig::load` opens the path with `std::fs::read_to_string`, which
-//! requires a **file**. Handing it the `config/` directory therefore does not
-//! fall back to defaults; it fails with "failed to load config at …". The
-//! fixture boots with the file (`config/app.toml`) and `tests/boot.rs` pins the
-//! directory behaviour so the discrepancy cannot silently change.
+//! `Eghil::configuration` accepts a "file or directory". A directory resolves to
+//! `app.toml`, then `dev.toml` inside it; a missing path falls back to defaults.
+//! The fixture boots with the `config/` directory and `tests/boot.rs` pins that
+//! directory resolution against real configuration.
 //!
 //! # What this crate does when booted
 //!
@@ -59,8 +54,7 @@ use eghil_framework::serde_json::{json, Value};
 /// The application identity this fixture boots under.
 pub const APPLICATION_NAME: &str = "external-consumer";
 
-/// The configuration directory (repository-relative). Present, and real — but
-/// see the module docs: `configuration()` cannot take it as-is.
+/// The configuration directory (repository-relative), containing `app.toml`.
 pub const CONFIG_DIR: &str = "config";
 
 /// The configuration **file** the fixture actually hands to the builder.

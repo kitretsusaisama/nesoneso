@@ -4,7 +4,9 @@
 //! behavior matrix (timeout, 429, duplicate risk...).
 
 use eghil_foundation::{AppError, CorrelationId, PrincipalId, TenantId};
-use eghil_storage::{ObjectRef, StoragePort};
+use eghil_storage::{
+    validate_bucket, validate_object_key, ObjectRef, StoragePort, TenantStoragePort,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -93,8 +95,9 @@ pub struct Mailable {
 
 impl Mailable {
     /// Fail-closed shape check the transports run before touching a network:
-    /// at least one `to`, every address looks like one, a body exists, and
-    /// attachment descriptors are complete.
+    /// at least one `to`, every address looks like one and carries no control
+    /// characters, a body exists, header names/values are well formed, and
+    /// attachment descriptors are complete with non-traversal filenames.
     pub fn validate(&self) -> Result<(), AppError> {
         if self.to.is_empty() {
             return Err(AppError::validation(
@@ -102,10 +105,11 @@ impl Mailable {
             ));
         }
         for addr in self.to.iter().chain(&self.cc).chain(&self.bcc) {
-            if addr.is_empty() || !addr.contains('@') {
-                return Err(AppError::validation(format!(
-                    "mail: invalid recipient {addr:?}"
-                )));
+            validate_mail_address(addr, "recipient")?;
+        }
+        for (field, addr) in [("from", &self.from), ("reply-to", &self.reply_to)] {
+            if let Some(addr) = addr {
+                validate_mail_address(addr, field)?;
             }
         }
         if self.text.is_none() && self.html.is_none() {
@@ -113,12 +117,20 @@ impl Mailable {
                 "mail: a text or html body is required",
             ));
         }
-        for att in &self.attachments {
-            if att.filename.is_empty() || att.content_type.is_empty() {
-                return Err(AppError::validation(
-                    "mail: attachment filename and content_type are required",
-                ));
+        for (name, value) in &self.headers {
+            if name.is_empty() || !name.chars().all(is_header_name_char) {
+                return Err(AppError::validation(format!(
+                    "mail: invalid header name {name:?}"
+                )));
             }
+            if value.chars().any(char::is_control) {
+                return Err(AppError::validation(format!(
+                    "mail: invalid header value for {name:?}"
+                )));
+            }
+        }
+        for att in &self.attachments {
+            validate_attachment_metadata(att)?;
             if att.object.key.is_empty() {
                 return Err(AppError::validation("mail: attachment object key is empty"));
             }
@@ -129,23 +141,115 @@ impl Mailable {
     /// Stream every attachment through the storage port under `max_bytes`
     /// (the upload-limit cap). Over the cap is `CAP_LIMIT_EXCEEDED` — the
     /// send never proceeds with a truncated or oversized body.
+    ///
+    /// `max_bytes` is the TOTAL budget across all attachments; each read is
+    /// capped by what remains. Object keys and buckets must be canonical.
     pub fn resolve_attachments(
         &self,
         storage: &dyn StoragePort,
         max_bytes: u64,
     ) -> Result<Vec<ResolvedMailAttachment>, AppError> {
-        self.attachments
-            .iter()
-            .map(|att| {
-                let bytes = storage.get_capped(&att.object, max_bytes)?;
-                Ok(ResolvedMailAttachment {
-                    filename: att.filename.clone(),
-                    content_type: att.content_type.clone(),
-                    bytes,
-                })
-            })
-            .collect()
+        self.resolve_attachments_with(max_bytes, |obj, cap| storage.get_capped(obj, cap))
     }
+
+    /// Tenant-scoped attachment resolution: reads through [`TenantStoragePort`]
+    /// under `tenant`, keeping the same canonical-key and total-byte-budget
+    /// guarantees as [`Self::resolve_attachments`].
+    pub fn resolve_attachments_for_tenant(
+        &self,
+        storage: &dyn TenantStoragePort,
+        tenant: TenantId,
+        max_bytes: u64,
+    ) -> Result<Vec<ResolvedMailAttachment>, AppError> {
+        self.resolve_attachments_with(max_bytes, |obj, cap| {
+            storage.get_capped(tenant, obj, cap)
+        })
+    }
+
+    fn resolve_attachments_with(
+        &self,
+        max_bytes: u64,
+        mut load: impl FnMut(&ObjectRef, u64) -> Result<Vec<u8>, AppError>,
+    ) -> Result<Vec<ResolvedMailAttachment>, AppError> {
+        let mut remaining = max_bytes;
+        let mut resolved = Vec::with_capacity(self.attachments.len());
+        for att in &self.attachments {
+            validate_attachment_metadata(att)?;
+            validate_object_key(&att.object.key)?;
+            validate_bucket(&att.object.bucket)?;
+            let bytes = load(&att.object, remaining)?;
+            let len = bytes.len() as u64;
+            if len > remaining {
+                return Err(AppError::cap_limit(format!(
+                    "mail attachments exceed the {max_bytes} byte total budget"
+                )));
+            }
+            remaining -= len;
+            resolved.push(ResolvedMailAttachment {
+                filename: att.filename.clone(),
+                content_type: att.content_type.clone(),
+                bytes,
+            });
+        }
+        Ok(resolved)
+    }
+}
+
+fn validate_mail_address(addr: &str, field: &str) -> Result<(), AppError> {
+    if addr.is_empty() || !addr.contains('@') || addr.chars().any(char::is_control) {
+        return Err(AppError::validation(format!(
+            "mail: invalid {field} {addr:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// RFC 5322 token characters allowed in a header field name.
+fn is_header_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
+}
+
+fn validate_attachment_metadata(att: &MailAttachment) -> Result<(), AppError> {
+    if att.filename.is_empty() || att.content_type.is_empty() {
+        return Err(AppError::validation(
+            "mail: attachment filename and content_type are required",
+        ));
+    }
+    if att.filename.contains('/')
+        || att.filename.contains('\\')
+        || att.filename == "."
+        || att.filename.contains("..")
+        || att.filename.chars().any(char::is_control)
+    {
+        return Err(AppError::validation(format!(
+            "mail: invalid attachment filename {:?}",
+            att.filename
+        )));
+    }
+    if att.content_type.chars().any(char::is_control) {
+        return Err(AppError::validation(format!(
+            "mail: invalid attachment content_type {:?}",
+            att.content_type
+        )));
+    }
+    Ok(())
 }
 
 pub trait SmsPort: Send + Sync {
@@ -446,7 +550,10 @@ impl InMemoryNotificationStore {
 impl NotificationStore for InMemoryNotificationStore {
     fn insert(&self, row: NotificationRow) -> BoxFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            self.rows.lock().unwrap().push(row);
+            let mut rows = self.rows.lock().unwrap();
+            if !rows.iter().any(|existing| existing.id == row.id) {
+                rows.push(row);
+            }
             Ok(())
         })
     }
@@ -1464,6 +1571,222 @@ mod tests {
         assert_eq!(err.code, eghil_foundation::codes::CAP_LIMIT);
     }
 
+    struct MapStorage(BTreeMap<String, Vec<u8>>);
+
+    impl StoragePort for MapStorage {
+        fn put(&self, _bucket: &str, _key: &str, _bytes: Vec<u8>) -> Result<ObjectRef, AppError> {
+            Err(AppError::not_implemented("test put"))
+        }
+        fn get(&self, obj: &ObjectRef) -> Result<Vec<u8>, AppError> {
+            self.0
+                .get(&obj.key)
+                .cloned()
+                .ok_or_else(|| AppError::internal("missing test object"))
+        }
+        fn delete(&self, _obj: &ObjectRef) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn presigned_url(&self, _obj: &ObjectRef, _ttl_secs: u64) -> Result<String, AppError> {
+            Err(AppError::not_implemented("test presign"))
+        }
+    }
+
+    #[test]
+    fn resolve_attachments_rejects_noncanonical_keys_and_enforces_total_budget() {
+        let storage = MapStorage(BTreeMap::from([
+            ("a.bin".to_string(), vec![1u8; 300]),
+            ("b.bin".to_string(), vec![2u8; 300]),
+        ]));
+        let mut m = mail();
+        m.attachments.push(attachment("a.bin"));
+        let mut second = attachment("b.bin");
+        second.filename = "second.pdf".into();
+        m.attachments.push(second);
+        m.validate().expect("canonical descriptors validate");
+
+        let resolved = m.resolve_attachments(&storage, 600).unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved.iter().map(|a| a.bytes.len()).sum::<usize>(), 600);
+
+        // The budget is TOTAL across attachments, not per attachment.
+        let err = m.resolve_attachments(&storage, 599).unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::CAP_LIMIT);
+
+        for bad in [
+            "/abs.pdf",
+            "../secret.pdf",
+            "a//b.pdf",
+            "a/./b.pdf",
+            "..",
+            "a\\b.pdf",
+            "a:b.pdf",
+            "a\nb.pdf",
+        ] {
+            let mut m = mail();
+            m.attachments.push(attachment(bad));
+            let err = m.resolve_attachments(&storage, 1024).unwrap_err();
+            assert_eq!(
+                err.code,
+                eghil_foundation::codes::VALIDATION,
+                "non-canonical key accepted: {bad:?}"
+            );
+        }
+        let mut bad_bucket = mail();
+        let mut att = attachment("a.bin");
+        att.object.bucket = "../bad".into();
+        bad_bucket.attachments.push(att);
+        assert_eq!(
+            bad_bucket.resolve_attachments(&storage, 1024).unwrap_err().code,
+            eghil_foundation::codes::VALIDATION
+        );
+    }
+
+    struct RecordingTenantStorage {
+        bytes: Vec<u8>,
+        seen: Mutex<Vec<(TenantId, ObjectRef)>>,
+    }
+
+    impl TenantStoragePort for RecordingTenantStorage {
+        fn put(
+            &self,
+            _tenant: TenantId,
+            _bucket: &str,
+            _key: &str,
+            _bytes: Vec<u8>,
+        ) -> Result<ObjectRef, AppError> {
+            Err(AppError::not_implemented("test put"))
+        }
+        fn get(&self, tenant: TenantId, obj: &ObjectRef) -> Result<Vec<u8>, AppError> {
+            self.seen.lock().unwrap().push((tenant, obj.clone()));
+            Ok(self.bytes.clone())
+        }
+        fn delete(&self, _tenant: TenantId, _obj: &ObjectRef) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn presigned_url(
+            &self,
+            _tenant: TenantId,
+            _obj: &ObjectRef,
+            _ttl_secs: u64,
+        ) -> Result<String, AppError> {
+            Err(AppError::not_implemented("test presign"))
+        }
+    }
+
+    #[test]
+    fn resolve_attachments_for_tenant_passes_tenant_and_keeps_budget() {
+        let storage = RecordingTenantStorage {
+            bytes: vec![7u8; 256],
+            seen: Mutex::new(Vec::new()),
+        };
+        let tenant = TenantId::new();
+        let mut m = mail();
+        m.attachments.push(attachment("invoice.pdf"));
+
+        let resolved = m
+            .resolve_attachments_for_tenant(&storage, tenant, 256)
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].bytes.len(), 256);
+        {
+            let seen = storage.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].0, tenant);
+            assert_eq!(seen[0].1.key, "invoice.pdf");
+        }
+
+        let err = m
+            .resolve_attachments_for_tenant(&storage, tenant, 255)
+            .unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::CAP_LIMIT);
+
+        let touched_before_rejection = storage.seen.lock().unwrap().len();
+        let mut bad = mail();
+        bad.attachments.push(attachment("../invoice.pdf"));
+        let err = bad
+            .resolve_attachments_for_tenant(&storage, tenant, 256)
+            .unwrap_err();
+        assert_eq!(err.code, eghil_foundation::codes::VALIDATION);
+        assert_eq!(
+            storage.seen.lock().unwrap().len(),
+            touched_before_rejection,
+            "a non-canonical key is rejected before storage is touched"
+        );
+    }
+
+    #[test]
+    fn mailable_validate_rejects_control_chars_headers_and_traversal_filenames() {
+        for bad in [
+            "victim@example.com\r\nBcc: evil@example.com",
+            "victim@example.com\nBcc: evil@example.com",
+            "victim@example.com\0",
+        ] {
+            let mut m = mail();
+            m.to = vec![bad.into()];
+            assert_eq!(
+                m.validate().unwrap_err().code,
+                eghil_foundation::codes::VALIDATION,
+                "to accepted {bad:?}"
+            );
+            let mut m = mail();
+            m.cc = vec![bad.into()];
+            assert!(m.validate().is_err(), "cc accepted {bad:?}");
+            let mut m = mail();
+            m.bcc = vec![bad.into()];
+            assert!(m.validate().is_err(), "bcc accepted {bad:?}");
+        }
+        for bad in ["from@example.com\r\nBcc: x", "from@example.com\n"] {
+            let mut m = mail();
+            m.from = Some(bad.into());
+            assert!(m.validate().is_err(), "from accepted {bad:?}");
+            let mut m = mail();
+            m.reply_to = Some(bad.into());
+            assert!(m.validate().is_err(), "reply_to accepted {bad:?}");
+        }
+
+        let mut m = mail();
+        m.headers.push(("X-Test\r\nBcc".into(), "v".into()));
+        assert!(m.validate().is_err(), "header name injection accepted");
+        let mut m = mail();
+        m.headers.push(("X Test".into(), "v".into()));
+        assert!(m.validate().is_err(), "whitespace in header name accepted");
+        let mut m = mail();
+        m.headers.push(("X-Test".into(), "v\r\nBcc: evil@example.com".into()));
+        assert!(m.validate().is_err(), "header value injection accepted");
+        let mut m = mail();
+        m.headers
+            .push(("X-Test".into(), "value\u{0}".into()));
+        assert!(m.validate().is_err(), "NUL in header value accepted");
+
+        for bad in [
+            "../invoice.pdf",
+            "dir/invoice.pdf",
+            "dir\\invoice.pdf",
+            "..",
+            ".",
+            "a\r\nb.pdf",
+            "evil..pdf",
+        ] {
+            let mut m = mail();
+            let mut att = attachment("invoice.pdf");
+            att.filename = bad.into();
+            m.attachments.push(att);
+            assert!(
+                m.validate().is_err(),
+                "unsafe attachment filename accepted: {bad:?}"
+            );
+        }
+
+        // Well-formed headers and a normal filename pass.
+        let mut ok = mail();
+        ok.from = Some("ops@example.com".into());
+        ok.reply_to = Some("support@example.com".into());
+        ok.headers
+            .push(("X-Eghil-Tenant".into(), "tenant-1".into()));
+        ok.attachments.push(attachment("invoice.pdf"));
+        assert!(ok.validate().is_ok());
+    }
+
     #[test]
     fn mailable_validate_rejects_malformed_shape() {
         // no recipients
@@ -2012,6 +2335,37 @@ mod tests {
         let theirs = store.list(other, 0, 10).await.expect("their rows");
         assert_eq!(theirs.total, 1);
         assert_eq!(theirs.unread, 1);
+    }
+
+    /// Retried/duplicated inserts of the same row id are idempotent: the first
+    /// stored row stands and no duplicate appears in the inbox.
+    #[tokio::test]
+    async fn in_memory_notification_store_insert_is_idempotent_by_row_id() {
+        let store = InMemoryNotificationStore::new();
+        let principal = PrincipalId::new();
+        let row = NotificationRow {
+            id: Uuid::now_v7(),
+            principal_id: principal,
+            tenant_id: None,
+            kind: "appointment.booked".into(),
+            data: serde_json::json!({ "patient": "Ada" }),
+            read_at: None,
+            created_at: OffsetDateTime::now_utc(),
+        };
+        store.insert(row.clone()).await.unwrap();
+        let mut replay = row.clone();
+        replay.data = serde_json::json!({ "patient": "Changed" });
+        replay.read_at = Some(OffsetDateTime::now_utc());
+        store.insert(replay).await.unwrap();
+
+        let page = store.list(principal, 0, 10).await.unwrap();
+        assert_eq!(page.total, 1, "duplicate row id does not double-insert");
+        assert_eq!(page.unread, 1, "the original row stands");
+        assert_eq!(
+            page.rows[0].data,
+            serde_json::json!({ "patient": "Ada" }),
+            "replay does not overwrite the stored row"
+        );
     }
 
     // ------------------------------------------------- Wave 6 P6: on-demand + queued delivery

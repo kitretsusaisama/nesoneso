@@ -8,10 +8,13 @@
 use std::sync::{Arc, Mutex};
 
 use eghil_command::CommandBus;
-use eghil_context::{ExecutionContext, PrincipalContext, ScopeSnapshot, TenantContext};
+use eghil_context::{
+    ContextIssuer, ContextReplayGuard, ContextTrustKey, ContextTrustRoot, ContextVerifier,
+    ExecutionContext, InMemoryContextReplayGuard, PrincipalContext, ScopeSnapshot, TenantContext,
+};
 use eghil_execution::{
     BoxFuture, ExecutionPlan, ExecutionUnit, IdempotencyKey, InMemoryBackend, InMemoryIdempotency,
-    MutationRecord, OperationHandler, OutboxMessage,
+    MutationRecord, OperationHandler, OperationOutcome, OutboxMessage,
 };
 use eghil_foundation::{
     AppError, AuthorizationRevision, ExecutionProfileKind, FeatureRevision, ModuleRevision,
@@ -34,6 +37,68 @@ pub fn op_book() -> OperationId {
 
 pub fn op_list() -> OperationId {
     OperationId::from_static("appointments.list")
+}
+
+fn require_tenant(ctx: &ExecutionContext) -> Result<TenantId, AppError> {
+    ctx.tenant
+        .as_ref()
+        .map(|t| t.id)
+        .ok_or_else(|| AppError::validation("tenant context is required"))
+}
+
+/// The issuer/verifier pair the reference engine is pinned to, mirroring the
+/// host boot: the engine only accepts a signed context verified against its
+/// trust root, and raw-context dispatch is fail-closed by design.
+const TEST_ISSUER_ID: &str = "reference-test-issuer";
+const TEST_KEY_ID: &str = "reference-test-key";
+const TEST_AUDIENCE: &str = "eghil-engine";
+const TEST_TTL_MS: i64 = 30_000;
+
+fn test_attestor() -> (ContextIssuer, Arc<ContextVerifier>) {
+    // RFC 8410 Ed25519 PKCS#8 header plus a fixed 32-byte test seed.
+    let mut pkcs8 = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    pkcs8.extend_from_slice(&[0x42; 32]);
+    let issuer = ContextIssuer::from_pkcs8_der(
+        TEST_ISSUER_ID,
+        TEST_KEY_ID,
+        TEST_AUDIENCE,
+        TEST_TTL_MS,
+        &pkcs8,
+    )
+    .expect("test signing key");
+    let trust = ContextTrustRoot {
+        schema_version: ContextTrustRoot::VERSION,
+        keys: vec![ContextTrustKey {
+            issuer_id: TEST_ISSUER_ID.into(),
+            key_id: TEST_KEY_ID.into(),
+            public_key_hex: issuer.public_key_hex(),
+            audiences: vec![TEST_AUDIENCE.into()],
+            max_ttl_ms: TEST_TTL_MS,
+            revoked: false,
+        }],
+    };
+    let replay: Arc<dyn ContextReplayGuard> = Arc::new(InMemoryContextReplayGuard::default());
+    let verifier = Arc::new(
+        ContextVerifier::new_local_for_development(trust, TEST_AUDIENCE, 1_000, replay)
+            .expect("test verifier"),
+    );
+    (issuer, verifier)
+}
+
+async fn dispatch_attested(
+    bus: &CommandBus,
+    issuer: &ContextIssuer,
+    ctx: Arc<ExecutionContext>,
+    operation: &OperationId,
+    input: serde_json::Value,
+    key: Option<IdempotencyKey>,
+) -> Result<OperationOutcome, AppError> {
+    let signed = issuer.sign_context(ctx.as_ref())?;
+    let verified = bus.verify_context(signed).await?;
+    bus.dispatch_verified(&verified, operation, input, key).await
 }
 
 /// Compile the platform graph from the embedded manifest.
@@ -90,22 +155,24 @@ impl OperationHandler for BookAppointment {
         input: serde_json::Value,
         unit: &mut dyn ExecutionUnit,
     ) -> BoxFuture<'static, Result<serde_json::Value, AppError>> {
-        let id = uuid::Uuid::now_v7();
-        let appointment = json!({
-            "id": id.to_string(),
-            "patient": input.get("patient").cloned().unwrap_or(json!("")),
-            "slot": input.get("slot").cloned().unwrap_or(json!("")),
-            "status": "booked",
-        });
-        self.store
-            .0
-            .lock()
-            .expect("store poisoned")
-            .push(appointment.clone());
-        if let Some(tenant) = ctx.tenant.as_ref() {
+        let outcome = (|| -> Result<serde_json::Value, AppError> {
+            let tenant = require_tenant(&ctx)?;
+            let id = uuid::Uuid::now_v7();
+            let appointment = json!({
+                "id": id.to_string(),
+                "tenant_id": tenant.as_uuid().to_string(),
+                "patient": input.get("patient").cloned().unwrap_or(json!("")),
+                "slot": input.get("slot").cloned().unwrap_or(json!("")),
+                "status": "booked",
+            });
+            self.store
+                .0
+                .lock()
+                .expect("store poisoned")
+                .push(appointment.clone());
             // Index inside the same unit of work; production modules persist the
             // document through the data layer's transactional outbox.
-            let _ = self.search.index(
+            self.search.index(
                 &Index("appointments".into()),
                 SearchDocument {
                     id: id.to_string(),
@@ -120,22 +187,23 @@ impl OperationHandler for BookAppointment {
                         .collect(),
                     vector: Vec::new(),
                 },
-            );
-        }
-        unit.record_mutation(MutationRecord {
-            resource_type: "appointment".into(),
-            resource_id: Some(id),
-            resource_version: 1,
-            before: None,
-            after: appointment.clone(),
-            stream: None,
-        });
-        unit.queue_outbox(OutboxMessage {
-            event: "appointment.booked".into(),
-            topic: "appointments".into(),
-            payload: json!({ "id": id.to_string() }),
-        });
-        Box::pin(async move { Ok(json!({ "ok": true, "id": id.to_string() })) })
+            )?;
+            unit.record_mutation(MutationRecord {
+                resource_type: "appointment".into(),
+                resource_id: Some(id),
+                resource_version: 1,
+                before: None,
+                after: appointment,
+                stream: None,
+            });
+            unit.queue_outbox(OutboxMessage {
+                event: "appointment.booked".into(),
+                topic: "appointments".into(),
+                payload: json!({ "id": id.to_string() }),
+            });
+            Ok(json!({ "ok": true, "id": id.to_string() }))
+        })();
+        Box::pin(async move { outcome })
     }
 }
 
@@ -161,18 +229,35 @@ impl OperationHandler for ListAppointments {
 
     fn handle(
         &self,
-        _ctx: Arc<ExecutionContext>,
+        ctx: Arc<ExecutionContext>,
         _input: serde_json::Value,
         _unit: &mut dyn ExecutionUnit,
     ) -> BoxFuture<'static, Result<serde_json::Value, AppError>> {
-        let appointments = self.store.0.lock().expect("store poisoned").clone();
-        Box::pin(async move { Ok(json!({ "appointments": appointments })) })
+        let outcome = (|| -> Result<serde_json::Value, AppError> {
+            let tenant = require_tenant(&ctx)?;
+            let tenant_id = tenant.as_uuid().to_string();
+            let appointments: Vec<_> = self
+                .store
+                .0
+                .lock()
+                .expect("store poisoned")
+                .iter()
+                .filter(|appointment| {
+                    appointment.get("tenant_id").and_then(|v| v.as_str())
+                        == Some(tenant_id.as_str())
+                })
+                .cloned()
+                .collect();
+            Ok(json!({ "appointments": appointments }))
+        })();
+        Box::pin(async move { outcome })
     }
 }
 
 struct KernelProvider {
     principal: PrincipalId,
     tenant: TenantId,
+    verifier: Arc<ContextVerifier>,
 }
 
 impl Provider for KernelProvider {
@@ -224,13 +309,16 @@ impl Provider for KernelProvider {
             module_revision: ModuleRevision(1),
             computed_at: OffsetDateTime::now_utc(),
         });
-        let engine = Arc::new(eghil_execution::Engine::new(
-            Arc::new(PolicyAuthz {
-                engine: policy.clone(),
-            }),
-            Arc::new(InMemoryBackend::new()),
-            Arc::new(InMemoryIdempotency::new()),
-        ));
+        let engine = Arc::new(
+            eghil_execution::Engine::new(
+                Arc::new(PolicyAuthz {
+                    engine: policy.clone(),
+                }),
+                Arc::new(InMemoryBackend::new()),
+                Arc::new(InMemoryIdempotency::new()),
+            )
+            .with_context_verifier(self.verifier.clone()),
+        );
         registry.insert("execution.engine", engine)
     }
 }
@@ -347,9 +435,14 @@ pub async fn run() -> Result<Report, Box<dyn std::error::Error>> {
 
     let principal = PrincipalId::new();
     let tenant = TenantId::new();
+    let (issuer, verifier) = test_attestor();
     let mut host = LifecycleBoot::new();
     host.add_provider(Box::new(telemetry_provider()));
-    host.add_provider(Box::new(KernelProvider { principal, tenant }));
+    host.add_provider(Box::new(KernelProvider {
+        principal,
+        tenant,
+        verifier,
+    }));
     host.add_provider(Box::new(ModuleProvider::new()));
     host.boot().await?;
 
@@ -374,14 +467,15 @@ pub async fn run() -> Result<Report, Box<dyn std::error::Error>> {
         .build()?;
 
     // 1. Booking writes exactly one delta stone and queues one outbox event.
-    let booked = bus
-        .dispatch(
-            ctx.clone(),
-            &op_book(),
-            json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
-            Some(IdempotencyKey("booking-1".into())),
-        )
-        .await?;
+    let booked = dispatch_attested(
+        &bus,
+        &issuer,
+        ctx.clone(),
+        &op_book(),
+        json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
+        Some(IdempotencyKey("booking-1".into())),
+    )
+    .await?;
     let booked_id = booked
         .result
         .get("id")
@@ -390,9 +484,7 @@ pub async fn run() -> Result<Report, Box<dyn std::error::Error>> {
         .to_string();
 
     // 2. The read path sees the booking.
-    let listed = bus
-        .dispatch(ctx.clone(), &op_list(), json!({}), None)
-        .await?;
+    let listed = dispatch_attested(&bus, &issuer, ctx.clone(), &op_list(), json!({}), None).await?;
     let listed_count = listed
         .result
         .get("appointments")
@@ -401,14 +493,15 @@ pub async fn run() -> Result<Report, Box<dyn std::error::Error>> {
         .unwrap_or(0);
 
     // 3. Replay under the same key returns the stored result, nothing new.
-    let replay = bus
-        .dispatch(
-            ctx.clone(),
-            &op_book(),
-            json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
-            Some(IdempotencyKey("booking-1".into())),
-        )
-        .await?;
+    let replay = dispatch_attested(
+        &bus,
+        &issuer,
+        ctx.clone(),
+        &op_book(),
+        json!({ "patient": "A. Patient", "slot": "2026-09-01T10:00Z" }),
+        Some(IdempotencyKey("booking-1".into())),
+    )
+    .await?;
 
     // 4. A stranger without an access snapshot is denied; nothing is written.
     let stranger =
@@ -429,15 +522,16 @@ pub async fn run() -> Result<Report, Box<dyn std::error::Error>> {
                 computed_at: OffsetDateTime::now_utc(),
             })
             .build()?;
-    let denied = bus
-        .dispatch(
-            stranger,
-            &op_book(),
-            json!({}),
-            Some(IdempotencyKey("booking-2".into())),
-        )
-        .await
-        .unwrap_err();
+    let denied = dispatch_attested(
+        &bus,
+        &issuer,
+        stranger,
+        &op_book(),
+        json!({}),
+        Some(IdempotencyKey("booking-2".into())),
+    )
+    .await
+    .unwrap_err();
 
     // 5. Search finds the booking, scoped to the tenant.
     let hits = search.search(

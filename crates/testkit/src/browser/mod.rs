@@ -5,14 +5,14 @@
 //! It is not an HTTP-body string check — client-rendered content only appears
 //! after the browser runs the page's scripts.
 //!
-//! Fail-not-skip (AGENTS.md §9): if no Chrome binary is found the driver
-//! returns [`BrowserError::ChromeNotFound`]; a lane using it must report BLOCKED
-//! with that cause, never a silent pass.
+//! Fail-not-skip: if no Chrome binary is found the driver returns
+//! [`BrowserError::ChromeNotFound`]; a lane using it must report BLOCKED with
+//! that cause, never a silent pass.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Errors from the browser lane. Each is actionable.
 #[derive(Debug, thiserror::Error)]
@@ -145,8 +145,9 @@ impl BrowserDriver {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-        let dom = run_with_timeout(&mut cmd, opts.timeout, url)?;
+        let outcome = run_with_timeout(&mut cmd, opts.timeout, url);
         let _ = std::fs::remove_dir_all(&profile);
+        let dom = outcome?;
         Ok(RenderedPage {
             url: url.to_string(),
             dom,
@@ -177,8 +178,9 @@ impl BrowserDriver {
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-        run_with_timeout(&mut cmd, opts.timeout, url)?;
+        let outcome = run_with_timeout(&mut cmd, opts.timeout, url);
         let _ = std::fs::remove_dir_all(&profile);
+        outcome?;
         if path.exists() {
             Ok(())
         } else {
@@ -245,19 +247,37 @@ fn run_with_timeout(
         }
         let _ = tx.send(buf);
     });
-    match rx.recv_timeout(timeout) {
-        Ok(dom) => {
-            let _ = child.wait();
-            let _ = reader.join();
-            Ok(dom)
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(reader);
+                    return Err(BrowserError::Timeout(timeout, url.to_string()));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(reader);
+                return Err(BrowserError::Launch(format!("chrome wait failed: {e}")));
+            }
         }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            Err(BrowserError::Timeout(timeout, url.to_string()))
-        }
+    };
+    let dom = rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let _ = reader.join();
+    if !status.success() {
+        return Err(BrowserError::Launch(format!(
+            "chrome exited unsuccessfully ({status}) rendering {url}"
+        )));
     }
+    Ok(dom)
 }
 
 #[cfg(test)]

@@ -203,6 +203,11 @@ fn normalize_source(raw: &str) -> Result<String, String> {
                         "managed source path has an empty component: {raw:?}"
                     ));
                 }
+                if part.contains('"') || part.contains('\\') || part.chars().any(char::is_control) {
+                    return Err(format!(
+                        "managed source path contains characters unsafe for a Rust include string: {raw:?}"
+                    ));
+                }
                 parts.push(part);
             }
             other => {
@@ -372,6 +377,7 @@ capability = "greet"
             "src/../outside.rs",
             "/absolute.rs",
             "src/not-rust.txt",
+            "src/bad\"name.rs",
         ] {
             let mut cfg = config();
             cfg.source = source.into();
@@ -379,6 +385,15 @@ capability = "greet"
                 render(&manifest(), &cfg).is_err(),
                 "source path must be refused: {source}"
             );
+        }
+        // On Unix a backslash is a valid filename character (not a path
+        // separator), so it would land verbatim inside the generated Rust
+        // include string literal; it must be refused there too.
+        #[cfg(not(windows))]
+        {
+            let mut cfg = config();
+            cfg.source = "src/bad\\name.rs".into();
+            assert!(render(&manifest(), &cfg).is_err());
         }
     }
 

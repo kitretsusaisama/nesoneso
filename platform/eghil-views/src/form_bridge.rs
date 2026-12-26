@@ -32,10 +32,12 @@ pub struct BridgedForm {
 impl RequestViewModel for BridgedForm {
     type Input = serde_json::Map<String, serde_json::Value>;
 
-    /// The wire plane's input contract: every declared field name with
-    /// its submitted value (null when absent).
+    /// The wire plane's input contract: run the declared rules on the form's
+    /// current field values and return the declared field map (dropping any
+    /// undeclared key). A failed rule returns the same validation error shape
+    /// the HTML plane reports.
     fn validate(self) -> Result<Self::Input, AppError> {
-        Ok(self
+        let submitted: serde_json::Map<String, serde_json::Value> = self
             .fields
             .iter()
             .map(|f| {
@@ -44,7 +46,32 @@ impl RequestViewModel for BridgedForm {
                     f.value.clone().unwrap_or(serde_json::Value::Null),
                 )
             })
-            .collect())
+            .collect();
+        let form_vm = FormVm {
+            action: self.action,
+            method: self.method,
+            fields: self.fields,
+            csrf_token: self.csrf_token,
+            error: self.error,
+        };
+        let errors = form_vm.validate(&submitted);
+        if errors.is_empty() {
+            return Ok(submitted);
+        }
+        let mut fields = serde_json::Map::new();
+        for (name, message) in &errors {
+            let entry = fields
+                .entry(name.clone())
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let serde_json::Value::Array(messages) = entry {
+                messages.push(serde_json::Value::String(message.clone()));
+            }
+        }
+        Err(AppError::validation(format!(
+            "validation failed: {} field(s) invalid",
+            errors.len()
+        ))
+        .with_meta("fields", fields))
     }
 }
 
@@ -101,7 +128,14 @@ impl BridgedForm {
                 })
                 .collect(),
         );
+        for field in &mut self.fields {
+            field.error = errors
+                .iter()
+                .find(|(name, _)| name == &field.name)
+                .map(|(_, message)| message.clone());
+        }
         if errors.is_empty() {
+            self.error = None;
             true
         } else {
             self.error = Some(
@@ -222,5 +256,40 @@ mod tests {
             "the declared field list is the one definition - an undeclared key does not enter"
         );
         assert_eq!(input.get("name").and_then(|v| v.as_str()), Some("John"));
+    }
+
+    #[test]
+    fn validate_with_data_clears_stale_errors_and_fills_field_errors() {
+        let mut form = BridgedForm::new(
+            "/submit",
+            "POST",
+            vec![field(
+                "name",
+                "text",
+                true,
+                vec![ValidationRule::Required, ValidationRule::MinLength(2)],
+            )],
+        );
+        let bad = submitted(&[("name", "x".into())]);
+        assert!(!form.validate_with_data(&bad));
+        assert!(form.error.is_some());
+        assert!(form.fields[0].error.is_some());
+
+        let good = submitted(&[("name", "John".into())]);
+        assert!(form.validate_with_data(&good));
+        assert!(form.error.is_none(), "stale form error must clear");
+        assert!(form.fields[0].error.is_none(), "stale field error must clear");
+    }
+
+    #[test]
+    fn the_wire_plane_validate_rejects_rule_violations() {
+        let mut form = BridgedForm::new(
+            "/submit",
+            "POST",
+            vec![field("name", "text", true, vec![ValidationRule::Required])],
+        );
+        form.fields[0].value = Some(serde_json::json!(""));
+        let error = form.validate().expect_err("invalid form must fail");
+        assert_eq!(error.category, eghil_foundation::ErrorCategory::Validation);
     }
 }

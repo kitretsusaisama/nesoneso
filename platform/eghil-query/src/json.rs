@@ -40,12 +40,45 @@ pub enum Segment {
 }
 
 /// A validated JSON path: at least one segment, at most [`MAX_DEPTH`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JsonPath {
     segments: Vec<Segment>,
 }
 
+impl<'de> serde::Deserialize<'de> for JsonPath {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Text(String),
+            Segments { segments: Vec<Segment> },
+        }
+        match <Repr as serde::Deserialize>::deserialize(deserializer)? {
+            Repr::Text(raw) => JsonPath::parse(&raw).map_err(serde::de::Error::custom),
+            Repr::Segments { segments } => JsonPath::from_segments(segments)
+                .map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 impl JsonPath {
+    fn from_segments(segments: Vec<Segment>) -> Result<Self, AppError> {
+        if segments.is_empty() || segments.len() > MAX_DEPTH {
+            return Err(AppError::validation(
+                "a JSON path must carry between 1 and the maximum number of segments",
+            ));
+        }
+        for segment in &segments {
+            if let Segment::Key(key) = segment {
+                validate_key(key, key)?;
+            }
+        }
+        Ok(Self { segments })
+    }
+
     /// Parse a dotted path: `a.b[0].c`.
     ///
     /// The grammar is deliberately tiny. `a.b` and `a[2].b` are accepted; a
@@ -147,14 +180,16 @@ impl JsonPath {
         format!("{{{}}}", parts.join(","))
     }
 
-    /// The MySQL form: a `$.a.b[0]` document path.
+    /// The MySQL form: a `$.a.b[0]` document path. Keys that are not plain
+    /// ECMAScript-style identifiers (e.g. `first-name`, leading digit) are
+    /// quoted as `$."first-name"`; MySQL rejects/misreads bare ones.
     pub fn render_mysql(&self) -> String {
         let mut out = String::from("$");
         for segment in &self.segments {
             match segment {
                 Segment::Key(k) => {
                     out.push('.');
-                    out.push_str(k);
+                    out.push_str(&render_mysql_key(k));
                 }
                 Segment::Index(i) => {
                     out.push('[');
@@ -185,6 +220,21 @@ impl JsonPath {
             }
         }
         out
+    }
+}
+
+/// Render one validated key for MySQL's JSON path grammar, quoting any key
+/// that is not a plain identifier (keys cannot contain quotes/backslashes).
+pub(crate) fn render_mysql_key(key: &str) -> String {
+    let mut chars = key.chars();
+    let plain = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain {
+        key.to_string()
+    } else {
+        format!("\"{key}\"")
     }
 }
 
@@ -298,5 +348,24 @@ mod tests {
         );
         assert_eq!(path.render_mysql(), "$.a[0][1].b");
         assert_eq!(path.render_postgres_array(), "{a,0,1,b}");
+    }
+
+    #[test]
+    fn mysql_rendering_quotes_non_identifier_keys() {
+        let path = JsonPath::parse("first-name.1st").expect("valid");
+        assert_eq!(path.render_mysql(), "$.\"first-name\".\"1st\"");
+    }
+
+    #[test]
+    fn deserialization_goes_through_validation() {
+        let ok: JsonPath = serde_json::from_str("\"a.b[0]\"").expect("string form validates");
+        assert_eq!(ok.render_mysql(), "$.a.b[0]");
+        let injected = format!("a.b' OR {}={}", 1, 1);
+        let payload = serde_json::to_string(&injected).expect("string payload encodes");
+        let invalid: Result<JsonPath, _> = serde_json::from_str(&payload);
+        assert!(invalid.is_err(), "raw path text must be validated");
+        let invalid_struct: Result<JsonPath, _> =
+            serde_json::from_str(r#"{"segments":[{"Key":"bad'key"}]}"#);
+        assert!(invalid_struct.is_err(), "segment form must be validated");
     }
 }

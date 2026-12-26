@@ -59,4 +59,20 @@ fn test_infrastructure_cost_attribution_and_budget_caps() {
         }
         other => panic!("Expected budget breach error, got {:?}", other),
     }
+
+    // Breached usage must be rolled back (not persisted).
+    assert_eq!(engine.calculate_tenant_spend_micros(tenant_id), 350_000_000);
+
+    // Overflow is rejected before recording.
+    assert!(engine
+        .record_usage(InfrastructureCostRecord {
+            tenant_id: tenant_id.to_string(),
+            provider_id: "aws".to_string(),
+            resource_id: "overflow".to_string(),
+            cpu_core_hours: 0.0,
+            memory_gb_hours: 0.0,
+            cost_micros: u64::MAX,
+        })
+        .is_err());
+    assert_eq!(engine.calculate_tenant_spend_micros(tenant_id), 350_000_000);
 }

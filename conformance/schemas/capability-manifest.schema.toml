@@ -5,11 +5,17 @@ type = "object"
 additionalProperties = false
 required = ["adapter", "capabilities", "limits", "lifecycle", "conformance", "security"]
 
+[properties]
+[properties.schema_version]
+type = "string"
+enum = ["1", "2"]
+
 [properties.adapter]
 type = "object"
 additionalProperties = false
 required = ["id", "version", "modes", "implements"]
 
+[properties.adapter.properties]
 [properties.adapter.properties.id]
 type = "string"
 minLength = 1
@@ -34,6 +40,7 @@ type = "object"
 additionalProperties = false
 required = ["port", "since"]
 
+[properties.adapter.properties.implements.items.properties]
 [properties.adapter.properties.implements.items.properties.port]
 type = "string"
 minLength = 1
@@ -66,19 +73,46 @@ type = "object"
 additionalProperties = false
 required = ["drain_secs", "reconnect"]
 
+[properties.lifecycle.properties]
 [properties.lifecycle.properties.drain_secs]
 type = "integer"
 minimum = 0
+maximum = 900
 
 [properties.lifecycle.properties.reconnect]
 type = "string"
 minLength = 1
+
+[properties.lifecycle.properties.readiness]
+type = "string"
+minLength = 1
+
+[properties.lifecycle.properties.start_timeout_ms]
+type = "integer"
+minimum = 0
+
+[properties.lifecycle.properties.readiness_timeout_ms]
+type = "integer"
+minimum = 0
+
+[properties.lifecycle.properties.health_timeout_ms]
+type = "integer"
+minimum = 0
+
+[properties.lifecycle.properties.drain_timeout_ms]
+type = "integer"
+minimum = 0
+
+[properties.lifecycle.properties.close_timeout_ms]
+type = "integer"
+minimum = 0
 
 [properties.conformance]
 type = "object"
 additionalProperties = false
 required = ["harness", "declared_cases", "skipped_cases"]
 
+[properties.conformance.properties]
 [properties.conformance.properties.harness]
 type = "string"
 minLength = 1
@@ -102,6 +136,7 @@ type = "object"
 additionalProperties = false
 required = ["tenant_isolation", "secret_handling"]
 
+[properties.security.properties]
 [properties.security.properties.tenant_isolation]
 type = "string"
 minLength = 1
@@ -110,3 +145,120 @@ minLength = 1
 type = "string"
 minLength = 1
 
+[properties.operations]
+type = "object"
+
+[properties.operations.additionalProperties]
+type = "object"
+additionalProperties = false
+required = ["timeout_ms", "consistency", "ordering", "durability", "idempotency", "cancellation", "retry_safety"]
+
+[properties.operations.additionalProperties.properties]
+[properties.operations.additionalProperties.properties.timeout_ms]
+type = "integer"
+minimum = 1
+maximum = 300000
+
+[properties.operations.additionalProperties.properties.consistency]
+type = "string"
+enum = ["strong", "read-after-write", "eventual", "best-effort", "provider-defined"]
+
+[properties.operations.additionalProperties.properties.ordering]
+type = "string"
+enum = ["none", "per-key", "per-partition", "per-stream", "transactional"]
+
+[properties.operations.additionalProperties.properties.durability]
+type = "string"
+enum = ["volatile", "process-local", "persistent", "provider-acknowledged", "conditional"]
+
+[properties.operations.additionalProperties.properties.idempotency]
+type = "string"
+enum = ["none", "naturally-idempotent", "caller-key", "provider-key", "consumer-deduplication", "transaction-bound"]
+
+[properties.operations.additionalProperties.properties.cancellation]
+type = "string"
+enum = ["cooperative", "before-commit", "best-effort", "unknown-after-submit", "not-applicable"]
+
+[properties.operations.additionalProperties.properties.retry_safety]
+type = "string"
+enum = ["never", "idempotent-only", "idempotency-key-required", "reconcile-after-ambiguous", "safe"]
+
+[properties.operations.additionalProperties.properties.failure_modes]
+type = "array"
+minItems = 1
+
+[properties.operations.additionalProperties.properties.failure_modes.items]
+type = "string"
+enum = ["timeout", "throttled", "partial-response", "tls-failure", "credential-expired", "connection-reset", "unavailable", "conflict", "rate-limited", "permanent-rejection", "unknown-outcome"]
+
+[properties.resilience]
+type = "object"
+additionalProperties = false
+required = ["max_attempts", "initial_backoff_ms", "max_backoff_ms", "retry_budget_per_minute", "total_retry_budget_ms", "breaker_failure_threshold", "breaker_cooldown_ms", "max_in_flight"]
+
+[properties.resilience.properties]
+[properties.resilience.properties.max_attempts]
+type = "integer"
+minimum = 1
+maximum = 8
+
+[properties.resilience.properties.initial_backoff_ms]
+type = "integer"
+minimum = 0
+
+[properties.resilience.properties.max_backoff_ms]
+type = "integer"
+minimum = 0
+maximum = 300000
+
+[properties.resilience.properties.retry_budget_per_minute]
+type = "integer"
+minimum = 0
+maximum = 100000
+
+[properties.resilience.properties.total_retry_budget_ms]
+type = "integer"
+minimum = 0
+maximum = 600000
+
+[properties.resilience.properties.breaker_failure_threshold]
+type = "integer"
+minimum = 1
+
+[properties.resilience.properties.breaker_cooldown_ms]
+type = "integer"
+minimum = 1
+
+[properties.resilience.properties.max_in_flight]
+type = "integer"
+minimum = 1
+maximum = 100000
+
+[properties.credentials]
+type = "object"
+additionalProperties = false
+required = ["source", "strategy", "overlap_secs", "refresh_timeout_ms", "revocation_timeout_secs", "require_readiness_before_swap"]
+
+[properties.credentials.properties]
+[properties.credentials.properties.source]
+type = "string"
+minLength = 1
+
+[properties.credentials.properties.strategy]
+type = "string"
+enum = ["not-applicable", "hot-swap", "reconnect", "restart-required"]
+
+[properties.credentials.properties.overlap_secs]
+type = "integer"
+minimum = 0
+
+[properties.credentials.properties.refresh_timeout_ms]
+type = "integer"
+minimum = 0
+
+[properties.credentials.properties.revocation_timeout_secs]
+type = "integer"
+minimum = 0
+
+[properties.credentials.properties.require_readiness_before_swap]
+type = "boolean"

@@ -4,6 +4,7 @@
 //! consumer-side idempotency using canonical [`IdempotencyKey`]. Unknown major
 //! `spec_version`s are refused and routed to a [`DeadLetterSink`].
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use eghil_contracts::IdempotencyGate;
@@ -168,11 +169,18 @@ pub enum ConsumeOutcome {
 pub struct IntegrationConsumer {
     gate: Arc<dyn IdempotencyGate>,
     dlq: Arc<dyn DeadLetterSink>,
+    /// Process-local single-flight claims: a concurrent replay of an
+    /// in-flight key is skipped instead of racing the handler.
+    in_flight: Mutex<HashSet<String>>,
 }
 
 impl IntegrationConsumer {
     pub fn new(gate: Arc<dyn IdempotencyGate>, dlq: Arc<dyn DeadLetterSink>) -> Self {
-        Self { gate, dlq }
+        Self {
+            gate,
+            dlq,
+            in_flight: Mutex::new(HashSet::new()),
+        }
     }
 
     pub async fn consume(
@@ -195,10 +203,33 @@ impl IntegrationConsumer {
         if self.gate.check(&key).await? {
             return Ok(ConsumeOutcome::SkippedDuplicate);
         }
-
-        handler.handle(envelope).await?;
-        self.gate.mark_done(&key).await?;
-        Ok(ConsumeOutcome::Processed)
+        // Atomic in-process claim: only one caller runs the handler for this
+        // key at a time. A loser returns SkippedDuplicate; the winner re-checks
+        // the gate after claiming to close the completion race.
+        if !self.in_flight.lock().unwrap().insert(key.0.clone()) {
+            return Ok(ConsumeOutcome::SkippedDuplicate);
+        }
+        if self.gate.check(&key).await? {
+            self.in_flight.lock().unwrap().remove(&key.0);
+            return Ok(ConsumeOutcome::SkippedDuplicate);
+        }
+        let result = handler.handle(envelope).await;
+        match result {
+            Ok(()) => {
+                // Mark done BEFORE releasing the claim: a concurrent caller
+                // that fails to claim will see the completed key next time.
+                if let Err(error) = self.gate.mark_done(&key).await {
+                    self.in_flight.lock().unwrap().remove(&key.0);
+                    return Err(error);
+                }
+                self.in_flight.lock().unwrap().remove(&key.0);
+                Ok(ConsumeOutcome::Processed)
+            }
+            Err(error) => {
+                self.in_flight.lock().unwrap().remove(&key.0);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -291,5 +322,119 @@ mod tests {
             ConsumeOutcome::SkippedDuplicate
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    struct SlowHandler {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl IntegrationHandler for SlowHandler {
+        fn handle(&self, _envelope: &IntegrationEnvelope) -> BoxFuture<'_, Result<(), AppError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                Ok(())
+            })
+        }
+    }
+
+    /// Two concurrent deliveries of the same envelope would both pass a plain
+    /// check/mark gate; the in-process claim ensures the handler runs once and
+    /// the loser is reported as a duplicate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_replay_is_single_flight() {
+        let gate = Arc::new(InMemoryIdempotencyGate::new());
+        let dlq = Arc::new(InMemoryDeadLetterSink::new());
+        let consumer = Arc::new(IntegrationConsumer::new(gate, dlq));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(SlowHandler {
+            calls: calls.clone(),
+        });
+        let env = IntegrationEnvelope::v1(
+            "eghil.appointment.booked",
+            "scheduling",
+            Some(TenantId::new()),
+            json!({"slot": 1}),
+        );
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let consumer = consumer.clone();
+            let handler = handler.clone();
+            let env = env.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                consumer.consume(&env, handler.as_ref()).await
+            }));
+        }
+        let mut outcomes = Vec::new();
+        for task in tasks {
+            outcomes.push(task.await.unwrap().unwrap());
+        }
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the handler ran once for the concurrent duplicate"
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, ConsumeOutcome::Processed))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, ConsumeOutcome::SkippedDuplicate))
+                .count(),
+            1
+        );
+    }
+
+    struct FailOnceHandler {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl IntegrationHandler for FailOnceHandler {
+        fn handle(&self, _envelope: &IntegrationEnvelope) -> BoxFuture<'_, Result<(), AppError>> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                if call == 1 {
+                    Err(AppError::external("test", "boom"))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    /// A handler failure releases the in-flight claim so a later redelivery
+    /// can process the envelope (at-least-once).
+    #[tokio::test]
+    async fn failed_consume_releases_in_flight_claim() {
+        let gate = Arc::new(InMemoryIdempotencyGate::new());
+        let dlq = Arc::new(InMemoryDeadLetterSink::new());
+        let consumer = IntegrationConsumer::new(gate, dlq);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = FailOnceHandler {
+            calls: calls.clone(),
+        };
+        let env = IntegrationEnvelope::v1(
+            "eghil.appointment.booked",
+            "scheduling",
+            None,
+            json!({"slot": 2}),
+        );
+
+        assert!(consumer.consume(&env, &handler).await.is_err());
+        assert_eq!(
+            consumer.consume(&env, &handler).await.unwrap(),
+            ConsumeOutcome::Processed
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

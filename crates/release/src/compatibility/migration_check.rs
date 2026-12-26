@@ -1,4 +1,5 @@
 use kernel::version::SemanticVersion;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct MigrationStep {
@@ -17,8 +18,15 @@ impl MigrationChecker {
         steps: &[MigrationStep],
     ) -> bool {
         let mut curr = *current;
+        let mut visited = HashSet::new();
         while curr < *target {
-            if let Some(next_step) = steps.iter().find(|s| s.from_version == curr) {
+            if !visited.insert(curr) {
+                return false;
+            }
+            if let Some(next_step) = steps
+                .iter()
+                .find(|s| s.from_version == curr && s.to_version > curr)
+            {
                 curr = next_step.to_version;
             } else {
                 return false;

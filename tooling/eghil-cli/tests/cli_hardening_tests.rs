@@ -663,22 +663,116 @@ fn doctor_detects_a_malformed_application_manifest() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The env-mutating doctor tests run one at a time: process environment is
+/// global, so parallel set/remove would make them flaky.
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// `doctor` must never echo a secret value.
 #[test]
 fn doctor_never_echoes_a_secret_value() {
+    let _guard = env_lock();
     let base = scratch("doctor-secret");
     cmd_new_with(&base, "secret-app", NewOptions::default()).expect("generate the app");
     let app = base.join("secret-app");
 
     // Set a distinctive value and prove it does not appear in the report.
-    std::env::set_var("APP_KEY", "SUPER-SECRET-VALUE-DO-NOT-PRINT-0123456789");
+    std::env::set_var(
+        "EGHIL_SECRET_APP_KEY",
+        "SUPER-SECRET-VALUE-DO-NOT-PRINT-0123456789",
+    );
     let report = doctor_report(&app);
-    std::env::remove_var("APP_KEY");
+    std::env::remove_var("EGHIL_SECRET_APP_KEY");
 
     let rendered = serde_json::to_string(&report).unwrap();
     assert!(
         !rendered.contains("SUPER-SECRET-VALUE"),
-        "doctor leaked the APP_KEY value: {rendered}"
+        "doctor leaked the EGHIL_SECRET_APP_KEY value: {rendered}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The doctor env checks read the same names and the same `.env` file the
+/// runtime (`PlatformConfig::load`) reads: env first, then `config/.env`.
+#[test]
+fn doctor_reads_eg_hil_env_names_and_config_dotenv() {
+    let _guard = env_lock();
+    std::env::remove_var("EGHIL_SECRET_APP_KEY");
+    std::env::remove_var("EGHIL_APP_KEY");
+    std::env::remove_var("KEEL_APP_KEY");
+    std::env::remove_var("KELSON_APP_KEY");
+    std::env::remove_var("EGHIL_DATABASE_URL");
+    std::env::remove_var("EGHIL_CONFIG");
+    std::env::remove_var("EGHIL_CONFIG_PATH");
+    let base = scratch("doctor-dotenv");
+    cmd_new_with(&base, "dotenv-app", NewOptions::default()).expect("generate the app");
+    let app = base.join("dotenv-app");
+
+    // A root `.env` is not where the runtime looks: the config file is
+    // `config/app.toml`, so the dotenv beside it is `config/.env`.
+    std::fs::write(
+        app.join(".env"),
+        "EGHIL_SECRET_APP_KEY=WRONG-ROOT-ENV-PLACEHOLDER-0123456789\n",
+    )
+    .unwrap();
+    let before = doctor_report(&app);
+    let app_key = before.checks.iter().find(|c| c.id == "app_key").unwrap();
+    assert_eq!(
+        app_key.state, "warn",
+        "a root .env must not satisfy the runtime env check: {app_key:?}"
+    );
+
+    std::fs::write(
+        app.join("config/.env"),
+        "EGHIL_SECRET_APP_KEY=a-valid-secret-value-that-is-over-32-bytes\n\
+         EGHIL_DATABASE_URL=postgres://user:secret@localhost:5432/app\n",
+    )
+    .unwrap();
+    let after = doctor_report(&app);
+    let app_key = after.checks.iter().find(|c| c.id == "app_key").unwrap();
+    assert_eq!(
+        app_key.state, "pass",
+        "config/.env must satisfy the runtime env check: {app_key:?}"
+    );
+    let database = after
+        .checks
+        .iter()
+        .find(|c| c.id == "database_url")
+        .unwrap();
+    assert_eq!(database.state, "pass", "{database:?}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A standalone generated application declares `[package]`, not
+/// `[workspace.package]`; `about` and `doctor` must read that manifest instead
+/// of reporting "no version".
+#[test]
+fn about_and_doctor_read_a_standalone_generated_application() {
+    let base = scratch("about-generated");
+    cmd_new_with(&base, "standalone-app", NewOptions::default()).expect("generate the app");
+    let app = base.join("standalone-app");
+
+    let meta = workspace_metadata(&app);
+    assert_eq!(meta.version.as_deref(), Some("0.1.0"));
+    assert_eq!(meta.rust_version.as_deref(), Some("1.92"));
+    let about = cmd_about(&app).expect("standalone app has a package manifest");
+    assert_eq!(about.data["version"].as_str(), Some("0.1.0"));
+
+    let report = doctor_report(&app);
+    let rustc = report
+        .checks
+        .iter()
+        .find(|c| c.id == "rustc_version")
+        .unwrap();
+    assert!(
+        !rustc.detail.contains("no rust-version declared"),
+        "doctor must read rust-version from [package]: {rustc:?}"
     );
 
     let _ = std::fs::remove_dir_all(&base);

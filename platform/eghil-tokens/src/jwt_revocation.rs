@@ -12,6 +12,12 @@ use std::sync::Mutex;
 use eghil_foundation::AppError;
 use time::OffsetDateTime;
 
+/// Age after which a subject-revocation threshold tombstone is purged by
+/// [`JwtRevocationStore::purge_expired`]. Bearer tokens are short-lived; a
+/// token old enough to be invalidated only by a threshold this stale is
+/// already expired independently.
+const SUBJECT_TOMBSTONE_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
+
 /// Storage contract for explicit JWT revocations.
 pub trait JwtRevocationStore: Send + Sync {
     /// Returns true only while an unexpired revocation tombstone exists.
@@ -80,7 +86,13 @@ impl JwtRevocationStore for InMemoryJwtRevocationStore {
         expires_at: OffsetDateTime,
         revoked_at: OffsetDateTime,
     ) -> Result<(), AppError> {
-        if issuer.len() > 512 || jti.is_empty() || jti.len() > 128 || expires_at <= revoked_at {
+        if issuer.len() > 512
+            || issuer.chars().any(char::is_control)
+            || jti.is_empty()
+            || jti.len() > 128
+            || jti.chars().any(char::is_control)
+            || expires_at <= revoked_at
+        {
             return Err(AppError::validation(
                 "invalid JWT revocation identity or lifetime",
             ));
@@ -164,6 +176,19 @@ impl JwtRevocationStore for InMemoryJwtRevocationStore {
         for key in doomed {
             rows.remove(&key);
         }
+        drop(rows);
+
+        // Subject tombstones are thresholds (no per-row expiry), so they are
+        // bounded by age: a token issued before a threshold older than any
+        // plausible bearer lifetime would already have expired on its own.
+        let mut subjects = self
+            .subjects
+            .lock()
+            .map_err(|_| AppError::internal("JWT subject revocation store lock poisoned"))?;
+        let cutoff = now
+            .unix_timestamp()
+            .saturating_sub(SUBJECT_TOMBSTONE_RETENTION_SECS);
+        subjects.retain(|_, revoked_before| *revoked_before > cutoff);
         Ok(count)
     }
 }
@@ -243,5 +268,16 @@ mod tests {
         }
         assert_eq!(store.purge_expired(now, 2).unwrap(), 2);
         assert_eq!(store.purge_expired(now, 10).unwrap(), 2);
+
+        // Subject tombstones older than the retention horizon are cleaned up.
+        store.revoke_subject("issuer", "old", 1).unwrap();
+        store
+            .revoke_subject("issuer", "recent", now.unix_timestamp())
+            .unwrap();
+        store.purge_expired(now, 1).unwrap();
+        assert!(!store.is_subject_revoked("issuer", "old", 0).unwrap());
+        assert!(store
+            .is_subject_revoked("issuer", "recent", now.unix_timestamp() - 1)
+            .unwrap());
     }
 }

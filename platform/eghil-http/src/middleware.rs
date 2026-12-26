@@ -165,10 +165,15 @@ pub fn down_file_path(root: &Path) -> PathBuf {
 }
 
 pub fn read_down_file(root: &Path) -> Option<MaintenanceFile> {
-    let raw = std::fs::read_to_string(down_file_path(root)).ok()?;
-    serde_json::from_str(&raw)
-        .ok()
-        .or(Some(MaintenanceFile::default()))
+    match std::fs::read_to_string(down_file_path(root)) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .ok()
+            .or(Some(MaintenanceFile::default())),
+        // Missing marker = maintenance off; an unreadable marker still means
+        // the operator asked for maintenance, so fail closed into it.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(MaintenanceFile::default()),
+    }
 }
 
 pub fn write_down_file(root: &Path, file: &MaintenanceFile) -> Result<(), AppError> {
@@ -241,7 +246,9 @@ pub(crate) async fn maintenance_fn(
         req.headers()
             .get(header::HeaderName::from_static("x-maintenance-secret"))
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|provided| provided == secret)
+            .is_some_and(|provided| {
+                crate::signed::constant_time_eq(provided.as_bytes(), secret.as_bytes())
+            })
             || req
                 .uri()
                 .query()
@@ -904,18 +911,26 @@ impl Admission {
     }
 }
 
-/// A long-lived transport — a WebSocket upgrade or an `text/event-stream`
-/// (SSE) response — must never be cut short by the request ceiling (MNC-028):
-/// an open event stream legitimately runs for hours.
+/// A long-lived transport — a WebSocket upgrade — must never be cut short by
+/// the request ceiling (MNC-028). SSE does NOT need the exemption: an SSE
+/// handler returns its streaming response immediately and the ceiling only
+/// bounds obtaining that response, so exempting an `Accept` header would let
+/// any client escape the timeout with one header.
 fn is_streaming(req: &Request<Body>) -> bool {
-    let upgrade = req.headers().contains_key(header::UPGRADE);
-    let sse = req
+    let upgrade = req
         .headers()
-        .get(header::ACCEPT)
+        .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.contains("text/event-stream"))
-        .unwrap_or(false);
-    upgrade || sse
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+    let connection = req
+        .headers()
+        .get(header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        });
+    upgrade && connection
 }
 
 /// Race the request against the configured deadline (MNC-028). On elapse the
@@ -1030,42 +1045,46 @@ mod tests {
 
     #[test]
     fn streaming_requests_are_recognised_as_exempt() {
-        // A WebSocket upgrade.
+        // A real WebSocket upgrade (Upgrade + Connection: upgrade).
         let upgrade = Request::builder()
             .uri("/")
             .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "keep-alive, upgrade")
             .body(Body::empty())
             .unwrap();
         assert!(is_streaming(&upgrade));
 
-        // An SSE (text/event-stream) accept.
+        // A bare Upgrade header without the Connection handshake is not.
+        let bogus_upgrade = Request::builder()
+            .uri("/")
+            .header(header::UPGRADE, "foo")
+            .body(Body::empty())
+            .unwrap();
+        assert!(!is_streaming(&bogus_upgrade));
+
+        // An SSE Accept header must not bypass the request ceiling.
         let sse = Request::builder()
             .uri("/")
             .header(header::ACCEPT, "text/event-stream")
             .body(Body::empty())
             .unwrap();
-        assert!(is_streaming(&sse));
+        assert!(!is_streaming(&sse));
 
         // A plain request is not exempt.
         assert!(!is_streaming(&req("GET", "/")));
     }
 
     #[tokio::test]
-    async fn an_sse_request_passes_through_the_ceiling() {
+    async fn an_sse_accept_does_not_bypass_the_ceiling() {
         let router = Router::new().route(
             "/events",
             get(|| async {
-                // Completes immediately; the assertion is that an SSE accept
-                // is never turned into a 504 regardless of the ceiling.
-                axum::response::Response::builder()
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from("data: hi\n\n"))
-                    .unwrap()
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                "data: hi\n\n"
             }),
         );
         let admission = Admission {
-            // A ceiling that a slow handler would trip, but SSE is exempt.
-            request_timeout: Some(std::time::Duration::from_millis(1)),
+            request_timeout: Some(std::time::Duration::from_millis(10)),
             ..Admission::default()
         };
         let sse_req = Request::builder()
@@ -1074,8 +1093,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let res = admission.apply(router).oneshot(sse_req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(body_string(res.into_body()).await.contains("data: hi"));
+        assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
     }
 
     #[tokio::test]

@@ -336,12 +336,14 @@ use eghil_framework::tokio;
 /// The **file**, not the directory: `.configuration("config")` is documented as
 /// accepting a directory, but the loader calls `read_to_string` on it and fails
 /// with `config read config: Access is denied (os error 5)`. Override with
-/// `EGHIL_CONFIG_PATH` in tests and deployments.
+/// `EGHIL_CONFIG_PATH` or `EGHIL_CONFIG` in tests and deployments.
 const CONFIG: &str = "config/app.toml";
 
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
-    let config = std::env::var("EGHIL_CONFIG_PATH").unwrap_or_else(|_| CONFIG.to_string());
+    let config = std::env::var("EGHIL_CONFIG")
+        .or_else(|_| std::env::var("EGHIL_CONFIG_PATH"))
+        .unwrap_or_else(|_| CONFIG.to_string());
 
     Eghil::app("{{app_id}}")
         .configuration(config)
@@ -473,7 +475,7 @@ async fn the_router_composes_the_application_and_host_routes() {
 # REFUSES the load (GRAPH-CONFIG-SCHEMA) rather than being silently ignored, so
 # a typo here fails the build the first time the app boots.
 #
-# Boot order: defaults <- package defaults <- profile <- this file <- .env <-
+# Boot order: defaults <- package defaults <- profile <- this file <- config/.env <-
 # environment. `EGHIL_APP_LISTEN` and friends therefore override this file.
 
 [app]
@@ -511,9 +513,12 @@ cache_dir = "storage/framework/views"
     ));
 
     // ---------------------------------------------------------------- env
+    // The configuration loader reads `.env` from the directory holding the
+    // active config file (`config/app.toml` -> `config/.env`), so the example
+    // lives beside the config it overrides.
     files.push((
-        ".env.example".to_string(),
-        r#"# Copy to .env and fill in. Never commit .env.
+        "config/.env.example".to_string(),
+        r#"# Copy to config/.env and fill in. Never commit config/.env.
 #
 # The generated config/app.toml already boots; these are the overrides an
 # operator reaches for first. Environment beats the config file, always.
@@ -525,8 +530,8 @@ cache_dir = "storage/framework/views"
 # placeholder app key or a weak JWT secret -- that is deliberate.
 # EGHIL_APP_ENV=dev
 
-# Generate with `eghil key:generate`. Required in prod.
-# EGHIL_APP_KEY=
+# Generate 32+ random bytes with `openssl rand -base64 32`. Required in prod.
+# EGHIL_SECRET_APP_KEY=
 
 # The database is optional: without it the app boots and /readyz reports the
 # degraded posture rather than pretending to be durable.
@@ -537,7 +542,7 @@ cache_dir = "storage/framework/views"
 
     files.push((
         ".gitignore".to_string(),
-        "/target\n.env\n.eghil/*.local\nstorage/\n".to_string(),
+        "/target\n.env\nconfig/.env\n.eghil/*.local\nstorage/\n".to_string(),
     ));
 
     // ------------------------------------------------------------ database
@@ -652,10 +657,11 @@ override it without editing the file.
 
 ```bash
 eghil migrate          # PostgreSQL (config/app.toml [database])
-EGHIL_DATABASE_DRIVER=mysql \\
-EGHIL_DATABASE_URL=mysql://eghil:eghil_dev_only@127.0.0.1:3306/eghil \\
+EGHIL_DATABASE_DRIVER=mysql \
+EGHIL_DATABASE_URL=mysql://eghil:eghil_dev_only@127.0.0.1:3306/eghil \
   eghil migrate        # MySQL
 eghil migrate:status   # applied / pending
+eghil migrate --dry-run  # plan only; writes nothing
 ```
 
 ## Test
@@ -692,6 +698,7 @@ the application router and an application route cannot shadow them.
 | `src/lib.rs` | Library target so tests can reach the router |
 | `tests/smoke.rs` | Boots a real prepared application |
 | `config/app.toml` | Configuration, schema-checked at boot |
+| `config/.env.example` | Environment override example (copy to `config/.env`) |
 | `application.toml` | Declares the capabilities this app requires |
 | `.eghil/starter.lock` | The starter identity, version and digest |
 
@@ -699,7 +706,7 @@ the application router and an application route cannot shadow them.
 
 1. Add a route in `src/routes.rs`.
 2. Generate the plumbing: `eghil make:model Order`, `eghil make:controller OrderController`.
-3. Configure a database in `.env`, then run the migration the generator wrote.
+3. Configure a database in `config/.env`, then run the migration the generator wrote.
 
 ## Why the imports say `eghil_framework::`
 
@@ -726,21 +733,15 @@ of them.
 /// Concatenate every generated file, in write order, as the digest source for
 /// `.eghil/starter.lock`.
 ///
-/// The lock records the identity **and digest of the template actually
-/// materialized**; computing it over the rendered files is what makes the
-/// record true for this project rather than for the console's intent.
-///
-/// Consequence worth stating: the digest is over the *rendered* files, so it
-/// includes the application id and the resolved facade path. Two projects
-/// generated from the same starter therefore have different digests. That is
-/// intentional rather than sloppy — this value is the **base** of the three-way
-/// update (`three_way_update`), and the base has to be the template as this
-/// project received it, not a global constant. It deliberately does not change
-/// when a user edits a generated file: the user's edit is the *current* side of
-/// the three-way comparison, and the digest is what that comparison is against.
+/// `README.md` is deliberately excluded: it reports the digest, so including
+/// it would make the digest self-referential (the README line changes the hash
+/// that the README displays). Every other generated file is covered.
 pub fn template_digest_source(files: &[(String, String)]) -> String {
     let mut out = String::new();
     for (path, body) in files {
+        if path == "README.md" {
+            continue;
+        }
         out.push_str(path);
         out.push('\0');
         out.push_str(body);

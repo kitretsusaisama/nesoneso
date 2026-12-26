@@ -66,103 +66,91 @@ impl FleetReconciler {
         let total_healthy = healthy_nodes.len();
 
         if total_healthy == 0 {
-            return FleetRolloutStatus::Converged {
-                generation: desired.target_generation,
-                node_count: 0,
+            return FleetRolloutStatus::RolloutProgress {
+                percentage: 0,
+                converged_nodes: 0,
+                total_nodes: 0,
             };
         }
 
-        // Count how many nodes are already on target generation
+        // Count how many healthy nodes are already on target generation
         let converged_count = healthy_nodes
             .iter()
             .filter(|n| n.active_generation == desired.target_generation)
             .count();
+        let healthy_ids: Vec<String> = healthy_nodes.iter().map(|n| n.node_id.clone()).collect();
+        let pending_healthy_ids: Vec<String> = healthy_nodes
+            .iter()
+            .filter(|n| n.active_generation != desired.target_generation)
+            .map(|n| n.node_id.clone())
+            .collect();
+        drop(healthy_nodes);
 
-        // 1. If already fully converged
-        if converged_count == total_healthy {
+        // If canary nodes are currently deployed, telemetry must be present and
+        // healthy before the rollout can converge or expand.
+        if converged_count > 0 {
+            let Some(m) = metrics else {
+                return FleetRolloutStatus::CanaryActive {
+                    canary_nodes: converged_count,
+                    total_nodes: total_healthy,
+                };
+            };
+            if !CanaryEvaluator::is_healthy(m, thresholds) {
+                let node_ids = registry.all_node_ids();
+                let rollback_count = node_ids.len();
+                for node_id in node_ids {
+                    registry.update_generation(&node_id, desired.baseline_generation);
+                }
+                return FleetRolloutStatus::AbortedRollback {
+                    reason: format!(
+                        "Canary metrics breached thresholds (error_rate={:.4}, p99={}ms) across {} nodes",
+                        m.error_rate(),
+                        m.p99_latency_ms,
+                        rollback_count
+                    ),
+                    rollback_generation: desired.baseline_generation,
+                };
+            }
+
+            if converged_count == total_healthy {
+                return FleetRolloutStatus::Converged {
+                    generation: desired.target_generation,
+                    node_count: total_healthy,
+                };
+            }
+
+            // Advance remaining healthy nodes to target generation only after
+            // healthy canary telemetry has been observed.
+            for id in &pending_healthy_ids {
+                registry.update_generation(id, desired.target_generation);
+            }
+
             return FleetRolloutStatus::Converged {
                 generation: desired.target_generation,
                 node_count: total_healthy,
             };
         }
 
-        // 2. If canary nodes are currently deployed, evaluate their health
-        if converged_count > 0 {
-            if let Some(m) = metrics {
-                if !CanaryEvaluator::is_healthy(m, thresholds) {
-                    // Canary health check failed! Rollback all nodes to baseline generation
-                    let mut rollback_count = 0;
-                    let node_ids: Vec<String> = registry
-                        .healthy_nodes()
-                        .iter()
-                        .map(|n| n.node_id.clone())
-                        .collect();
+        // Initial canary batch (e.g. at least 1 node or canary_percentage).
+        // Wait for telemetry on the next cycle instead of declaring convergence
+        // immediately.
+        let canary_count = ((total_healthy as f64 * (desired.canary_percentage as f64 / 100.0))
+            .ceil() as usize)
+            .max(1)
+            .min(total_healthy);
 
-                    for node_id in node_ids {
-                        registry.update_generation(&node_id, desired.baseline_generation);
-                        rollback_count += 1;
-                    }
+        let node_ids_to_update: Vec<String> = healthy_ids
+            .into_iter()
+            .take(canary_count)
+            .collect();
 
-                    return FleetRolloutStatus::AbortedRollback {
-                        reason: format!(
-                            "Canary metrics breached thresholds (error_rate={:.4}, p99={}ms) across {} nodes",
-                            m.error_rate(),
-                            m.p99_latency_ms,
-                            rollback_count
-                        ),
-                        rollback_generation: desired.baseline_generation,
-                    };
-                }
-            }
+        for id in &node_ids_to_update {
+            registry.update_generation(id, desired.target_generation);
         }
 
-        // 3. Promote next batch
-        if converged_count == 0 {
-            // Initial canary batch (e.g. at least 1 node or canary_percentage)
-            let canary_count = ((total_healthy as f64 * (desired.canary_percentage as f64 / 100.0))
-                .ceil() as usize)
-                .max(1)
-                .min(total_healthy);
-
-            let node_ids_to_update: Vec<String> = registry
-                .healthy_nodes()
-                .iter()
-                .take(canary_count)
-                .map(|n| n.node_id.clone())
-                .collect();
-
-            for id in &node_ids_to_update {
-                registry.update_generation(id, desired.target_generation);
-            }
-
-            if canary_count == total_healthy {
-                FleetRolloutStatus::Converged {
-                    generation: desired.target_generation,
-                    node_count: total_healthy,
-                }
-            } else {
-                FleetRolloutStatus::CanaryActive {
-                    canary_nodes: canary_count,
-                    total_nodes: total_healthy,
-                }
-            }
-        } else {
-            // Advance remaining nodes to target generation
-            let node_ids_to_update: Vec<String> = registry
-                .healthy_nodes()
-                .iter()
-                .filter(|n| n.active_generation != desired.target_generation)
-                .map(|n| n.node_id.clone())
-                .collect();
-
-            for id in &node_ids_to_update {
-                registry.update_generation(id, desired.target_generation);
-            }
-
-            FleetRolloutStatus::Converged {
-                generation: desired.target_generation,
-                node_count: total_healthy,
-            }
+        FleetRolloutStatus::CanaryActive {
+            canary_nodes: canary_count,
+            total_nodes: total_healthy,
         }
     }
 }

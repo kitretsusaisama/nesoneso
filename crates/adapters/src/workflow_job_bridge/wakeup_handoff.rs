@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::durable_job_for_workflow_wakeup_at;
+use super::{
+    durable_job_for_workflow_wakeup_at, durable_job_for_workflow_wakeup_clock,
+};
 use eghil_jobs::DurableJob;
 
 pub const WORKFLOW_WAKEUP_CONSUMER_ID: &str = "eghil.workflow.wakeup-to-job.v1";
@@ -105,12 +107,23 @@ pub struct WorkflowWakeupRepumpReport {
     pub duplicates: u64,
 }
 
+#[allow(dead_code)]
 fn build_job(
     event: &WorkflowWakeupOutboxEvent,
     available_at: OffsetDateTime,
 ) -> Result<DurableJob, String> {
     let wakeup = event.wakeup()?;
     durable_job_for_workflow_wakeup_at(wakeup, available_at)
+        .map_err(|_| "workflow wake-up cannot be converted to a durable job".to_string())
+}
+
+fn build_job_with_clock(
+    event: &WorkflowWakeupOutboxEvent,
+    available_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> Result<DurableJob, String> {
+    let wakeup = event.wakeup()?;
+    durable_job_for_workflow_wakeup_clock(wakeup, available_at, now)
         .map_err(|_| "workflow wake-up cannot be converted to a durable job".to_string())
 }
 
@@ -291,7 +304,11 @@ mod postgres {
             .fetch_optional(&mut **tx).await.map_err(pg_error)?;
 
             let inserted = marker.is_some();
-            let job = build_job(event, available_at)?;
+            let db_now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg_error)?;
+            let job = build_job_with_clock(event, available_at, db_now)?;
             if inserted {
                 if wakeup_status == "pending" {
                     Self::insert_or_verify_job(tx, &job).await?;
@@ -545,7 +562,11 @@ mod mysql {
                 Err(error) => return Err(my_error(error)),
             };
 
-            let job = build_job(event, available_at)?;
+            let db_now: OffsetDateTime = sqlx::query_scalar("SELECT UTC_TIMESTAMP(6)")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(my_error)?;
+            let job = build_job_with_clock(event, available_at, db_now)?;
             if inserted {
                 if wakeup_status == "pending" {
                     Self::insert_or_verify_job(tx, &job).await?;

@@ -39,6 +39,15 @@ use eghil_models::readmodel::{
     ReadModelDef, ReadModelRefreshResult, ReadModelStaleness, ReadModelState, ReadModelStore,
 };
 
+/// The Rust/SQL shape of one vetted projection column. Read models return
+/// JSON records; without this map every non-JSON column would decode to Null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnKind {
+    Uuid,
+    Text,
+    Timestamp,
+}
+
 /// One platform-authored projection.
 #[derive(Debug)]
 struct Vetted {
@@ -46,6 +55,8 @@ struct Vetted {
     name: &'static str,
     /// The materialised table -- never `def.table`.
     table: &'static str,
+    /// Column names and their decoding shape.
+    columns: &'static [(&'static str, ColumnKind)],
     /// The tenant-scoped refresh statement: `INSERT ... SELECT` over the
     /// source table with ONE placeholder, the tenant (`$1`).
     insert_scoped: &'static str,
@@ -58,6 +69,13 @@ struct Vetted {
 const VETTED: &[Vetted] = &[Vetted {
     name: "appointments_daily",
     table: "appointments_daily",
+    columns: &[
+        ("id", ColumnKind::Uuid),
+        ("tenant_id", ColumnKind::Uuid),
+        ("slot", ColumnKind::Text),
+        ("status", ColumnKind::Text),
+        ("created_at", ColumnKind::Timestamp),
+    ],
     // `id` is the SOURCE row's id, so re-refreshing replaces a row rather
     // than appending a twin (the `ON CONFLICT (id)` clause). The projection
     // carries the slot and the status and NOT the patient name -- see the
@@ -123,18 +141,58 @@ fn operator_of(op: FilterOp) -> Result<Operator, AppError> {
     })
 }
 
-/// Row -> Record (every column, decoded as JSON -- the materialised table is
-/// a flat projection, so there is no model to type it against).
-fn row_to_record(row: PgRow) -> Record {
+/// Row -> Record using the projection's declared column shapes. Decode errors
+/// are returned to the caller rather than silently replaced with Null.
+fn row_to_record(row: PgRow, projection: &Vetted) -> Result<Record, AppError> {
     let mut record = Record::new();
     for column in row.columns() {
         let name = column.name();
-        let value = row
-            .try_get::<serde_json::Value, _>(name)
-            .unwrap_or(serde_json::Value::Null);
+        let kind = projection
+            .columns
+            .iter()
+            .find(|(declared, _)| *declared == name)
+            .map(|(_, kind)| *kind)
+            .ok_or_else(|| {
+                AppError::internal(format!(
+                    "read model {} returned undeclared column {name}",
+                    projection.name
+                ))
+            })?;
+        let value = match kind {
+            ColumnKind::Uuid => row
+                .try_get::<Option<Uuid>, _>(name)
+                .map_err(|e| {
+                    AppError::internal(format!(
+                        "read model {} column {name} decode failed: {e}",
+                        projection.name
+                    ))
+                })?
+                .map(|value| serde_json::Value::String(value.to_string()))
+                .unwrap_or(serde_json::Value::Null),
+            ColumnKind::Text => row
+                .try_get::<Option<String>, _>(name)
+                .map_err(|e| {
+                    AppError::internal(format!(
+                        "read model {} column {name} decode failed: {e}",
+                        projection.name
+                    ))
+                })?
+                .map(serde_json::Value::String)
+                .unwrap_or(serde_json::Value::Null),
+            ColumnKind::Timestamp => row
+                .try_get::<Option<time::OffsetDateTime>, _>(name)
+                .map_err(|e| {
+                    AppError::internal(format!(
+                        "read model {} column {name} decode failed: {e}",
+                        projection.name
+                    ))
+                })?
+                .map(|value| serde_json::Value::String(value.to_string()))
+                .unwrap_or(serde_json::Value::Null),
+        };
         record.insert(name.to_string(), value);
     }
-    record
+    Ok(record)
 }
 
 /// The result the port reports for a refresh that ran.
@@ -238,7 +296,9 @@ impl ReadModelStore for PostgresReadModelStore {
                 sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT tenant_id) FROM {table}"))
                     .fetch_one(&mut *tx)
                     .await
-                    .unwrap_or(0);
+                    .map_err(|e| {
+                        AppError::internal(format!("read model tenant count failed: {e}"))
+                    })?;
 
             tx.commit()
                 .await
@@ -290,8 +350,14 @@ impl ReadModelStore for PostgresReadModelStore {
 
             let (age_seconds, last_refreshed_at) = match row {
                 Some(r) => {
-                    let age: Option<i64> = r.try_get("age").ok().flatten();
-                    let last: Option<String> = r.try_get("last_refreshed").ok().flatten();
+                    let age: Option<i64> = r.try_get("age").map_err(|e| {
+                        AppError::internal(format!("read model staleness age decode failed: {e}"))
+                    })?;
+                    let last: Option<String> = r.try_get("last_refreshed").map_err(|e| {
+                        AppError::internal(format!(
+                            "read model staleness timestamp decode failed: {e}"
+                        ))
+                    })?;
                     (age.map(|a| a.max(0) as u64), last)
                 }
                 None => (None, None),
@@ -321,7 +387,7 @@ impl ReadModelStore for PostgresReadModelStore {
         opts: &ListOpts,
     ) -> Pin<Box<dyn Future<Output = Result<eghil_query::Page<Record>, AppError>> + Send + '_>> {
         let pool = self.pool.clone();
-        let built = (|| -> Result<(Select, Select), AppError> {
+        let built = (|| -> Result<(Select, Select, &'static Vetted), AppError> {
             let projection = self.projection(read_model)?;
             let Some(tenant) = tenant else {
                 return Err(AppError::validation(
@@ -378,11 +444,11 @@ impl ReadModelStore for PostgresReadModelStore {
             if let Some(limit) = opts.limit {
                 select = select.limit(u64::from(limit));
             }
-            Ok((select, count))
+            Ok((select, count, projection))
         })();
 
-        let (select, count) = match built {
-            Ok(pair) => pair,
+        let (select, count, projection) = match built {
+            Ok(tuple) => tuple,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
         // Copied out of `opts` now: the boxed future is bound to `&self`'s
@@ -407,13 +473,18 @@ impl ReadModelStore for PostgresReadModelStore {
                 count_compiled.sql
             );
             let params = count_compiled.params.clone();
-            let total: i64 = bind_params(sqlx::query(&count_sql), &params)
+            let count_row = bind_params(sqlx::query(&count_sql), &params)
                 .fetch_one(&pool)
                 .await
-                .and_then(|row| row.try_get::<i64, usize>(0))
-                .unwrap_or(0);
+                .map_err(|e| AppError::internal(format!("read model count failed: {e}")))?;
+            let total: i64 = count_row.try_get::<i64, usize>(0).map_err(|e| {
+                AppError::internal(format!("read model count decode failed: {e}"))
+            })?;
 
-            let items: Vec<Record> = rows.into_iter().map(row_to_record).collect();
+            let items: Vec<Record> = rows
+                .into_iter()
+                .map(|row| row_to_record(row, projection))
+                .collect::<Result<_, _>>()?;
             let per_page = requested_limit.unwrap_or(items.len() as u32).max(1);
             Ok(eghil_query::Page::new(
                 items,
@@ -431,7 +502,7 @@ impl ReadModelStore for PostgresReadModelStore {
         tenant: Option<TenantId>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Record>, AppError>> + Send + '_>> {
         let pool = self.pool.clone();
-        let built = (|| -> Result<CompiledSelect, AppError> {
+        let built = (|| -> Result<(CompiledSelect, &'static Vetted), AppError> {
             let projection = self.projection(read_model)?;
             let Some(tenant) = tenant else {
                 return Err(AppError::validation(
@@ -444,13 +515,14 @@ impl ReadModelStore for PostgresReadModelStore {
                 .where_eq(ident("id")?, Bind::from(id))
                 .where_eq(ident("tenant_id")?, Bind::from(*tenant.as_uuid()))
                 .limit(1);
-            select
+            let compiled = select
                 .build(&eghil_query::POSTGRES)
-                .map_err(|e| AppError::internal(format!("read model find: {e}")))
+                .map_err(|e| AppError::internal(format!("read model find: {e}")))?;
+            Ok((compiled, projection))
         })();
 
-        let compiled = match built {
-            Ok(compiled) => compiled,
+        let (compiled, projection) = match built {
+            Ok(pair) => pair,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
 
@@ -459,7 +531,7 @@ impl ReadModelStore for PostgresReadModelStore {
                 .fetch_optional(&pool)
                 .await
                 .map_err(|e| AppError::internal(format!("read model find failed: {e}")))?;
-            Ok(row.map(row_to_record))
+            row.map(|row| row_to_record(row, projection)).transpose()
         })
     }
 }

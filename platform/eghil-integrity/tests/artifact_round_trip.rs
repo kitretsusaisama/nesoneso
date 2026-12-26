@@ -1,5 +1,6 @@
 use eghil_integrity::artifact::{
     aad::encode_aad, decrypt_bytes, encrypt_reader, ArtifactCryptoError, ArtifactKey,
+    LEGACY_PROFILE_AES256_GCM_CHUNKED_V1,
 };
 use std::io::Cursor;
 
@@ -11,6 +12,50 @@ fn context() -> Vec<u8> {
         "eghil.aes-256-gcm.chunked.v1",
     )
     .unwrap()
+}
+
+#[test]
+fn legacy_profile_context_and_manifest_remain_compatible() {
+    let key = ArtifactKey::from_bytes(&[0x55; 32]).unwrap();
+    let plaintext = vec![b'L'; 40 * 1024 + 3];
+    let legacy_context = encode_aad(
+        "tenant-a",
+        "artifact-a",
+        "release-7",
+        LEGACY_PROFILE_AES256_GCM_CHUNKED_V1,
+    )
+    .unwrap();
+    assert!(legacy_context.starts_with(b"KELSON-KELSA-ARTIFACT-V1\0"));
+    let mut encrypted = Vec::new();
+    encrypt_reader(
+        Cursor::new(&plaintext),
+        &mut encrypted,
+        &key,
+        &legacy_context,
+        plaintext.len() as u64,
+        16 * 1024,
+    )
+    .unwrap();
+    let (_summary, recovered) =
+        decrypt_bytes(&encrypted, &key, &legacy_context, 128 * 1024).unwrap();
+    assert_eq!(recovered.as_slice(), plaintext.as_slice());
+
+    let manifest = eghil_integrity::artifact::ArtifactEncryptionManifestV1 {
+        format: "KELSA-v1".into(),
+        profile_id: LEGACY_PROFILE_AES256_GCM_CHUNKED_V1.into(),
+        artifact_id: "artifact-a".into(),
+        tenant_id: "tenant-a".into(),
+        release_id: "release-7".into(),
+        plaintext_sha256: "a".repeat(64),
+        ciphertext_sha256: "b".repeat(64),
+        plaintext_size: 1,
+        ciphertext_size: 49,
+        chunk_size: 16 * 1024,
+        wrapping_key_id: "kms/key/1".into(),
+        wrapping_key_version: "1".into(),
+        wrapped_dek_base64: format!("{}=", "A".repeat(43)),
+    };
+    assert!(manifest.validate().is_ok());
 }
 
 #[test]

@@ -22,5 +22,7 @@ pub use key_provider::{
     ArtifactKeyContext, ArtifactKeyProvider, GeneratedArtifactKey, WrappedDataKey,
 };
 pub use manifest::ArtifactEncryptionManifestV1;
-pub use policy::{ArtifactCryptoPolicy, PROFILE_AES256_GCM_CHUNKED_V1};
+pub use policy::{
+    ArtifactCryptoPolicy, LEGACY_PROFILE_AES256_GCM_CHUNKED_V1, PROFILE_AES256_GCM_CHUNKED_V1,
+};
 pub use secure_buffer::{ArtifactKey, ArtifactPlaintext};

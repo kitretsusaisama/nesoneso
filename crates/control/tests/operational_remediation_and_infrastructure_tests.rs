@@ -164,16 +164,73 @@ fn test_dual_control_for_destructive_remediation() {
         .unwrap_err();
     assert!(matches!(err, RemediationError::DualControlRequired { .. }));
 
-    // 2. Destructive action with valid dual-control token succeeds
+    // 1b. Caller-controlled prefix alone is not an approval token
+    let forged_err = engine
+        .execute_remediation(
+            &signal,
+            destructive_action.clone(),
+            Some("dual_approved_token_secops_99182"),
+            now,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        forged_err,
+        RemediationError::DualControlRequired { .. }
+    ));
+
+    // 2. Action-bound token granted by the engine succeeds once
+    let approval_token = engine.grant_dual_control_approval(&destructive_action);
     let record = engine
         .execute_remediation(
             &signal,
-            destructive_action,
-            Some("dual_approved_token_secops_99182"),
+            destructive_action.clone(),
+            Some(&approval_token),
             now,
         )
         .unwrap();
     assert!(record.approved_by_dual_control);
+
+    // Token is one-time: reusing it must fail
+    let reuse_err = engine
+        .execute_remediation(&signal, destructive_action, Some(&approval_token), now)
+        .unwrap_err();
+    assert!(matches!(
+        reuse_err,
+        RemediationError::DualControlRequired { .. }
+    ));
+}
+
+#[test]
+fn test_future_dated_remediation_signal_is_rejected() {
+    let now = SystemTime::now();
+    let future = now + Duration::from_secs(60);
+    let signal = RemediationSignal {
+        signal_id: Uuid::now_v7(),
+        signal_type: "FutureSignal".to_string(),
+        timestamp: future,
+        severity: 1,
+        description: "Clock-skewed future signal".to_string(),
+    };
+    let mut engine = RemediationEngine::new(RemediationSafetyPolicy {
+        max_actions_per_hour: 5,
+        cooldown_seconds: 0,
+        max_signal_age_seconds: 60,
+        require_dual_control_for_destructive: false,
+    });
+    let err = engine
+        .execute_remediation(
+            &signal,
+            RemediationAction::RestartNode {
+                node_id: "node-future".to_string(),
+            },
+            None,
+            now,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RemediationError::ActionExecutionFailed { .. }
+    ));
 }
 
 #[test]

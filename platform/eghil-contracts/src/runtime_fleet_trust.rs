@@ -11,6 +11,35 @@ use uuid::Uuid;
 pub const KF20_MIN_SERVING_PROTOCOL_VERSION: u32 = 20;
 pub const KF20_HOST_ATTESTATION_SCHEMA: &str = "https://eghil.dev/attestation/serving-host/v1";
 pub const KF20_PROVIDER_IDENTITY_SCHEMA: &str = "https://eghil.dev/attestation/host-identity/v1";
+/// Pre-rename KF20 wire schema strings accepted for already-issued evidence.
+pub const LEGACY_KF20_HOST_ATTESTATION_SCHEMA: &str = "https://kelson.dev/attestation/serving-host/v1";
+pub const LEGACY_KF20_PROVIDER_IDENTITY_SCHEMA: &str = "https://kelson.dev/attestation/host-identity/v1";
+pub const LEGACY_KF21_PROVIDER_IDENTITY_SCHEMA: &str = "https://kelson.dev/attestation/host-identity/v2";
+
+pub fn is_supported_host_attestation_schema(schema: &str) -> bool {
+    matches!(
+        schema,
+        KF20_HOST_ATTESTATION_SCHEMA | LEGACY_KF20_HOST_ATTESTATION_SCHEMA
+    )
+}
+
+pub fn is_kf20_provider_identity_schema(schema: &str) -> bool {
+    matches!(
+        schema,
+        KF20_PROVIDER_IDENTITY_SCHEMA | LEGACY_KF20_PROVIDER_IDENTITY_SCHEMA
+    )
+}
+
+pub fn is_kf21_provider_identity_schema(schema: &str) -> bool {
+    matches!(
+        schema,
+        KF21_PROVIDER_IDENTITY_SCHEMA | LEGACY_KF21_PROVIDER_IDENTITY_SCHEMA
+    )
+}
+
+pub fn is_supported_provider_identity_schema(schema: &str) -> bool {
+    is_kf20_provider_identity_schema(schema) || is_kf21_provider_identity_schema(schema)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,7 +270,8 @@ impl RuntimeFleetHostAttestationReceipt {
                 serde_json::from_slice(&provider_evidence.signed_statement).map_err(|_| {
                     AppError::validation("KF21 provider identity statement cannot be decoded")
                 })?;
-            if provider_statement.authority_key != self.authority_key
+            if !is_kf21_provider_identity_schema(&provider_statement.schema)
+                || provider_statement.authority_key != self.authority_key
                 || provider_statement.node_id != self.node_id
                 || provider_statement.identity_epoch != self.host_identity_epoch
                 || provider_statement.challenge_nonce != self.challenge_nonce
@@ -278,7 +308,7 @@ impl RuntimeFleetHostAttestationReceipt {
                 "KF20 receipt statement is not in canonical JSON form",
             ));
         }
-        if statement.schema != KF20_HOST_ATTESTATION_SCHEMA
+        if !is_supported_host_attestation_schema(&statement.schema)
             || statement.authority_key != self.authority_key
             || statement.node_id != self.node_id
             || statement.node_incarnation_id != self.node_incarnation_id
@@ -891,7 +921,7 @@ impl RuntimeProviderEvidenceReceipt {
                 "KF21 provider signature envelope is incomplete or malformed",
             ));
         }
-        if statement.schema != KF21_PROVIDER_IDENTITY_SCHEMA
+        if !is_kf21_provider_identity_schema(&statement.schema)
             || statement.provider_id.as_deref() != Some(self.provider_id.as_str())
             || statement.evidence_format.as_deref() != Some(self.evidence_format.as_str())
             || statement.evidence_sha256.as_deref() != Some(self.evidence_sha256.as_str())

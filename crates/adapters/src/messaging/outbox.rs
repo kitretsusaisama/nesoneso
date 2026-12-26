@@ -51,10 +51,36 @@ impl OutboxEvent {
             tenant_id: tenant_id.into(),
             event_type: event_type.into(),
             payload,
-            created_at_epoch_ms: 1_700_000_000_000,
+            created_at_epoch_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0),
             published: false,
         }
     }
+}
+
+/// Limits shared with the SQL outbox adapters.
+const MAX_OUTBOX_LEASE_MS: u64 = 86_400_000;
+const MAX_OUTBOX_BATCH_SIZE: usize = 500;
+
+fn validate_claim_params(
+    worker_id: &str,
+    lease_duration_ms: u64,
+    limit: usize,
+) -> Result<(), String> {
+    if worker_id.trim().is_empty() || worker_id.len() > 255 {
+        return Err("worker id must be 1..=255 non-blank bytes".to_string());
+    }
+    if lease_duration_ms == 0 || lease_duration_ms > MAX_OUTBOX_LEASE_MS {
+        return Err("lease duration must be between 1ms and 24h".to_string());
+    }
+    if limit == 0 || limit > MAX_OUTBOX_BATCH_SIZE {
+        return Err(format!(
+            "batch limit must be between 1 and {MAX_OUTBOX_BATCH_SIZE}"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_new_record(record: &OutboxRecord) -> Result<(), OutboxStorageError> {
@@ -311,10 +337,8 @@ impl InMemoryOutboxStore {
         now_epoch_ms: u64,
     ) -> Result<Vec<OutboxRecord>, OutboxError> {
         let mut map = self.records.write().unwrap();
-        if worker_id.is_empty() || lease_duration_ms == 0 || limit == 0 {
-            return Err(OutboxError::Conflict(
-                "worker_id, lease_duration_ms and batch limit must be non-zero".to_string(),
-            ));
+        if let Err(message) = validate_claim_params(worker_id, lease_duration_ms, limit) {
+            return Err(OutboxError::Conflict(message));
         }
         let snapshot: Vec<OutboxRecord> = map.values().cloned().collect();
         let mut eligible: Vec<OutboxRecord> = snapshot
@@ -557,7 +581,7 @@ impl OutboxStorage for InMemoryOutboxStore {
     ) -> OutboxFuture<Result<Vec<OutboxRecord>, OutboxStorageError>> {
         let res = self
             .claim_batch(worker_id, lease_duration_ms, limit, tenant_id, now_epoch_ms)
-            .map_err(|_| OutboxStorageError::Conflict("Claim failed".into()));
+            .map_err(|error| OutboxStorageError::Conflict(error.to_string()));
         Box::pin(std::future::ready(res))
     }
 
@@ -571,16 +595,12 @@ impl OutboxStorage for InMemoryOutboxStore {
         now_epoch_ms: u64,
     ) -> OutboxFuture<Result<Vec<OutboxRecord>, OutboxStorageError>> {
         let result = (|| {
-            if worker_id.trim().is_empty()
-                || worker_id.len() > 255
-                || lease_duration_ms == 0
-                || lease_duration_ms > 86_400_000
-                || limit == 0
-                || topic.trim().is_empty()
-                || topic.len() > 255
-            {
+            if let Err(message) = validate_claim_params(worker_id, lease_duration_ms, limit) {
+                return Err(OutboxStorageError::Conflict(message));
+            }
+            if topic.trim().is_empty() || topic.len() > 255 {
                 return Err(OutboxStorageError::Conflict(
-                    "worker, bounded lease, non-zero limit and topic are required".into(),
+                    "topic must be 1..=255 non-blank bytes".into(),
                 ));
             }
             let mut records = self.records.write().unwrap();
@@ -657,10 +677,8 @@ impl OutboxStorage for InMemoryOutboxStore {
         now_epoch_ms: u64,
     ) -> OutboxFuture<Result<Vec<OutboxRecord>, OutboxStorageError>> {
         let result = (|| {
-            if worker_id.is_empty() || lease_duration_ms == 0 || limit == 0 {
-                return Err(OutboxStorageError::Conflict(
-                    "worker_id, lease_duration_ms and batch limit must be non-zero".to_string(),
-                ));
+            if let Err(message) = validate_claim_params(worker_id, lease_duration_ms, limit) {
+                return Err(OutboxStorageError::Conflict(message));
             }
             let mut records = self.records.write().unwrap();
             let mut eligible: Vec<OutboxRecord> = records
@@ -704,16 +722,12 @@ impl OutboxStorage for InMemoryOutboxStore {
         now_epoch_ms: u64,
     ) -> OutboxFuture<Result<Vec<OutboxRecord>, OutboxStorageError>> {
         let result = (|| {
-            if worker_id.trim().is_empty()
-                || worker_id.len() > 255
-                || lease_duration_ms == 0
-                || lease_duration_ms > 86_400_000
-                || limit == 0
-                || topic.trim().is_empty()
-                || topic.len() > 255
-            {
+            if let Err(message) = validate_claim_params(worker_id, lease_duration_ms, limit) {
+                return Err(OutboxStorageError::Conflict(message));
+            }
+            if topic.trim().is_empty() || topic.len() > 255 {
                 return Err(OutboxStorageError::Conflict(
-                    "worker, bounded lease, non-zero limit and topic are required".into(),
+                    "topic must be 1..=255 non-blank bytes".into(),
                 ));
             }
             let mut records = self.records.write().unwrap();
@@ -1044,5 +1058,29 @@ mod kf13_local_topic_tests {
         .unwrap();
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].delivery_status, DeliveryStatus::Indeterminate);
+    }
+
+    #[tokio::test]
+    async fn claim_validation_matches_sql_adapters() {
+        let store = InMemoryOutboxStore::new();
+        assert!(OutboxStorage::claim_batch(&store, "   ", 1_000, 1, None, 1)
+            .await
+            .is_err());
+        assert!(OutboxStorage::claim_batch(&store, "worker", 0, 1, None, 1)
+            .await
+            .is_err());
+        assert!(
+            OutboxStorage::claim_batch(&store, "worker", 86_400_001, 1, None, 1)
+                .await
+                .is_err()
+        );
+        assert!(OutboxStorage::claim_batch(&store, "worker", 1_000, 501, None, 1)
+            .await
+            .is_err());
+        assert!(
+            OutboxStorage::claim_indeterminate_batch(&store, "worker", 1_000, 501, None, 1)
+                .await
+                .is_err()
+        );
     }
 }

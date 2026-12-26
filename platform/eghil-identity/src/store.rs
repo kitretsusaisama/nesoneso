@@ -79,6 +79,12 @@ pub fn verify_credential(
     if credential.kind != CredentialKind::PasswordArgon2 {
         return Ok(false);
     }
+    if credential
+        .expires_at
+        .is_some_and(|expires_at| time::OffsetDateTime::now_utc() >= expires_at)
+    {
+        return Ok(false);
+    }
     crate::verify_password(password, credential.secret_hash.expose())
 }
 
@@ -365,9 +371,16 @@ mod tests {
         assert!(!verify_credential(&cred, &CredentialValue::new("wrong")).unwrap());
         let otp = Credential {
             kind: CredentialKind::Otp,
-            ..cred
+            ..cred.clone()
         };
         assert!(!verify_credential(&otp, &pw).unwrap());
+
+        let mut expired = cred;
+        expired.expires_at = Some(time::OffsetDateTime::now_utc() - time::Duration::minutes(1));
+        assert!(
+            !verify_credential(&expired, &pw).unwrap(),
+            "an expired credential must not verify even with the right password"
+        );
     }
 
     #[test]

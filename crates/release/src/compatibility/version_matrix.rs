@@ -12,7 +12,6 @@ pub struct VersionMatrix;
 
 impl VersionMatrix {
     pub fn is_compatible(candidate: &SemanticVersion, rule: &VersionCompatibilityRule) -> bool {
-        candidate.major == rule.min_supported_version.major
-            && candidate.minor >= rule.min_supported_version.minor
+        (rule.min_supported_version..=rule.max_supported_version).contains(candidate)
     }
 }

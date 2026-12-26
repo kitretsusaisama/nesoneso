@@ -80,6 +80,7 @@ pub fn parse_builtin_id(id: &str) -> Result<BuiltinMw, String> {
 
 /// Token-bucket posture for one throttle group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThrottleGroupConfig {
     pub capacity: u32,
     pub refill_per_sec: f64,
@@ -96,6 +97,7 @@ impl Default for ThrottleGroupConfig {
 
 /// middleware.toml file shape (all sections optional; missing file = builtin).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MiddlewareFile {
     #[serde(default)]
     aliases: BTreeMap<String, String>,
@@ -468,6 +470,20 @@ refill_per_sec = 0.5
 
         // Group referencing an unknown alias fails the load (fail closed).
         std::fs::write(dir.join("middleware.toml"), "[groups]\napi = [\"ghost\"]\n").unwrap();
+        assert!(MiddlewareCatalog::load(&dir).is_err());
+        // Unknown sections/fields are refused instead of silently falling
+        // back to builtin defaults.
+        std::fs::write(
+            dir.join("middleware.toml"),
+            "[throttel.api]\ncapacity = 1\nrefill_per_sec = 1\n",
+        )
+        .unwrap();
+        assert!(MiddlewareCatalog::load(&dir).is_err());
+        std::fs::write(
+            dir.join("middleware.toml"),
+            "[throttle.api]\ncapactiy = 1\nrefill_per_sec = 1\n",
+        )
+        .unwrap();
         assert!(MiddlewareCatalog::load(&dir).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }

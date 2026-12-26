@@ -41,6 +41,31 @@ fn test_telemetry_sensitive_data_redaction_obs_001() {
     assert!(!redacted_json.contains("SuperSecretPassword123!"));
 }
 
+#[test]
+fn test_telemetry_redacts_all_occurrences_and_json_variants() {
+    let raw = concat!(
+        "first: Bearer token-one, second: bearer token-two, ",
+        r#"{"Password" : "p1", "api_key": "k1", "apiKey": "k2", "secret" : "s1", "ssn": 123456789}"#
+    );
+    let redacted = redact_sensitive_data(raw);
+    for secret in [
+        "token-one",
+        "token-two",
+        "p1",
+        "k1",
+        "k2",
+        "s1",
+        "123456789",
+    ] {
+        assert!(!redacted.contains(secret), "leaked {secret}: {redacted}");
+    }
+    assert_eq!(redacted.matches("[REDACTED]").count(), 7);
+
+    let kv = redact_sensitive_data("user=alice password=hidden secret: also-hidden");
+    assert!(!kv.contains("hidden"));
+    assert!(kv.contains("user=alice"));
+}
+
 #[tokio::test]
 async fn test_prometheus_metrics_bounded_cardinality_obs_002() {
     let registry = PrometheusMetricsRegistry::new();

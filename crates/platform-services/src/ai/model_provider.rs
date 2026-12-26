@@ -156,16 +156,25 @@ impl ModelProviderRegistry {
                 })?
         };
 
-        // 2. Validate residency bounds
-        if let (Some(model_reg), Some(allowed_reg)) =
-            (&descriptor.residency_region, allowed_residency_region)
-        {
-            if model_reg != allowed_reg {
-                return Err(ModelError::ResidencyViolation {
-                    model: descriptor.model_id.clone(),
-                    allowed_region: allowed_reg.to_string(),
-                    target_region: model_reg.clone(),
-                });
+        // 2. Validate residency bounds; a pinned model requires an explicit,
+        // matching allowed region (missing -> fail closed).
+        if let Some(model_reg) = &descriptor.residency_region {
+            match allowed_residency_region {
+                Some(allowed_reg) if allowed_reg == model_reg => {}
+                Some(allowed_reg) => {
+                    return Err(ModelError::ResidencyViolation {
+                        model: descriptor.model_id.clone(),
+                        allowed_region: allowed_reg.to_string(),
+                        target_region: model_reg.clone(),
+                    });
+                }
+                None => {
+                    return Err(ModelError::ResidencyViolation {
+                        model: descriptor.model_id.clone(),
+                        allowed_region: "<unspecified>".to_string(),
+                        target_region: model_reg.clone(),
+                    });
+                }
             }
         }
 

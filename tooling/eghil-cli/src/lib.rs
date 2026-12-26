@@ -126,7 +126,7 @@ impl Default for NewOptions<'_> {
     fn default() -> Self {
         Self {
             profile: "starter",
-            starter_ref: "minimal@stable",
+            starter_ref: "",
             dry_run: false,
             force: false,
         }
@@ -323,24 +323,26 @@ fn cmd_new_at(
     // the files. `--starter` used to be parsed and then discarded, so a project
     // generated with `--profile modular` still recorded `minimal@stable`; the
     // default starter now follows the profile, and an explicit `--starter` wins.
-    let scaffold_files = scaffold::application_files_for(
+    //
+    // Pass 1 renders the template so the starter selection can pin its digest;
+    // pass 2 re-renders with the selected starter recorded in the README. The
+    // README is excluded from the digest source (it reports the digest), so the
+    // digest is identical across the two passes and is stable for the written
+    // files.
+    let base_files = scaffold::application_files_for(
         app_id,
         "0.1.0",
         &scaffold::ScaffoldOptions::at(profile, target_dir),
     );
-    let digest_source = scaffold::template_digest_source(&scaffold_files);
-    // `--starter` defaults to "minimal@stable" in the arg parser, so the CLI
-    // cannot distinguish "left at the default" from "explicitly asked for
-    // minimal". `resolve_starter_for_profile` resolves that ambiguity: a value
-    // equal to the CLI default yields the profile's own starter, while an
-    // explicit value wins. Without it, `--profile modular` alone recorded
-    // `minimal@stable` in the lock -- naming a template the project does not
-    // contain, which is the defect this whole seam exists to close.
-    const CLI_STARTER_DEFAULT: &str = "minimal@stable";
+    let digest_source = scaffold::template_digest_source(&base_files);
+    let starter_flag = if starter_ref.trim().is_empty() {
+        None
+    } else {
+        Some(starter_ref)
+    };
     let selection = starter::resolve_starter_for_profile(
-        starter_ref,
+        starter_flag,
         profile,
-        CLI_STARTER_DEFAULT,
         &digest_source,
     )
     .map_err(|refusal| CliDiagnostic {
@@ -356,6 +358,16 @@ fn cmd_new_at(
     })?;
     let lock = starter::StarterLock::from_selection(&selection);
     let lock_json = serde_json::to_string_pretty(&lock).expect("StarterLock serializes");
+    let scaffold_files = scaffold::application_files_for(
+        app_id,
+        "0.1.0",
+        &scaffold::ScaffoldOptions {
+            profile,
+            starter: Some(&selection),
+            eghil_path: None,
+            destination: Some(target_dir),
+        },
+    );
 
     let acm_rel = "application.toml".to_string();
     let lock_rel = ".eghil/starter.lock".to_string();
@@ -729,10 +741,11 @@ pub fn doctor_report(root: &Path) -> DoctorReport {
         )),
     }
 
-    // 6. DATABASE_URL: present, a recognised scheme, and not a placeholder.
+    // 6. EGHIL_DATABASE_URL: present, a recognised scheme, and not a placeholder.
     checks.push(check_env(
+        root,
         "database_url",
-        "DATABASE_URL",
+        &["EGHIL_DATABASE_URL"],
         |value| {
             let lower = value.to_ascii_lowercase();
             if !(lower.starts_with("postgres://")
@@ -746,14 +759,20 @@ pub fn doctor_report(root: &Path) -> DoctorReport {
             }
             Ok(())
         },
-        "set DATABASE_URL in .env, for example \
+        "set EGHIL_DATABASE_URL in config/.env, for example \
          postgres://user:secret@localhost:5432/app",
     ));
 
-    // 7. APP_KEY: present, long enough, not a placeholder.
+    // 7. EGHIL_SECRET_APP_KEY: present, long enough, not a placeholder.
     checks.push(check_env(
+        root,
         "app_key",
-        "APP_KEY",
+        &[
+            "EGHIL_SECRET_APP_KEY",
+            "EGHIL_APP_KEY",
+            "KEEL_APP_KEY",
+            "KELSON_APP_KEY",
+        ],
         |value| {
             if value.len() < APP_KEY_MIN_LEN {
                 return Err(format!(
@@ -766,7 +785,7 @@ pub fn doctor_report(root: &Path) -> DoctorReport {
             }
             Ok(())
         },
-        "generate one with `openssl rand -base64 32` and set APP_KEY in .env",
+        "generate one with `openssl rand -base64 32` and set EGHIL_SECRET_APP_KEY in config/.env",
     ));
 
     // 8. Release furniture, retained because `release verify` reads it.
@@ -797,18 +816,37 @@ pub fn doctor_report(root: &Path) -> DoctorReport {
     DoctorReport { checks }
 }
 
-/// Check one environment variable without ever echoing its value.
+/// Check one environment variable (or its legacy alias / `.env` entry beside
+/// the active config file) without ever echoing its value.
+///
+/// The names mirror what `PlatformConfig::load` actually reads: process env
+/// first, then the `.env` file next to the config path (with the legacy
+/// `KEEL_APP_KEY`/`KELSON_APP_KEY` aliases the config still accepts). Checking
+/// bare `DATABASE_URL`/`APP_KEY` reported the wrong variables and a value that
+/// the runtime ignored.
 fn check_env(
+    root: &Path,
     id: &str,
-    name: &str,
+    names: &[&str],
     validate: impl Fn(&str) -> Result<(), String>,
     remedy: &str,
 ) -> DoctorCheck {
-    match std::env::var(name) {
-        Ok(value) if value.trim().is_empty() => {
+    let primary = names.first().copied().unwrap_or(id);
+    let dotenv_path = runtime::config_path(root)
+        .map(|path| eghil_config::dotenv::config_dir_of(&path).join(".env"))
+        .unwrap_or_else(|| root.join("config").join(".env"));
+    let dotenv = eghil_config::dotenv::load_dotenv_map(&dotenv_path).unwrap_or_default();
+    let found = names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| (*name, value))
+            .or_else(|| dotenv.get(*name).map(|value| (*name, value.clone())))
+    });
+    match found {
+        Some((name, value)) if value.trim().is_empty() => {
             DoctorCheck::warn(id, format!("{name} is set but empty"), remedy)
         }
-        Ok(value) => match validate(&value) {
+        Some((name, value)) => match validate(&value) {
             Ok(()) => DoctorCheck::pass(
                 id,
                 format!(
@@ -820,7 +858,7 @@ fn check_env(
                 DoctorCheck::warn(id, format!("{name} {problem} (value redacted)"), remedy)
             }
         },
-        Err(_) => DoctorCheck::warn(id, format!("{name} is not set"), remedy),
+        None => DoctorCheck::warn(id, format!("{primary} is not set"), remedy),
     }
 }
 
@@ -873,11 +911,13 @@ pub fn cmd_explain(
         "docs/architecture/constitution/v2/ADRs",
         "specs/ADR",
     ];
+    let mut corpus_present = false;
     for dir in ADR_DIRS {
         let adr_dir = root.join(dir);
         let Ok(entries) = fs::read_dir(&adr_dir) else {
             continue;
         };
+        corpus_present = true;
         let mut names: Vec<String> = entries
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().to_string())
@@ -905,13 +945,20 @@ pub fn cmd_explain(
     }
     Err(CliDiagnostic {
         what: format!("no ADR or gate matched {query:?}"),
-        why: format!(
-            "identifier not found in any ADR location: {}",
-            ADR_DIRS.join(", ")
-        ),
+        why: if corpus_present {
+            format!(
+                "identifier not found in any ADR location: {}",
+                ADR_DIRS.join(", ")
+            )
+        } else {
+            format!(
+                "no ADR directory exists in this repository ({} are absent)",
+                ADR_DIRS.join(", ")
+            )
+        },
         file: None,
-        evidence: query.to_string(),
-        remedy: "pass an ADR number such as 0001 or KF01-0002".into(),
+        evidence: "ERR_NOT_FOUND".into(),
+        remedy: "pass an ADR number such as 0001 when an ADR corpus is present".into(),
         safe_remediation_list: vec!["eghil explain 0001".into()],
     })
 }
@@ -936,17 +983,17 @@ pub fn cmd_release_verify(
             what: "invalid install manifest".into(),
             why: e.to_string(),
             file: Some(install_manifest_path.display().to_string()),
-            evidence: "serde_json".into(),
+            evidence: "ERR_INVALID_MANIFEST".into(),
             remedy: "provide a valid InstallManifest JSON".into(),
             safe_remediation_list: vec![],
         })?;
-    verify_install_release(install_manifest_path, root, &manifest, Some(&trust)).map_err(|e| {
+    verify_install_release(root, install_manifest_path, &manifest, Some(&trust)).map_err(|e| {
         CliDiagnostic {
             what: "release verification failed".into(),
             why: e.to_string(),
             file: Some(install_manifest_path.display().to_string()),
-            evidence: "verify_install_release".into(),
-            remedy: "ensure release artifacts and digests match".into(),
+            evidence: "ERR_VERIFICATION_FAILED".into(),
+            remedy: "ensure release artifacts, sidecar signatures and digests match".into(),
             safe_remediation_list: vec![],
         }
     })?;
@@ -969,11 +1016,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn io_diag(file: &str, err: std::io::Error) -> CliDiagnostic {
+    let evidence = if err.kind() == std::io::ErrorKind::NotFound {
+        "ERR_NOT_FOUND".to_string()
+    } else {
+        err.kind().to_string()
+    };
     CliDiagnostic {
         what: format!("I/O failure on {file}"),
         why: err.to_string(),
         file: Some(file.to_string()),
-        evidence: err.kind().to_string(),
+        evidence,
         remedy: "check file path and permissions".into(),
         safe_remediation_list: vec![],
     }
@@ -985,12 +1037,15 @@ pub fn cmd_route_list(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, Cl
     runtime::route_list(app_dir)
 }
 
-/// Read `[workspace.package].version` and `.rust-version` from the workspace
-/// root `Cargo.toml`, walking up from `start`.
+/// Read `[workspace.package]` (or a standalone package's `[package]`)
+/// version, edition and rust-version from the nearest manifest that declares
+/// them, walking up from `start`.
 ///
 /// `about` used to hardcode `"version": "0.1.0"`, which was true when it was
 /// written and would have stayed "true" forever. A version that cannot go stale
-/// is one that is read from the manifest that defines it.
+/// is one that is read from the manifest that defines it. Generated standalone
+/// applications declare `[package]` with an empty `[workspace]`, so reading
+/// only `[workspace.package]` reported no version for a freshly generated app.
 pub fn workspace_metadata(start: &Path) -> WorkspaceMetadata {
     for root in start.ancestors() {
         let manifest = root.join("Cargo.toml");
@@ -1000,11 +1055,19 @@ pub fn workspace_metadata(start: &Path) -> WorkspaceMetadata {
         let Ok(parsed) = raw.parse::<toml::Table>() else {
             continue;
         };
-        let Some(package) = parsed
+        let package = parsed
             .get("workspace")
             .and_then(|w| w.get("package"))
             .and_then(|p| p.as_table())
-        else {
+            .or_else(|| {
+                parsed
+                    .get("package")
+                    .and_then(|p| p.as_table())
+                    // Workspace member manifests inherit `version.workspace = true`
+                    // as a table; skip them so the walk reaches the workspace root.
+                    .filter(|p| p.get("version").and_then(toml::Value::as_str).is_some())
+            });
+        let Some(package) = package else {
             continue;
         };
         let string = |key: &str| {
@@ -1050,7 +1113,7 @@ pub fn cmd_about(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiag
         return Err(CliDiagnostic {
             what: "workspace version unavailable".into(),
             why: format!(
-                "no `[workspace.package] version` was found starting from {}",
+                "no `[workspace.package]` or `[package]` version was found starting from {}",
                 app_dir.display()
             ),
             file: Some(meta.manifest.clone()),
@@ -1233,9 +1296,13 @@ pub fn cmd_migrate_status(
     runtime::migrate_status(app_dir)
 }
 
-/// `eghil migrate`: apply all pending singles and pairs to the selected database.
-pub fn cmd_migrate(app_dir: &Path) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
-    runtime::migrate(app_dir)
+/// `eghil migrate`: apply all pending singles and pairs to the selected database,
+/// or plan the pending set without writing when `dry_run` is set.
+pub fn cmd_migrate(
+    app_dir: &Path,
+    dry_run: bool,
+) -> Result<CliOutput<serde_json::Value>, CliDiagnostic> {
+    runtime::migrate(app_dir, dry_run)
 }
 
 /// `eghil migrate:rollback`: revert the last `steps` migration batches.

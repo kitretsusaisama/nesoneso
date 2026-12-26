@@ -30,7 +30,9 @@ pub fn router(pool: Arc<TenantGuardedPool>) -> axum::Router {
 /// `AppError` → wire: status from the transport mapping, body is the
 /// standard error envelope (public fields only).
 fn wire_err(err: AppError) -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, err.message).into_response()
+    let legacy: eghil_framework::eghil_foundation::AppError = err.into();
+    let (status, body) = eghil_http::error_response(&legacy);
+    (status, body).into_response()
 }
 
 /// List patients (RLS scopes rows to the request's tenant).

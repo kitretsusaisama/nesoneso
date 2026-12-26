@@ -352,7 +352,7 @@ impl PageReq {
     }
 
     pub fn offset(&self) -> u32 {
-        (self.page - 1) * self.per_page
+        self.page.saturating_sub(1).saturating_mul(self.per_page)
     }
 }
 
@@ -410,5 +410,10 @@ mod tests {
         .validate()
         .unwrap();
         assert_eq!(ok.offset(), 40);
+        let huge = PageReq {
+            page: u32::MAX,
+            per_page: 200,
+        };
+        assert_eq!(huge.offset(), u32::MAX);
     }
 }

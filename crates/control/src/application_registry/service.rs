@@ -70,6 +70,10 @@ impl ApplicationRegistryService for InMemoryApplicationRegistry {
             .write()
             .map_err(|e| ApplicationRegistryError::Storage(e.to_string()))?;
 
+        if apps.contains_key(&id) {
+            return Err(ApplicationRegistryError::ApplicationAlreadyExists(id));
+        }
+
         // Slug collision check within the same organization
         if apps
             .values()

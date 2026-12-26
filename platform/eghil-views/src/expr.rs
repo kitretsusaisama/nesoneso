@@ -129,6 +129,18 @@ impl<'a> Cursor<'a> {
     fn eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
+    /// Peek the next UTF-8 character (cursor positions always sit on a char
+    /// boundary; multi-byte advancement goes through [`Cursor::bump_char`]).
+    fn peek_char(&self) -> Option<char> {
+        std::str::from_utf8(&self.bytes[self.pos..])
+            .ok()
+            .and_then(|rest| rest.chars().next())
+    }
+    fn bump_char(&mut self) -> Option<char> {
+        let c = self.peek_char()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
 }
 
 fn parse_segments_inner(cur: &mut Cursor) -> Vec<Segment> {
@@ -237,23 +249,7 @@ fn parse_filter(cur: &mut Cursor) -> Result<Filter, String> {
 fn parse_filter_arg(cur: &mut Cursor) -> Result<String, String> {
     cur.skip_ws();
     match cur.peek() {
-        Some(q @ (b'"' | b'\'')) => {
-            cur.pos += 1;
-            let mut out = String::new();
-            loop {
-                match cur.bump() {
-                    None => return Err("unterminated string argument".into()),
-                    Some(b'\\') => {
-                        if let Some(c) = cur.bump() {
-                            out.push(c as char);
-                        }
-                    }
-                    Some(c) if c == q => break,
-                    Some(c) => out.push(c as char),
-                }
-            }
-            Ok(out)
-        }
+        Some(b'"' | b'\'') => parse_quoted(cur),
         _ => {
             let start = cur.pos;
             while let Some(b) = cur.peek() {
@@ -295,6 +291,9 @@ pub fn parse_echo(input: &str) -> Result<Expr, String> {
     if !cur.eof() {
         return Err(format!("trailing characters in expression: {input:?}"));
     }
+    if literal.is_none() && path.is_empty() {
+        return Err("empty expression".into());
+    }
     Ok(Expr {
         path,
         literal,
@@ -314,15 +313,15 @@ fn parse_quoted(cur: &mut Cursor) -> Result<String, String> {
     cur.pos += 1;
     let mut out = String::new();
     loop {
-        match cur.bump() {
+        match cur.bump_char() {
             None => return Err("unterminated string literal".into()),
-            Some(b'\\') => {
-                if let Some(c) = cur.bump() {
-                    out.push(c as char);
+            Some('\\') => {
+                if let Some(c) = cur.bump_char() {
+                    out.push(c);
                 }
             }
-            Some(c) if c == q => break,
-            Some(c) => out.push(c as char),
+            Some(c) if c == q as char => break,
+            Some(c) => out.push(c),
         }
     }
     Ok(out)
@@ -331,23 +330,7 @@ fn parse_quoted(cur: &mut Cursor) -> Result<String, String> {
 fn parse_operand(cur: &mut Cursor) -> Result<Operand, String> {
     cur.skip_ws();
     match cur.peek() {
-        Some(q @ (b'"' | b'\'')) => {
-            cur.pos += 1;
-            let mut out = String::new();
-            loop {
-                match cur.bump() {
-                    None => return Err("unterminated string literal".into()),
-                    Some(b'\\') => {
-                        if let Some(c) = cur.bump() {
-                            out.push(c as char);
-                        }
-                    }
-                    Some(c) if c == q => break,
-                    Some(c) => out.push(c as char),
-                }
-            }
-            Ok(Operand::Lit(Lit::Str(out)))
-        }
+        Some(b'"' | b'\'') => Ok(Operand::Lit(Lit::Str(parse_quoted(cur)?))),
         Some(b) if b == b'-' || b.is_ascii_digit() => {
             let start = cur.pos;
             cur.pos += 1;
@@ -564,6 +547,9 @@ pub fn parse_cond(input: &str) -> Result<Cond, String> {
 // -------------------------------------------------------------- evaluation
 
 pub fn resolve_path<'v>(root: &'v Value, path: &[Segment]) -> Option<&'v Value> {
+    if path.is_empty() {
+        return None;
+    }
     let mut cur = root;
     for seg in path {
         match seg {
@@ -1072,5 +1058,34 @@ mod tests {
             parse_operand_str("user.name").unwrap(),
             Operand::Path(_)
         ));
+    }
+
+    #[test]
+    fn empty_expressions_are_refused_and_empty_paths_resolve_to_none() {
+        assert!(parse_echo("").is_err());
+        assert!(parse_echo("   ").is_err());
+        assert!(parse_echo("| upper").is_err());
+        assert!(parse_echo(".").is_err());
+        let ctx = json!({ "secret": "do-not-leak" });
+        assert!(resolve_path(&ctx, &[]).is_none());
+        assert!(!eval_cond(&parse_cond("x == 1").unwrap(), &ctx));
+    }
+
+    #[test]
+    fn quoted_unicode_literals_are_preserved() {
+        let e = parse_echo("\"Zoë\" | upper").unwrap();
+        assert_eq!(
+            to_display(&eval_expr(&e, &json!({}))),
+            "ZOË",
+            "literal echo keeps its UTF-8 characters"
+        );
+        let cond = parse_cond("name == \"Zoë\"").unwrap();
+        assert!(eval_cond(&cond, &json!({ "name": "Zoë" })));
+        let e = parse_echo("missing | default(\"Grüße\")").unwrap();
+        assert_eq!(
+            to_display(&eval_expr(&e, &json!({}))),
+            "Grüße",
+            "filter argument keeps its UTF-8 characters"
+        );
     }
 }

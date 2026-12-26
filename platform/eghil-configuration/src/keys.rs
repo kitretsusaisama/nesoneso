@@ -20,7 +20,56 @@ pub fn dev_placeholder_key() -> &'static str {
 }
 
 pub fn is_placeholder(key: &str) -> bool {
-    key.is_empty() || key.contains("dev-only") || key == DEV_PLACEHOLDER
+    key.is_empty()
+        || key.to_ascii_lowercase().contains("dev-only")
+        || key == DEV_PLACEHOLDER
+}
+
+/// True only for a non-placeholder `base64:` key decoding to exactly 32 bytes.
+pub fn is_valid_app_key(key: &str) -> bool {
+    if is_placeholder(key) {
+        return false;
+    }
+    let Some(payload) = key.strip_prefix("base64:") else {
+        return false;
+    };
+    matches!(base64_decode(payload).as_deref(), Some(bytes) if bytes.len() == KEY_BYTES)
+}
+
+fn base64_decode(payload: &str) -> Option<Vec<u8>> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = payload.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+        let last = index + 1 == bytes.len() / 4;
+        let value = |byte: u8| ALPHABET.iter().position(|candidate| *candidate == byte);
+        let a = value(chunk[0])? as u32;
+        let b = value(chunk[1])? as u32;
+        if chunk[2] == b'=' {
+            if !last || chunk[3] != b'=' || (b & 0x0F) != 0 {
+                return None;
+            }
+            out.push(((a << 2) | (b >> 4)) as u8);
+        } else {
+            let c = value(chunk[2])? as u32;
+            if chunk[3] == b'=' {
+                if !last || (c & 0x03) != 0 {
+                    return None;
+                }
+                out.push(((a << 2) | (b >> 4)) as u8);
+                out.push((((b & 0x0F) << 4) | (c >> 2)) as u8);
+            } else {
+                let d = value(chunk[3])? as u32;
+                out.push(((a << 2) | (b >> 4)) as u8);
+                out.push((((b & 0x0F) << 4) | (c >> 2)) as u8);
+                out.push((((c & 0x03) << 6) | d) as u8);
+            }
+        }
+    }
+    Some(out)
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -80,5 +129,16 @@ mod tests {
         assert!(is_placeholder(DEV_PLACEHOLDER));
         assert!(is_placeholder("base64:some-dev-only-key"));
         assert!(!is_placeholder("base64:aRealKeyMaterial"));
+    }
+
+    #[test]
+    fn valid_app_key_requires_base64_32_byte_material() {
+        let generated = generate_app_key();
+        assert!(is_valid_app_key(&generated));
+        assert!(!is_valid_app_key(""));
+        assert!(!is_valid_app_key("base64:real-key-material"));
+        assert!(!is_valid_app_key("x"));
+        assert!(!is_valid_app_key(DEV_PLACEHOLDER));
+        assert!(!is_valid_app_key(&format!("base64:{}", "A".repeat(43))));
     }
 }

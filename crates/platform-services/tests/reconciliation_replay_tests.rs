@@ -72,6 +72,43 @@ async fn test_historical_replay_skips_external_non_idempotent_side_effects() {
 }
 
 #[tokio::test]
+async fn test_historical_replay_applies_time_window_filters_and_counts() {
+    let tenant_id = TenantId::new();
+    let mut events = Vec::new();
+    for (secs, event_type) in [
+        (1, "order.created"),
+        (2, "payment.executed.charge"),
+        (3, "order.fulfilled"),
+    ] {
+        let mut event = EventEnvelope::new(event_type, tenant_id, json!({ "at": secs }));
+        event.timestamp = time::OffsetDateTime::from_unix_timestamp(secs).unwrap();
+        events.push(event);
+    }
+
+    let filter = ReplayFilter {
+        tenant_id: None,
+        event_types: None,
+        from_epoch_ms: Some(2000),
+        to_epoch_ms: Some(3000),
+    };
+    let report = HistoricalReplayEngine::replay_events(
+        &events,
+        &filter,
+        ReplayMode::ProjectionRebuild,
+        |_envelope, _classification| async {},
+    )
+    .await;
+
+    assert_eq!(report.events_scanned, 2);
+    assert_eq!(report.events_replayed, 1);
+    assert_eq!(report.side_effects_skipped, 1);
+    assert_eq!(
+        report.events_replayed + report.side_effects_skipped,
+        report.events_scanned
+    );
+}
+
+#[tokio::test]
 async fn test_indeterminate_reconciliation_resolves_to_published() {
     let outbox = Arc::new(InMemoryOutboxStore::new());
     let record = OutboxRecord::new(

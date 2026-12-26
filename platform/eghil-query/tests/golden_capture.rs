@@ -159,11 +159,6 @@ fn the_postgres_rendering_matches_the_golden_catalogue() {
         .unwrap();
     out.push(entry("select_where_time", &q.sql, &q.params));
 
-    let sub = Select::from_table(id("orders"))
-        .select(vec![id("user_id")])
-        .where_eq(id("status"), v("paid"))
-        .build(&POSTGRES)
-        .unwrap();
     let q = Select::from_table(id("users"))
         .where_exists(
             Select::from_table(id("orders"))
@@ -173,7 +168,6 @@ fn the_postgres_rendering_matches_the_golden_catalogue() {
         .build(&POSTGRES)
         .unwrap();
     out.push(entry("select_where_exists", &q.sql, &q.params));
-    let _ = sub;
 
     let q = Select::from_table(id("users"))
         .where_not_exists(
@@ -431,6 +425,7 @@ fn the_postgres_rendering_matches_the_golden_catalogue() {
     let expected = std::fs::read_to_string(&fixture).unwrap_or_else(|e| {
         panic!("the golden fixture is missing ({e}); re-record it with EGHIL_REGEN_GOLDEN=1")
     });
+    let expected = expected.replace("\r\n", "\n");
     if expected != text {
         let exp_lines: Vec<&str> = expected.lines().collect();
         let got_lines: Vec<&str> = text.lines().collect();

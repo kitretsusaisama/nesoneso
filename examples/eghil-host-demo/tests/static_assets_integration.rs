@@ -300,7 +300,7 @@ async fn traversal_attempts_and_unknown_paths_render_the_not_found_view() {
 
     for attempt in [
         "/../eghil-static-it-secret.txt",
-        "/..%2Fkelson-static-it-secret.txt",
+        "/..%2Feghil-static-it-secret.txt",
         "/%2e%2e/eghil-static-it-secret.txt",
         "/missing.txt",
         "/no/such/place",

@@ -38,8 +38,9 @@ pub fn durable_job_for_workflow_wakeup(wakeup: WorkflowWakeup) -> Result<Durable
         .map_err(|error| AppError::validation(format!("invalid workflow wake-up: {error}")))?;
     let delay_ms = i64::try_from(validated.wakeup.not_before_delay_ms)
         .map_err(|_| AppError::validation("workflow wake-up delay exceeds supported range"))?;
-    let available_at = OffsetDateTime::now_utc() + time::Duration::milliseconds(delay_ms);
-    durable_job_for_workflow_wakeup_at(wakeup, available_at)
+    let now = OffsetDateTime::now_utc();
+    let available_at = now + time::Duration::milliseconds(delay_ms);
+    durable_job_for_workflow_wakeup_clock(wakeup, available_at, now)
 }
 
 /// Build a durable job using the exact database-scheduled wake-up instant.
@@ -49,8 +50,19 @@ pub fn durable_job_for_workflow_wakeup(wakeup: WorkflowWakeup) -> Result<Durable
 /// replay/re-pump performed later from applying the original delay a second
 /// time, while preserving the deterministic payload used for duplicate checks.
 pub fn durable_job_for_workflow_wakeup_at(
+    wakeup: WorkflowWakeup,
+    available_at: OffsetDateTime,
+) -> Result<DurableJob, AppError> {
+    durable_job_for_workflow_wakeup_clock(wakeup, available_at, OffsetDateTime::now_utc())
+}
+
+/// Same as [`durable_job_for_workflow_wakeup_at`] but with an explicit clock
+/// instant (the handoff adapter passes the database clock so deadline and
+/// enqueued_at do not depend on application clock skew).
+pub(crate) fn durable_job_for_workflow_wakeup_clock(
     mut wakeup: WorkflowWakeup,
     available_at: OffsetDateTime,
+    now: OffsetDateTime,
 ) -> Result<DurableJob, AppError> {
     if wakeup.not_before_delay_ms > platform_services::workflows::MAX_RETRY_DELAY_MS {
         return Err(AppError::validation(
@@ -60,7 +72,6 @@ pub fn durable_job_for_workflow_wakeup_at(
     wakeup.not_before_delay_ms = 0;
     let payload = WorkflowDispatchJobPayload::from_wakeup(wakeup)
         .map_err(|error| AppError::validation(format!("invalid workflow wake-up: {error}")))?;
-    let now = OffsetDateTime::now_utc();
     let deadline = now + time::Duration::milliseconds(WORKFLOW_DISPATCH_DEADLINE_MS);
     let tenant_id = match &payload.wakeup.scope {
         WorkflowScope::Platform => None,

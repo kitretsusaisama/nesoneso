@@ -26,7 +26,7 @@ static EMAIL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$").expect("valid email regex")
 });
 static URL_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^https?://[^\s/$.?#].[^\s]*$").expect("valid URL regex"));
+    LazyLock::new(|| Regex::new(r"^https?://[^\s/$.?#][^\s]*$").expect("valid URL regex"));
 
 /// The error page's model.
 ///
@@ -246,6 +246,51 @@ impl ViewModel for FormVm {
     }
 }
 
+/// Emptiness for the form's required rule: null/absent, blank strings, and
+/// empty arrays/objects are empty.
+fn is_empty_form_value(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(Value::Null) | None => true,
+        Some(Value::Array(items)) => items.is_empty(),
+        Some(Value::Object(map)) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a `ValidationRule::Custom` name is a manifest wire-plane rule
+/// token (e.g. `date`, `before:2030-01-01`, `unique:Appointment,...`,
+/// `image`, `mimes:jpg,png`) that the HTML form cannot evaluate itself; the
+/// wire edge validates these against the same manifest declaration.
+fn is_wire_plane_custom_rule(name: &str) -> bool {
+    const WIRE_RULES: &[&str] = &[
+        "date",
+        "date_format",
+        "before",
+        "after",
+        "before_or_equal",
+        "after_or_equal",
+        "unique",
+        "exists",
+        "in_array",
+        "file",
+        "image",
+        "mimes",
+        "mimetypes",
+        "extensions",
+        "dimensions",
+        "password",
+        "current_password",
+        "confirmed",
+        "same",
+        "different",
+        "distinct",
+        "regex",
+    ];
+    let head = name.split_once(':').map(|(h, _)| h).unwrap_or(name);
+    WIRE_RULES.contains(&head)
+}
+
 /// Validation logic for FormVm - separate from the ViewModel trait implementation.
 impl FormVm {
     /// Validate the form's fields against their declared rules.
@@ -256,17 +301,15 @@ impl FormVm {
         for field in &self.fields {
             let submitted_value = submitted.get(&field.name);
 
-            // Check required
-            if field.required {
-                let is_empty = match submitted_value {
-                    Some(Value::String(s)) => s.trim().is_empty(),
-                    Some(Value::Null) | None => true,
-                    _ => false,
-                };
-                if is_empty {
-                    errors.push((field.name.clone(), format!("{} is required", field.label)));
-                    continue;
-                }
+            // Check required (the field flag or an explicit `Required` rule).
+            let requires = field.required
+                || field
+                    .validation_rules
+                    .iter()
+                    .any(|rule| matches!(rule, ValidationRule::Required));
+            if requires && is_empty_form_value(submitted_value) {
+                errors.push((field.name.clone(), format!("{} is required", field.label)));
+                continue;
             }
 
             // Skip validation if no value provided and not required
@@ -370,10 +413,21 @@ impl FormVm {
                             None
                         }
                     }
-                    ValidationRule::Custom(_name) => {
-                        // Custom validations would be resolved through the engine's conditional registry
-                        // For now, we skip custom validations in this basic implementation
+                    ValidationRule::Custom(name) if is_wire_plane_custom_rule(name) => {
+                        // Wire-plane rules (date/DB probes/file rules) ride
+                        // as named custom declarations so the form definition
+                        // stays the source of truth; the HTTP edge evaluates
+                        // them on the wire plane.
                         None
+                    }
+                    ValidationRule::Custom(name) => {
+                        // No registry is attached to a rendered form: fail
+                        // closed on an unknown custom rule instead of
+                        // silently passing the field.
+                        Some(format!(
+                            "{} uses custom rule {} which is not available",
+                            field.label, name
+                        ))
                     }
                 };
 
@@ -677,5 +731,70 @@ mod tests {
         );
         assert_eq!(value["refresh_secs"], serde_json::json!(10));
         assert!(value["sections"]["queue"]["depth"].is_number());
+    }
+
+    #[test]
+    fn form_validation_honours_declared_rules_and_safe_urls() {
+        let field = |name: &str, required: bool, rules: Vec<ValidationRule>| FormField {
+            name: name.to_string(),
+            label: name.to_string(),
+            field_type: "text".to_string(),
+            required,
+            validation_rules: rules,
+            value: None,
+            error: None,
+            options: None,
+            placeholder: None,
+        };
+        let form = FormVm {
+            action: "/submit".into(),
+            method: "POST".into(),
+            fields: vec![
+                field("name", false, vec![ValidationRule::Required]),
+                field("tags", true, vec![]),
+                field("code", true, vec![ValidationRule::Custom("x".into())]),
+                field("site", false, vec![ValidationRule::Url]),
+            ],
+            csrf_token: None,
+            error: None,
+        };
+
+        let mut input = serde_json::Map::new();
+        input.insert("tags".into(), serde_json::json!([]));
+        input.insert("code".into(), serde_json::json!("abc"));
+        let errors = form.validate(&input);
+        assert!(
+            errors.iter().any(|(name, _)| name == "name"),
+            "Required rule applies even when required=false: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|(name, _)| name == "tags"),
+            "empty array is empty for required: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|(name, _)| name == "code"),
+            "custom rules fail closed: {errors:?}"
+        );
+
+        let mut ok = serde_json::Map::new();
+        ok.insert("name".into(), serde_json::json!("Ada"));
+        ok.insert("tags".into(), serde_json::json!(["a"]));
+        ok.insert("site".into(), serde_json::json!("http://a"));
+        let errors: Vec<_> = form
+            .validate(&ok)
+            .into_iter()
+            .filter(|(name, _)| name != "code")
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut spaced = serde_json::Map::new();
+        spaced.insert("name".into(), serde_json::json!("Ada"));
+        spaced.insert("tags".into(), serde_json::json!(["a"]));
+        spaced.insert("site".into(), serde_json::json!("http://a b"));
+        let errors = form.validate(&spaced);
+        assert!(
+            errors.iter().any(|(name, _)| name == "site"),
+            "URL with whitespace is rejected: {errors:?}"
+        );
     }
 }

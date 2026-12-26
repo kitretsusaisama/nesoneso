@@ -60,24 +60,19 @@ impl CompatibilityEngine {
             }
         }
 
-        // 2. Semantic version compatibility
-        if candidate_version.major != rule.min_supported_version.major {
+        // 2. Semantic version compatibility (full supported range)
+        if !(rule.min_supported_version..=rule.max_supported_version)
+            .contains(candidate_version)
+        {
             return CompatibilityStatus::BreakingChange {
                 reason: format!(
-                    "Major version boundary crossing: candidate major {} != supported major {}",
-                    candidate_version.major, rule.min_supported_version.major
+                    "Candidate {} is outside supported version range {}..={}",
+                    candidate_version,
+                    rule.min_supported_version,
+                    rule.max_supported_version
                 ),
-                required_major_upgrade: true,
-            };
-        }
-
-        if candidate_version.minor < rule.min_supported_version.minor {
-            return CompatibilityStatus::BreakingChange {
-                reason: format!(
-                    "Candidate minor version {} is below minimum supported {}",
-                    candidate_version.minor, rule.min_supported_version.minor
-                ),
-                required_major_upgrade: false,
+                required_major_upgrade: candidate_version.major
+                    != rule.min_supported_version.major,
             };
         }
 
@@ -93,6 +88,14 @@ impl CompatibilityEngine {
         }
 
         // 3. Schema compatibility evaluation
+        if candidate_schema.is_some() != active_schema.is_some() {
+            return CompatibilityStatus::BreakingChange {
+                reason:
+                    "Schema compatibility cannot be established: both candidate and active schema definitions are required"
+                        .into(),
+                required_major_upgrade: false,
+            };
+        }
         if let (Some(cand_s), Some(act_s)) = (candidate_schema, active_schema) {
             // Check backward compatibility
             let is_backward_compat =

@@ -109,20 +109,42 @@ pub fn resolve_route_plans(
                     continue;
                 }
             };
-            let qualified = if r.operation.contains('.') {
+            let qualified = if r.from_route_file {
                 r.operation.clone()
             } else {
                 format!("{}.{}", m.name(), r.operation)
             };
-            let profile = m
+            // Route-file routes live on a synthetic module with empty
+            // capabilities/validation; resolve their owner from the graph's
+            // operation map so plan metadata matches live host resolution.
+            let owner = if r.from_route_file {
+                graph
+                    .operations
+                    .get(&qualified)
+                    .and_then(|owner_name| graph.modules.iter().find(|m| m.name() == owner_name.as_str()))
+            } else {
+                None
+            };
+            let source = owner.unwrap_or(m);
+            let owner_prefix = format!("{}.", source.name());
+            let local_operation = r
+                .operation
+                .strip_prefix(&owner_prefix)
+                .unwrap_or(r.operation.as_str());
+            let profile = source
                 .capabilities
-                .get(&r.operation)
+                .get(r.operation.as_str())
+                .or_else(|| source.capabilities.get(local_operation))
                 .map(|c| c.profile)
                 .unwrap_or(ExecutionProfileKind::Command);
-            let validation: Vec<ValidationSpec> = m
+            let validation: Vec<ValidationSpec> = source
                 .validation
                 .iter()
-                .filter(|s| s.operation == r.operation)
+                .filter(|s| {
+                    s.operation == r.operation
+                        || s.operation.as_str() == local_operation
+                        || r.operation.ends_with(&format!(".{}", s.operation))
+                })
                 .cloned()
                 .collect();
             let route_plane = r
@@ -214,9 +236,22 @@ impl RouteCacheArtifact {
         Ok(Some(artifact))
     }
 
-    /// True when this artifact matches the current workspace content.
+    /// True when this artifact matches the current workspace content and its
+    /// resolved plans are exactly what the manifests/catalog produce now.
     pub fn matches(&self, root: &Path) -> Result<bool, String> {
-        Ok(self.module_abi == MODULE_ABI && self.manifest_hash == manifests_hash(root)?)
+        if self.module_abi != MODULE_ABI || self.manifest_hash != manifests_hash(root)? {
+            return Ok(false);
+        }
+        let manifests = crate::discovery::discover_manifests(root)?;
+        let graph = PlatformGraph::compile(manifests)
+            .map_err(|violations| format!("route plan verification graph refused: {violations:?}"))?;
+        let catalog = MiddlewareCatalog::load(root)?;
+        let expected = resolve_route_plans(&graph, &catalog).map_err(|violations| {
+            format!("route plan verification resolution refused: {violations:?}")
+        })?;
+        let actual_json = serde_json::to_vec(&self.plans).map_err(|e| e.to_string())?;
+        let expected_json = serde_json::to_vec(&expected).map_err(|e| e.to_string())?;
+        Ok(actual_json == expected_json)
     }
 }
 
@@ -243,7 +278,11 @@ pub fn manifests_hash(root: &Path) -> Result<String, String> {
         for path in paths {
             let raw =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            hasher.update(path.display().to_string().as_bytes());
+            let relative = path
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.display().to_string());
+            hasher.update(relative.as_bytes());
             hasher.update(b"\0");
             hasher.update(raw.as_bytes());
             hasher.update(b"\0");
@@ -356,6 +395,61 @@ rules = ["required", "max:10"]
     }
 
     #[test]
+    fn route_file_plans_inherit_owner_profile_and_validation() {
+        let file = crate::RouteFileManifest::from_toml(
+            r#"
+[[route]]
+method = "POST"
+path = "/web/things"
+operation = "alpha.create"
+"#,
+            "routes/web.toml",
+            Some("web"),
+        )
+        .expect("route file parses");
+        let graph = PlatformGraph::compile(vec![
+            manifest(""),
+            file.into_module("routes_web"),
+        ])
+        .expect("graph compiles");
+        let plans = resolve_route_plans(&graph, &MiddlewareCatalog::builtin()).unwrap();
+        let planned = plans
+            .iter()
+            .find(|plan| plan.module == "routes_web")
+            .expect("route-file plan present");
+        assert_eq!(planned.qualified, "alpha.create");
+        assert_eq!(planned.profile, ExecutionProfileKind::Command);
+        assert_eq!(planned.validation.len(), 1);
+        assert_eq!(planned.validation[0].field, "name");
+    }
+
+    #[test]
+    fn dotted_module_operation_qualified_id_matches_graph_compile() {
+        let manifest = ModuleManifest::from_toml(
+            r#"
+[module]
+name = "alpha"
+version = "0.1.0"
+api = 1
+
+[capabilities]
+"consent.record" = { profile = "COMMAND" }
+
+[[routes]]
+method = "POST"
+path = "/api/v1/consent"
+operation = "consent.record"
+"#,
+        )
+        .expect("manifest parses");
+        let graph = PlatformGraph::compile(vec![manifest]).expect("graph compiles");
+        let plans = resolve_route_plans(&graph, &MiddlewareCatalog::builtin()).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].qualified, "alpha.consent.record");
+        assert_eq!(plans[0].profile, ExecutionProfileKind::Command);
+    }
+
+    #[test]
     fn plans_resolve_chains_validation_and_flags() {
         let graph = PlatformGraph::compile(vec![manifest("")]).expect("graph compiles");
         let catalog = MiddlewareCatalog::builtin();
@@ -460,6 +554,35 @@ view_model = "ThingIndexVm"
     }
 
     #[test]
+    fn manifests_hash_is_independent_of_the_workspace_root() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let make = |tag: &str| {
+            let root = std::env::temp_dir().join(format!(
+                "eghil-hash-root-{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ));
+            let dir = root.join("applications").join("alpha");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("module.toml"),
+                "[module]\nname = \"alpha\"\nversion = \"0.1.0\"\napi = 1\n",
+            )
+            .unwrap();
+            root
+        };
+        let root_a = make("a");
+        let root_b = make("b");
+        assert_eq!(
+            manifests_hash(&root_a).unwrap(),
+            manifests_hash(&root_b).unwrap(),
+            "identical content under different roots has the same manifest pin"
+        );
+        std::fs::remove_dir_all(&root_a).ok();
+        std::fs::remove_dir_all(&root_b).ok();
+    }
+
+    #[test]
     fn route_files_participate_in_the_manifest_hash() {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -539,10 +662,13 @@ operation = "index"
 
         // The compiled artifact, pinned to the current kernel digest.
         let digest = manifests_hash(&root).unwrap();
+        let graph = PlatformGraph::compile(vec![ModuleManifest::from_toml(manifest_toml).unwrap()])
+            .expect("graph compiles");
+        let plans = resolve_route_plans(&graph, &MiddlewareCatalog::builtin()).unwrap();
         let artifact = RouteCacheArtifact {
             module_abi: MODULE_ABI,
             manifest_hash: digest.clone(),
-            plans: Vec::new(),
+            plans,
         };
         assert!(
             artifact.matches(&root).unwrap(),
@@ -751,6 +877,15 @@ operation = "index"
         assert_eq!(loaded.manifest_hash, hash1);
         assert_eq!(loaded.plans.len(), 1);
         assert!(loaded.matches(&dir).unwrap());
+
+        // Tampering with the cached plans while keeping the manifest pin
+        // intact must be refused: the cache is not authoritative for chains.
+        let mut tampered = loaded.clone();
+        tampered.plans[0].chain.clear();
+        assert!(
+            !tampered.matches(&dir).unwrap(),
+            "tampered route plans are not accepted"
+        );
 
         // Manifest drift changes the hash -> artifact no longer matches.
         std::fs::write(

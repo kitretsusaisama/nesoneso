@@ -13,8 +13,7 @@ use std::time::SystemTime;
 use tokio::sync::RwLock;
 
 /// Operational lifecycle status of a tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TenantStatus {
     #[default]
     Active,
@@ -26,7 +25,6 @@ pub enum TenantStatus {
         terminated_at: SystemTime,
     },
 }
-
 
 /// Thread-safe registry governing tenant kill-switch status across the cluster.
 #[derive(Clone, Default)]
@@ -71,8 +69,24 @@ impl TenantKillSwitchRegistry {
     }
 
     /// Reactivates a suspended tenant back to Active state.
-    pub async fn reactivate_tenant(&self, tenant_id: TenantId) {
-        self.set_status(tenant_id, TenantStatus::Active).await;
+    ///
+    /// Only a `Suspended` tenant may be returned to `Active`. A permanently
+    /// terminated tenant cannot be resurrected through this path; the call
+    /// fails closed without changing its status.
+    pub async fn reactivate_tenant(&self, tenant_id: TenantId) -> Result<(), AppError> {
+        let mut lock = self.statuses.write().await;
+        match lock.get(&tenant_id) {
+            Some(TenantStatus::Terminated { .. }) => Err(AppError::new(
+                "TENANT_TERMINATED",
+                format!("Tenant {tenant_id} is permanently terminated and cannot be reactivated"),
+                ErrorCategory::Authorization,
+            )),
+            Some(TenantStatus::Suspended { .. }) | None => {
+                lock.insert(tenant_id, TenantStatus::Active);
+                Ok(())
+            }
+            Some(TenantStatus::Active) => Ok(()),
+        }
     }
 
     /// Retrieves the current operational status of a tenant (defaults to Active).

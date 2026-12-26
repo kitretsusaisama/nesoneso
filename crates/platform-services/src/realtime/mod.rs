@@ -3,5 +3,6 @@
 pub mod broadcast;
 
 pub use broadcast::{
-    global_channel, presence_channel, tenant_channel, RealtimeEvent, RealtimeHub, CHANNEL_CAPACITY,
+    global_channel, global_channel_permission, presence_channel, tenant_channel, RealtimeEvent,
+    RealtimeHub, CHANNEL_CAPACITY,
 };

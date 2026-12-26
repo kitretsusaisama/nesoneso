@@ -287,22 +287,55 @@ impl DurableScheduleStore for PgScheduleStore {
                 ));
             }
             let (kind, tenant_id, tenant_scope_id) = scope(&claim.item)?;
+            let fence_i64 = db_u64(claim.fence_epoch, "scheduler fence")?;
+            let lease_i64 = i64::try_from(lease_ms)
+                .map_err(|_| ScheduleStoreError::new("scheduler lease exceeds SQL BIGINT"))?;
             let mut tx = self.pool.begin().await.map_err(pg_error)?;
             Self::set_tenant(&mut tx, tenant_id).await?;
-            let now = Self::db_now_ms(&mut tx).await?;
-            let expiry = now
-                .checked_add(lease_ms)
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=$1 AND tenant_scope_id=$2 AND occurrence_id=$3 FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(pg_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new("scheduler claim lease lost"));
+            };
+            let now_i64 = db_u64(Self::db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new("scheduler claim lease lost"));
+            }
+            let requested = now_i64
+                .checked_add(lease_i64)
                 .ok_or_else(|| ScheduleStoreError::new("scheduler lease timestamp overflow"))?;
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET lease_expires_at_epoch_ms=$1,updated_at=clock_timestamp() WHERE scope_kind=$2 AND tenant_scope_id=$3 AND occurrence_id=$4 AND status='claimed' AND claim_token=$5 AND fence_epoch=$6 AND lease_expires_at_epoch_ms>$7")
-                .bind(db_u64(expiry,"lease expiry")?).bind(kind).bind(tenant_scope_id).bind(claim.occurrence_id).bind(claim.claim_token)
-                .bind(db_u64(claim.fence_epoch,"scheduler fence")?).bind(db_u64(now,"database clock")?)
-                .execute(&mut *tx).await.map_err(pg_error)?;
+            let expiry = lease.unwrap_or(requested).max(requested);
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET lease_expires_at_epoch_ms=$1,updated_at=clock_timestamp()
+                 WHERE scope_kind=$2 AND tenant_scope_id=$3 AND occurrence_id=$4
+                   AND status='claimed' AND claim_token=$5 AND fence_epoch=$6",
+            )
+            .bind(expiry)
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(pg_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new("scheduler claim lease lost"));
             }
             tx.commit().await.map_err(pg_error)?;
             let mut renewed = claim.clone();
-            renewed.lease_expires_at_epoch_ms = expiry;
+            renewed.lease_expires_at_epoch_ms = from_db(expiry, "lease expiry")?;
             Ok(renewed)
         })
     }
@@ -310,12 +343,46 @@ impl DurableScheduleStore for PgScheduleStore {
     fn mark_published<'a>(&'a self, claim: &'a ScheduleOccurrenceClaim) -> ScheduleFuture<'a, ()> {
         Box::pin(async move {
             let (kind, tenant_id, tenant_scope_id) = scope(&claim.item)?;
+            let fence_i64 = db_u64(claim.fence_epoch, "scheduler fence")?;
             let mut tx = self.pool.begin().await.map_err(pg_error)?;
             Self::set_tenant(&mut tx, tenant_id).await?;
-            let now = Self::db_now_ms(&mut tx).await?;
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET status='published',claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=NULL,updated_at=clock_timestamp() WHERE scope_kind=$1 AND tenant_scope_id=$2 AND occurrence_id=$3 AND status='claimed' AND claim_token=$4 AND fence_epoch=$5 AND lease_expires_at_epoch_ms>$6")
-                .bind(kind).bind(tenant_scope_id).bind(claim.occurrence_id).bind(claim.claim_token).bind(db_u64(claim.fence_epoch,"scheduler fence")?).bind(db_u64(now,"database clock")?)
-                .execute(&mut *tx).await.map_err(pg_error)?;
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=$1 AND tenant_scope_id=$2 AND occurrence_id=$3 FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(pg_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before publication acknowledgement",
+                ));
+            };
+            let now_i64 = db_u64(Self::db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before publication acknowledgement",
+                ));
+            }
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET status='published',claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=NULL,updated_at=clock_timestamp()
+                 WHERE scope_kind=$1 AND tenant_scope_id=$2 AND occurrence_id=$3
+                   AND status='claimed' AND claim_token=$4 AND fence_epoch=$5",
+            )
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(pg_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new(
                     "scheduler claim was stale or expired before publication acknowledgement",
@@ -334,17 +401,54 @@ impl DurableScheduleStore for PgScheduleStore {
     ) -> ScheduleFuture<'a, ()> {
         Box::pin(async move {
             let (kind, tenant_id, tenant_scope_id) = scope(&claim.item)?;
+            let fence_i64 = db_u64(claim.fence_epoch, "scheduler fence")?;
             let mut tx = self.pool.begin().await.map_err(pg_error)?;
             Self::set_tenant(&mut tx, tenant_id).await?;
-            let now = Self::db_now_ms(&mut tx).await?;
-            let retry = now
-                .checked_add(retry_after_ms.min(86_400_000))
+            let row: Option<(String, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT status, lease_expires_at_epoch_ms, fence_epoch FROM platform_scheduler_occurrences
+                 WHERE scope_kind=$1 AND tenant_scope_id=$2 AND occurrence_id=$3 FOR UPDATE",
+            )
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(pg_error)?;
+            let Some((status, lease, fence)) = row else {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before failure acknowledgement",
+                ));
+            };
+            let now_i64 = db_u64(Self::db_now_ms(&mut tx).await?, "database clock")?;
+            if status != "claimed"
+                || fence != fence_i64
+                || lease.is_none_or(|value| value <= now_i64)
+            {
+                return Err(ScheduleStoreError::new(
+                    "scheduler claim was stale or expired before failure acknowledgement",
+                ));
+            }
+            let retry_i64 = i64::try_from(retry_after_ms.min(86_400_000))
+                .map_err(|_| ScheduleStoreError::new("scheduler retry timestamp overflow"))?;
+            let retry = now_i64
+                .checked_add(retry_i64)
                 .ok_or_else(|| ScheduleStoreError::new("scheduler retry timestamp overflow"))?;
             let safe_error: String = error.chars().take(2048).collect();
-            let result=sqlx::query("UPDATE platform_scheduler_occurrences SET status='retrying',available_at_epoch_ms=$1,claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=$2,updated_at=clock_timestamp() WHERE scope_kind=$3 AND tenant_scope_id=$4 AND occurrence_id=$5 AND status='claimed' AND claim_token=$6 AND fence_epoch=$7 AND lease_expires_at_epoch_ms>$8")
-                .bind(db_u64(retry,"retry timestamp")?).bind(safe_error).bind(kind).bind(tenant_scope_id).bind(claim.occurrence_id)
-                .bind(claim.claim_token).bind(db_u64(claim.fence_epoch,"scheduler fence")?).bind(db_u64(now,"database clock")?)
-                .execute(&mut *tx).await.map_err(pg_error)?;
+            let result = sqlx::query(
+                "UPDATE platform_scheduler_occurrences SET status='retrying',available_at_epoch_ms=$1,claimed_by=NULL,claim_token=NULL,lease_expires_at_epoch_ms=NULL,last_error=$2,updated_at=clock_timestamp()
+                 WHERE scope_kind=$3 AND tenant_scope_id=$4 AND occurrence_id=$5
+                   AND status='claimed' AND claim_token=$6 AND fence_epoch=$7",
+            )
+            .bind(retry)
+            .bind(safe_error)
+            .bind(kind)
+            .bind(tenant_scope_id)
+            .bind(claim.occurrence_id)
+            .bind(claim.claim_token)
+            .bind(fence_i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(pg_error)?;
             if result.rows_affected() != 1 {
                 return Err(ScheduleStoreError::new(
                     "scheduler claim was stale or expired before failure acknowledgement",

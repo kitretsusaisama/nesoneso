@@ -116,7 +116,40 @@ pub fn parse_dotenv(raw: &str) -> Vec<(String, String)> {
     out
 }
 
+fn strip_inline_comment(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(active) => {
+                if byte == b'\\' && active == b'"' {
+                    index += 2;
+                    continue;
+                }
+                if byte == active {
+                    quote = None;
+                }
+            }
+            None => {
+                if byte == b'"' || byte == b'\'' {
+                    quote = Some(byte);
+                } else if byte == b'#'
+                    && index > 0
+                    && (bytes[index - 1] == b' ' || bytes[index - 1] == b'\t')
+                {
+                    return value[..index].trim_end();
+                }
+            }
+        }
+        index += 1;
+    }
+    value
+}
+
 fn unquote(value: &str) -> String {
+    let value = strip_inline_comment(value.trim()).trim_end();
     let bytes = value.as_bytes();
     if bytes.len() >= 2 {
         let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
@@ -125,10 +158,7 @@ fn unquote(value: &str) -> String {
             return inner.to_string();
         }
     }
-    match value.split_once(" #") {
-        Some((head, _)) => head.trim().to_string(),
-        None => value.to_string(),
-    }
+    value.to_string()
 }
 
 /// Parse one `.env` file into an owned `BTreeMap` without mutating `std::env`.
@@ -189,6 +219,21 @@ BAD LINE
         let pairs = parse_dotenv("K=\"a=b #notcomment\"\n");
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].1, "a=b #notcomment");
+    }
+
+    #[test]
+    fn quoted_values_with_trailing_comments_are_unquoted() {
+        let pairs = parse_dotenv(
+            "DOUBLE=\"quoted value\" # trailing\nSINGLE='single value' # trailing\n",
+        );
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(get("DOUBLE").unwrap(), "quoted value");
+        assert_eq!(get("SINGLE").unwrap(), "single value");
     }
 
     /// P7.1.2b: exhaustive 2^5 = 32 layer-presence precedence matrix.

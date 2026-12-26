@@ -45,6 +45,7 @@ dependencies = [
  "eghil-core",
  "eghil-engine",
  "eghil-entities",
+ "eghil-registry",
  "eghil-sdk",
  "serde",
  "serde_json",
@@ -304,6 +305,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eghil-registry"
+version = "0.1.0"
+dependencies = [
+ "eghil-core",
+ "eghil-integrity",
+ "eghil-validation",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "eghil-runtime-data-plane"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +354,16 @@ dependencies = [
  "rand",
  "serde",
  "sha2",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "eghil-validation"
+version = "0.1.0"
+dependencies = [
+ "eghil-core",
+ "serde_json",
  "time",
  "uuid",
 ]

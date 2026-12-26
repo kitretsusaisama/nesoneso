@@ -4,7 +4,7 @@
 //! store, and the audit chain (both drivers). No new ports: commands read
 //! files or the configured database only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -54,11 +54,14 @@ pub enum ObserveCmd {
         /// Restrict to one tenant (uuid).
         #[arg(long)]
         tenant: Option<String>,
-        /// Only rows at/after this RFC3339 timestamp.
+        /// Only rows at/after this RFC3339 timestamp (listing only; refused
+        /// with --verify because a partial chain cannot be verified).
         #[arg(long)]
         since: Option<String>,
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
+        /// Rows to list (default 20); not accepted with --verify, which
+        /// always verifies every chained row.
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// Active + historical incidents (file control plane).
     Incidents,
@@ -488,41 +491,129 @@ fn status(tcfg: &TelemetryConfig) -> anyhow::Result<ExitCode> {
 }
 
 fn health(tcfg: &TelemetryConfig) -> anyhow::Result<ExitCode> {
-    let mut degraded: Vec<String> = Vec::new();
     let health = load_exporter_health(tcfg);
-    for h in &health {
-        let state = ev_str(h, &["state"]).unwrap_or("unknown");
-        if state != "ok" && state != "closed" {
-            degraded.push(format!(
-                "exporter {} in state {state}",
-                ev_str(h, &["name"]).unwrap_or("?")
+    let wal_present = tcfg.wal.dir.is_dir();
+    let segments = wal_segments(&tcfg.wal.dir);
+    let watermark = wal_watermark(&tcfg.wal.dir);
+    let plane = IncidentControlPlane::new(tcfg.paths.incident_dir.clone());
+    let active = plane.read();
+    let incident_id = active.as_ref().map(|incident| incident.id.to_string());
+    let issues = health_findings(
+        tcfg,
+        &health,
+        wal_present,
+        &segments,
+        watermark,
+        incident_id.as_deref(),
+    );
+    if issues.is_empty() {
+        println!("OK: all exporters healthy, WAL drained, no active incident");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        for (severity, reason) in &issues {
+            println!("{severity}: {reason}");
+        }
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// Health is never green merely because a snapshot directory happens to
+/// contain one OK file: every configured exporter needs a snapshot, WAL state
+/// must show no unexported backlog, and an active incident is not healthy.
+/// `UNKNOWN` is used when the evidence is missing; `DEGRADED` when observed
+/// state violates the contract. Both make the command fail.
+fn health_findings(
+    tcfg: &TelemetryConfig,
+    health: &[Value],
+    wal_present: bool,
+    segments: &[(u64, u64)],
+    watermark: Option<u64>,
+    active_incident: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut issues: Vec<(&'static str, String)> = Vec::new();
+    let snapshot_names: BTreeSet<&str> = health
+        .iter()
+        .filter_map(|h| ev_str(h, &["name"]))
+        .collect();
+    if health.is_empty() {
+        if tcfg.exporters.is_empty() {
+            issues.push((
+                "UNKNOWN",
+                "no exporter health snapshots (no exporters configured)".into(),
+            ));
+        } else {
+            issues.push((
+                "UNKNOWN",
+                format!(
+                    "no exporter health snapshots under {} for {} configured exporter(s)",
+                    tcfg.paths.health_dir.display(),
+                    tcfg.exporters.len()
+                ),
             ));
         }
-        if let Some(last_error) = ev_str(h, &["last_error"]) {
-            if state != "ok" {
-                degraded.push(format!(
-                    "exporter {}: {last_error}",
-                    ev_str(h, &["name"]).unwrap_or("?")
+    } else {
+        for name in tcfg.exporters.keys() {
+            if !snapshot_names.contains(name.as_str()) {
+                issues.push((
+                    "UNKNOWN",
+                    format!("no health snapshot for configured exporter {name}"),
                 ));
             }
         }
     }
-    let plane = IncidentControlPlane::new(tcfg.paths.incident_dir.clone());
-    if let Some(active) = plane.read() {
-        println!(
-            "note: incident ACTIVE ({}) — elevated capture is intentional",
-            active.id
-        );
-    }
-    if degraded.is_empty() {
-        println!("OK: all exporters healthy");
-        Ok(ExitCode::SUCCESS)
-    } else {
-        for reason in &degraded {
-            println!("DEGRADED: {reason}");
+    for h in health {
+        let name = ev_str(h, &["name"]).unwrap_or("?");
+        let state = ev_str(h, &["state"]).unwrap_or("unknown");
+        if state != "ok" && state != "closed" {
+            issues.push((
+                "DEGRADED",
+                format!("exporter {name} in state {state}"),
+            ));
         }
-        Ok(ExitCode::FAILURE)
+        if let Some(last_error) = ev_str(h, &["last_error"]) {
+            if state != "ok" {
+                issues.push((
+                    "DEGRADED",
+                    format!("exporter {name}: {last_error}"),
+                ));
+            }
+        }
     }
+    if tcfg.wal.enabled {
+        if !wal_present {
+            issues.push((
+                "UNKNOWN",
+                format!("WAL directory {} is missing", tcfg.wal.dir.display()),
+            ));
+        } else if !segments.is_empty() {
+            let max_first_lsn = segments
+                .iter()
+                .map(|(lsn, _)| *lsn)
+                .max()
+                .unwrap_or_default();
+            match watermark {
+                None => issues.push((
+                    "DEGRADED",
+                    format!(
+                        "WAL has {} segment(s) on disk with no exported watermark",
+                        segments.len()
+                    ),
+                )),
+                Some(watermark) if max_first_lsn > watermark => issues.push((
+                    "DEGRADED",
+                    format!(
+                        "WAL watermark {watermark} trails segment LSN {max_first_lsn} ({} segment(s) on disk)",
+                        segments.len()
+                    ),
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    if let Some(id) = active_incident {
+        issues.push(("DEGRADED", format!("incident ACTIVE ({id})")));
+    }
+    issues
 }
 
 fn metrics_note(tcfg: &TelemetryConfig) -> anyhow::Result<ExitCode> {
@@ -843,13 +934,36 @@ fn request(root: &Path, tcfg: &TelemetryConfig, id: &str) -> anyhow::Result<Exit
 
 // ----------------------------------------------------------------- audit
 
+fn audit_verify_options(verify: bool, since: bool, limit: bool) -> Result<(), String> {
+    if !verify {
+        return Ok(());
+    }
+    if since {
+        return Err(
+            "`observe audit --verify` cannot be combined with --since: a partial chain \
+             cannot be verified; omit --since or run without --verify"
+                .into(),
+        );
+    }
+    if limit {
+        return Err(
+            "`observe audit --verify` verifies every chained row and does not accept --limit; \
+             omit --limit or run without --verify"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 async fn audit(
     root: &Path,
     verify: bool,
     tenant: Option<String>,
     since: Option<String>,
-    limit: usize,
+    limit: Option<usize>,
 ) -> anyhow::Result<ExitCode> {
+    audit_verify_options(verify, since.is_some(), limit.is_some()).map_err(anyhow::Error::msg)?;
+    let limit = limit.unwrap_or(20);
     let pool = crate::db_pool(root).await?;
 
     // B-31: filter literals split by driver - MySQL stores uuid columns as
@@ -1054,5 +1168,86 @@ async fn audit(
     } else {
         println!("RESULT: OK — all chain links recompute");
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_verify_refuses_filters_that_would_break_the_chain() {
+        assert!(audit_verify_options(false, true, true).is_ok());
+        assert!(audit_verify_options(true, false, false).is_ok());
+        let since = audit_verify_options(true, true, false).expect_err("--since refused");
+        assert!(since.contains("--since"), "{since}");
+        let limit = audit_verify_options(true, false, true).expect_err("--limit refused");
+        assert!(limit.contains("--limit"), "{limit}");
+    }
+
+    #[test]
+    fn health_reports_missing_snapshots_wal_backlog_and_active_incidents() {
+        let mut tcfg = TelemetryConfig::default();
+        tcfg.wal.dir = PathBuf::from("wal");
+        tcfg.paths.health_dir = PathBuf::from("exporters");
+        tcfg.exporters.insert(
+            "file".into(),
+            eghil_observability::ExporterConfig {
+                kind: "file".into(),
+                target: Some("logs/app.jsonl".into()),
+                format: None,
+                critical: true,
+                partition_by_tenant: false,
+                retry: None,
+                breaker: None,
+            },
+        );
+
+        let missing = health_findings(&tcfg, &[], true, &[], None, None);
+        assert!(missing.iter().any(|(severity, reason)| {
+            *severity == "UNKNOWN" && reason.contains("no exporter health snapshots")
+        }));
+        assert!(
+            !missing.is_empty(),
+            "a missing snapshot must never report OK"
+        );
+
+        let snapshot = serde_json::json!({
+            "name": "file",
+            "state": "open",
+            "last_error": "disk full",
+        });
+        let issues = health_findings(
+            &tcfg,
+            std::slice::from_ref(&snapshot),
+            true,
+            &[(1, 100)],
+            Some(0),
+            Some("inc-1"),
+        );
+        assert!(issues
+            .iter()
+            .any(|(severity, reason)| *severity == "DEGRADED" && reason.contains("disk full")));
+        assert!(issues
+            .iter()
+            .any(|(severity, reason)| *severity == "DEGRADED" && reason.contains("watermark")));
+        assert!(issues
+            .iter()
+            .any(|(severity, reason)| *severity == "DEGRADED" && reason.contains("incident ACTIVE")));
+
+        let healthy_snapshot = serde_json::json!({ "name": "file", "state": "ok" });
+        let healthy = health_findings(
+            &tcfg,
+            &[healthy_snapshot],
+            true,
+            &[],
+            None,
+            None,
+        );
+        assert!(
+            healthy.is_empty(),
+            "all evidence present and healthy: {healthy:?}"
+        );
     }
 }

@@ -301,7 +301,13 @@ pub fn parse_starter_ref(raw: &str) -> Result<(String, Channel), StarterRefusal>
     }
     let channel = match channel {
         None => Channel::Stable,
-        Some("") => Channel::Stable,
+        Some(value) if value.is_empty() => {
+            return Err(StarterRefusal::new(
+                raw,
+                "the starter reference has an empty channel after '@'",
+                "name@channel, e.g. minimal@stable (or omit '@channel' for stable)",
+            ));
+        }
         Some(value) => Channel::parse(value).ok_or_else(|| {
             StarterRefusal::new(
                 raw,
@@ -360,36 +366,22 @@ pub fn resolve_default_starter(profile: Profile, template_digest_source: &str) -
     }
 }
 
-/// Resolve `--starter` for a profile, treating the CLI's default as "unset".
+/// Resolve an optional `--starter` for a profile.
 ///
-/// `eghil new`'s `--starter` has `default_value = "minimal@stable"`, so the
-/// console cannot tell "left at the default" from "explicitly asked for
-/// minimal". Passing the *resolved profile's* default spelling as
-/// `cli_default` is what closes that gap without changing the flag's type:
-///
-/// * `--profile modular` with no `--starter` gives `modular@stable`, not
-///   `minimal@stable` — the two flags otherwise disagree, and the project
-///   records a starter it does not contain.
-/// * `--profile modular --starter minimal@stable` is a deliberate request for
-///   a minimal starter and is honoured.
-///
-/// Prefer [`resolve_starter`] with a genuinely optional value where the caller
-/// has one.
+/// `raw` is `None` (or blank) when the operator did not pass `--starter`;
+/// then the profile's own default starter is selected. Any explicit value is
+/// honoured as given, including an explicit `minimal@stable` on a modular
+/// profile: the flag's mere default spelling must not be mistaken for an
+/// absent flag.
 pub fn resolve_starter_for_profile(
-    raw: &str,
+    raw: Option<&str>,
     profile: Profile,
-    cli_default: &str,
     template_digest_source: &str,
 ) -> Result<StarterSelection, StarterRefusal> {
-    let wanted = raw.trim();
-    let is_the_flag_default = wanted == cli_default.trim();
-    let is_the_profile_identity = parse_starter_ref(wanted)
-        .map(|(name, _)| name == profile.as_str())
-        .unwrap_or(false);
-    if wanted.is_empty() || (is_the_flag_default && !is_the_profile_identity) {
-        return Ok(resolve_default_starter(profile, template_digest_source));
+    match raw.map(str::trim) {
+        None | Some("") => Ok(resolve_default_starter(profile, template_digest_source)),
+        Some(wanted) => resolve_starter(wanted, template_digest_source),
     }
-    resolve_starter(wanted, template_digest_source)
 }
 
 /// The template version `eghil new` materializes.
@@ -546,6 +538,7 @@ mod tests {
             "unknown channel"
         );
         assert!(parse_starter_ref("a@b@c").is_err(), "two '@' is refused");
+        assert!(parse_starter_ref("minimal@").is_err(), "empty channel");
         assert!(parse_starter_ref("../evil@stable").is_err(), "path escape");
         assert!(parse_starter_ref("a/b@stable").is_err(), "path separator");
     }
@@ -601,39 +594,41 @@ mod tests {
         }
     }
 
-    /// The two flags must agree. `--profile modular` alone must not record a
-    /// `minimal@stable` starter, or the project claims a template it does not
-    /// contain.
+    /// The two flags must agree. `--profile modular` alone (no --starter) must
+    /// not record a `minimal@stable` starter, or the project claims a template
+    /// it does not contain.
     #[test]
-    fn the_profile_selects_its_own_starter_when_the_flag_is_at_its_default() {
-        let selection = resolve_starter_for_profile(
-            "minimal@stable",
-            Profile::Modular,
-            "minimal@stable",
-            "body",
-        )
-        .expect("the default is honoured as unset");
+    fn the_profile_selects_its_own_starter_when_the_flag_is_absent() {
+        let selection = resolve_starter_for_profile(None, Profile::Modular, "body")
+            .expect("the profile default resolves");
         assert_eq!(selection.name, "modular", "the profile decides the starter");
         assert_eq!(selection.spelling(), "modular@stable");
+        let blank = resolve_starter_for_profile(Some("  "), Profile::Modular, "body")
+            .expect("blank is treated as absent");
+        assert_eq!(blank.spelling(), "modular@stable");
     }
 
     #[test]
     fn an_explicit_starter_is_honoured_even_against_the_profile() {
-        // Asking for minimal on a modular profile is deliberate -> honoured.
-        let selection =
-            resolve_starter_for_profile("minimal@beta", Profile::Modular, "minimal@stable", "body")
+        // Asking for minimal on a modular profile is deliberate -> honoured,
+        // including the flag's old default spelling, which is now explicit.
+        for raw in ["minimal@beta", "minimal@stable"] {
+            let selection = resolve_starter_for_profile(Some(raw), Profile::Modular, "body")
                 .expect("an explicit starter resolves");
-        assert_eq!(selection.name, "minimal");
-        assert_eq!(selection.channel, Channel::Beta);
+            assert_eq!(selection.name, "minimal");
+            assert_eq!(
+                selection.spelling(),
+                if raw.ends_with("beta") {
+                    "minimal@beta"
+                } else {
+                    "minimal@stable"
+                }
+            );
+        }
         // And asking for the profile's own identity explicitly is the same
         // selection the default would have produced.
-        let explicit = resolve_starter_for_profile(
-            "modular@stable",
-            Profile::Modular,
-            "minimal@stable",
-            "body",
-        )
-        .expect("the profile's own identity resolves");
+        let explicit = resolve_starter_for_profile(Some("modular@stable"), Profile::Modular, "body")
+            .expect("the profile's own identity resolves");
         assert_eq!(explicit.spelling(), "modular@stable");
     }
 

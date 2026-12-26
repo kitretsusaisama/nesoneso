@@ -29,6 +29,9 @@ use crate::{GraphViolation, MaturityLevel, ModulePlane, PlatformGraph, MODULE_AB
 
 /// The one schema token this probe understands.
 pub const APPLICATION_PLAN_SCHEMA: &str = "eghil.application-plan/1";
+/// Pre-rename pinned-plan token accepted on read and normalized to the current
+/// token so existing pins remain loadable.
+pub const LEGACY_APPLICATION_PLAN_SCHEMA: &str = "keel.application-plan/1";
 
 /// Domain separator for the canonical-plan hash. Including the schema token
 /// means a future plan version cannot collide with this one even if its
@@ -192,17 +195,26 @@ impl ApplicationPlan {
     /// That catches unknown fields at every depth, including inside route
     /// entries, rather than only at the top level and module boundary.
     pub fn parse(bytes: &[u8]) -> Result<Self, PlanError> {
-        let value: serde_json::Value =
+        let mut value: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|error| PlanError::Invalid(error.to_string()))?;
         let schema = value
             .get("schema")
             .and_then(|value| value.as_str())
-            .unwrap_or_default();
-        if schema != APPLICATION_PLAN_SCHEMA {
+            .unwrap_or_default()
+            .to_string();
+        if schema != APPLICATION_PLAN_SCHEMA && schema != LEGACY_APPLICATION_PLAN_SCHEMA {
             return Err(PlanError::UnsupportedSchema {
                 expected: APPLICATION_PLAN_SCHEMA,
-                found: schema.to_string(),
+                found: schema,
             });
+        }
+        if schema == LEGACY_APPLICATION_PLAN_SCHEMA {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "schema".to_string(),
+                    serde_json::Value::String(APPLICATION_PLAN_SCHEMA.to_string()),
+                );
+            }
         }
 
         let parsed: Self = serde_json::from_value(value.clone())
@@ -361,6 +373,18 @@ operation = "index"
             "713381612d2fb5fa50dddaa8697499d8fd3ef952eed53d111fd86ca6d3184d01",
             "the domain-separated hash changed; review it with the snapshot"
         );
+    }
+
+    #[test]
+    fn legacy_application_plan_schema_is_normalized_on_parse() {
+        let plan = sample();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&plan.canonical_bytes()).expect("plan is JSON");
+        value["schema"] = serde_json::json!(LEGACY_APPLICATION_PLAN_SCHEMA);
+        let bytes = serde_json::to_vec(&value).expect("fixture serializes");
+        let parsed = ApplicationPlan::parse(&bytes).expect("legacy pinned plan parses");
+        assert_eq!(parsed.schema, APPLICATION_PLAN_SCHEMA);
+        assert_eq!(parsed.canonical_bytes(), plan.canonical_bytes());
     }
 
     #[test]

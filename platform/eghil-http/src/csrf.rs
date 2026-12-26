@@ -103,25 +103,26 @@ pub(crate) async fn csrf_fn(
     req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
+    let existing = cookie_token(req.headers()).filter(|token| !token.is_empty());
     if method_is_safe(req.method()) {
         // Safe requests pass the check — but they carry the bootstrap
         // cookie (Wave 7 P7): without it, no first form POST could ever
         // echo the header, and the double-submit roundtrip starts on the
-        // GET that renders the form.
+        // GET that renders the form. An already-present token is reused, so
+        // parallel GETs cannot race and overwrite each other's token.
         let mut res = next.run(req).await;
-        ensure_cookie(&mut res, guard.secure_cookie);
+        ensure_cookie(&mut res, guard.secure_cookie, existing.as_deref());
         return res;
     }
     if guard.bypass_paths.iter().any(|p| req.uri().path() == p) {
         return next.run(req).await;
     }
-    let cookie = cookie_token(req.headers());
     let header_token = req
         .headers()
         .get(header::HeaderName::from_static(CSRF_HEADER))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string());
-    let ok = matches!((cookie, header_token), (Some(c), Some(h)) if !c.is_empty()
+    let ok = matches!((existing.as_deref(), header_token.as_deref()), (Some(c), Some(h)) if !c.is_empty()
         && crate::signed::constant_time_eq(c.as_bytes(), h.as_bytes()));
     if !ok {
         let err = AppError::denied("CSRF token missing or mismatched");
@@ -134,22 +135,36 @@ pub(crate) async fn csrf_fn(
         return (StatusCode::FORBIDDEN, Json(body)).into_response();
     }
     let mut res = next.run(req).await;
-    ensure_cookie(&mut res, guard.secure_cookie);
+    ensure_cookie(&mut res, guard.secure_cookie, existing.as_deref());
     res
 }
 
-/// Set/refresh the CSRF cookie on responses that passed the check (keeps the
-/// token fresh without an extra endpoint).
-fn ensure_cookie(res: &mut Response<Body>, secure_cookie: bool) {
-    if res.headers().contains_key(header::SET_COOKIE) {
+/// Set the bootstrap CSRF cookie only when neither the request nor the
+/// response already carries one. Appending (not replacing) keeps every other
+/// `Set-Cookie` the handler emitted (session, flash, …).
+fn ensure_cookie(res: &mut Response<Body>, secure_cookie: bool, existing: Option<&str>) {
+    if existing.is_some_and(|token| !token.is_empty()) || response_sets_csrf_cookie(res) {
         return;
     }
     let token = issue_token();
     let secure_attr = if secure_cookie { "; Secure" } else { "" };
     let cookie = format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Strict{secure_attr}");
-    if let Ok(value) = cookie.parse() {
-        res.headers_mut().insert(header::SET_COOKIE, value);
+    if let Ok(value) = cookie.parse::<axum::http::HeaderValue>() {
+        res.headers_mut().append(header::SET_COOKIE, value);
     }
+}
+
+fn response_sets_csrf_cookie(res: &Response<Body>) -> bool {
+    res.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|pair| pair.trim_start().starts_with(&format!("{CSRF_COOKIE}=")))
+        })
 }
 
 #[cfg(test)]
@@ -210,23 +225,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn matching_double_submit_passes_and_refreshes_cookie() {
+    async fn matching_double_submit_passes_and_reuses_the_existing_token() {
         let res = app()
             .oneshot(post_req("/submit", Some("tok123"), Some("tok123")))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let set = res
-            .headers()
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap();
         assert!(
-            set.starts_with("eghil_csrf="),
-            "refresh cookie issued: {set}"
+            res.headers().get(header::SET_COOKIE).is_none(),
+            "an existing token is reused instead of rotating per response"
         );
-        assert!(set.contains("SameSite=Strict"));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_cookie_is_appended_alongside_a_handler_cookie() {
+        let router = Router::new().route(
+            "/read",
+            get(|| async {
+                let mut res = Response::new(Body::from("read"));
+                res.headers_mut().append(
+                    header::SET_COOKIE,
+                    "eghil_session=abc; Path=/; HttpOnly".parse().unwrap(),
+                );
+                res
+            }),
+        );
+        let app = CsrfGuard {
+            bypass_paths: Vec::new(),
+            secure_cookie: false,
+        }
+        .apply(router);
+        let res = app
+            .oneshot(Request::builder().uri("/read").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let cookies: Vec<&str> = res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(cookies.len(), 2, "session + csrf cookies both emitted");
+        assert!(cookies.iter().any(|c| c.starts_with("eghil_session=")));
+        assert!(cookies.iter().any(|c| c.starts_with("eghil_csrf=")));
     }
 
     #[tokio::test]

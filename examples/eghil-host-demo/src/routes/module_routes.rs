@@ -264,29 +264,31 @@ fn publish_activation_locked(
     let handlers = eghil_wasm::handlers(std::sync::Arc::clone(&plugin))
         .map_err(|e| AppError::internal(format!("wasm plugin {}: handlers: {e}", request.name)))?;
 
-    // --- Reserve: the compare-and-swap ------------------------------------
-    // Refusal here rewrites neither generation nor digest, exactly like a
-    // refused config reload. The prepared plugin is dropped, never published.
-    let generation = state
+    // --- Commit: handlers and wasm generation first, then the status number --
+    // The status CAS and the publication happen under one RuntimeStatus lock so
+    // no reader observes a new generation before the handlers it names serve.
+    let artifact_digest = crate::runtime_status::artifacts_digest(root);
+    let mut retired: Option<std::sync::Arc<eghil_wasm::WasmPlugin>> = None;
+    let (generation, ()) = state
         .runtime
-        .note_module_activation(
+        .commit_module_activation(
             request.expected_generation,
-            &crate::runtime_status::artifacts_digest(root),
+            &artifact_digest,
+            || {
+                state.bus.publish_module(&request.name, handlers);
+                retired = state
+                    .wasm
+                    .swap(&request.name, std::sync::Arc::clone(&plugin));
+            },
         )
         .map_err(AppError::conflict)?;
-
-    // --- Publish: one write, one complete aggregate for this module --------
-    state.bus.publish_module(&request.name, handlers);
     // MNC-037: remember the new generation and retire the one it replaced.
     // New requests already resolve through the new handlers; the drained
     // generation is reachable only by calls that pinned its handler before
     // the write. Drain timeout is logged, not a failed activation: the new
     // generation is serving and the old one is latched to `draining`, so the
     // stragglers can only be work that was already inside it.
-    if let Some(retired) = state
-        .wasm
-        .swap(&request.name, std::sync::Arc::clone(&plugin))
-    {
+    if let Some(retired) = retired {
         match crate::wasm_runtime::drain_generation(
             std::sync::Arc::clone(&retired),
             state.wasm.drain_ceiling(),

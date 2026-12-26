@@ -290,8 +290,8 @@ impl PairVerdict {
 /// `ALTER TABLE users ADD COLUMN x INT` -> `Some(("users", "ADD COLUMN x INT"))`.
 ///
 /// The upgrade runner uses this to route a schema change through the
-/// constrained INSTANT-only path. Other ALTER forms fail closed until a
-/// write-capture and cutover protocol can be proven under concurrent writes.
+/// constrained INSTANT-only path; other ALTER forms execute as ordinary
+/// non-transactional migration SQL in `upgrade.rs`.
 pub fn alter_target(statement: &str) -> Option<(String, String)> {
     let trimmed = statement.trim();
     // SQL keywords are case-insensitive, so the prefix is matched that way.
@@ -526,6 +526,7 @@ where
         .acquire()
         .await
         .map_err(|e| AppError::persistence(format!("migration steps: begin clear: {e}")))?;
+    install_steps(&mut *conn).await?;
     sqlx::query(&format!("DELETE FROM {STEPS_TABLE} WHERE migration = ?"))
         .bind(migration)
         .execute(&mut *conn)

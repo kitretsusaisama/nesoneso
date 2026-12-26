@@ -13,13 +13,13 @@
 -- the migration history where the checksum locks it.
 --
 -- Division, not a DO-block ASSERT: migration runners split files on ';', so
--- plpgsql blocks are not portable here. `1 / 0` raises division_by_zero
--- inside a plain SELECT, which fails the migration and rolls it back like
--- any other failed statement -- fail closed, no fake success.
-SELECT CASE
+-- plpgsql blocks are not portable here. Dividing by a computed 0 raises
+-- division_by_zero at execution time; a literal `1 / 0` would be constant
+-- folded by PostgreSQL even in the untaken CASE branch.
+SELECT 1 / CASE
     WHEN (SELECT udt_name FROM information_schema.columns
           WHERE table_name = 'jobs_queue' AND column_name = 'tenant_id')
          = 'uuid'
     THEN 1
-    ELSE 1 / 0
+    ELSE 0
 END;

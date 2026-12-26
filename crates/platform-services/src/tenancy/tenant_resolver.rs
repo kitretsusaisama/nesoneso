@@ -3,10 +3,9 @@
 //!
 //! This module used to expose `resolve_from_header`, which read `x-tenant-id` and
 //! handed back a valid `TenantId` with no identity binding and no membership check.
-//! That is AGENTS.md §5.3's prohibited shape, and `cx.md` DEF-01 recorded why it is
-//! worse than it looks: RLS then isolates *faithfully* for whichever tenant the
+//! That is prohibited: RLS then isolates *faithfully* for whichever tenant the
 //! caller named, so the database does exactly what it was told with a premise nobody
-//! verified. Deleting it is CX-2.1.
+//! verified.
 //!
 //! The rule the replacement encodes: **no request metadata is an authority.** A
 //! verified credential names the tenant; anything the client sends may only *select
@@ -55,8 +54,7 @@ pub fn selection_hint(headers: &HashMap<String, String>) -> Option<TenantId> {
 pub fn confirm(hint: Option<TenantId>, verified: Option<TenantId>) -> Result<TenantId, AppError> {
     let verified = verified.ok_or_else(|| {
         AppError::unauthorized(
-            "tenant identity requires a verified credential; request metadata alone is not one \
-             (AGENTS.md §5.3)",
+            "tenant identity requires a verified credential; request metadata alone is not one",
         )
     })?;
     match hint {

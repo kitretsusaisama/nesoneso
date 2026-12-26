@@ -1,5 +1,5 @@
 //! Verification tests for EGHIL application composition, manifests, and deterministic plans.
-//! Governed by AGENTS.md, Gate RES-001, and Gate GEN-001.
+//! Covers application composition resource governance (Gate RES-001) and generation invariants (Gate GEN-001).
 
 use application::composition::composer::Composer;
 use application::composition::dependency_resolver::DependencyResolver;

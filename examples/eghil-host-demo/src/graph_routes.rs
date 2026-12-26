@@ -2266,7 +2266,7 @@ async fn graph_dispatch(
         let prefix = format!("{}/", principal.as_uuid());
         let (text_fields, stored) = match eghil_http::ingest_multipart_mixed(
             multipart,
-            &eghil_http::UploadLimits::default(),
+            &state.uploads.limits,
             &*state.storage,
             state.disks.default_name(),
             "uploads",

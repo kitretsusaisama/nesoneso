@@ -624,11 +624,16 @@ impl AuthorizationGrantStore for InMemoryAuthorizationGrantStore {
                     && grant.expires_at.is_none_or(|expiry| expiry > now)
             })
         {
+            let branch = grant.conditions.as_array().cloned().ok_or_else(|| {
+                AppError::persistence(
+                    "stored direct capability grant conditions must be a JSON array",
+                )
+            })?;
             result
                 .capabilities
                 .entry(grant.capability.clone())
                 .or_default()
-                .push(grant.conditions.as_array().cloned().unwrap_or_default());
+                .push(branch);
             retain_earliest_expiry(&mut result.next_expiry, grant.expires_at);
         }
         let role_ids: BTreeSet<Uuid> = self
@@ -679,11 +684,16 @@ impl AuthorizationGrantStore for InMemoryAuthorizationGrantStore {
                     && grant.revoked_at.is_none()
             })
         {
+            let branch = grant.conditions.as_array().cloned().ok_or_else(|| {
+                AppError::persistence(
+                    "stored role capability grant conditions must be a JSON array",
+                )
+            })?;
             result
                 .capabilities
                 .entry(grant.capability.clone())
                 .or_default()
-                .push(grant.conditions.as_array().cloned().unwrap_or_default());
+                .push(branch);
         }
         result.scope_paths = self
             .scope_paths
@@ -801,6 +811,37 @@ mod tests {
             revoked_at: None,
         };
         assert!(store.grant_capability(grant).is_err());
+    }
+
+    #[test]
+    fn malformed_stored_conditions_fail_closed_instead_of_granting_unconditionally() {
+        let store = InMemoryAuthorizationGrantStore::new();
+        let tenant = TenantId::new();
+        let membership = MembershipId::new();
+        store.set_membership_active(tenant, membership, true);
+        store
+            .direct_grants
+            .write()
+            .unwrap()
+            .push(DirectCapabilityGrant {
+                id: Uuid::now_v7(),
+                tenant_id: tenant,
+                membership_id: membership,
+                capability: "invoice.read".into(),
+                conditions: serde_json::json!("corrupted"),
+                granted_by: None,
+                granted_at: OffsetDateTime::now_utc(),
+                expires_at: None,
+                revoked_at: None,
+            });
+        let err = store
+            .hydrate(tenant, membership)
+            .expect_err("a malformed stored condition must fail closed");
+        assert!(
+            err.public_message.contains("database error"),
+            "{}",
+            err.public_message
+        );
     }
 
     #[test]

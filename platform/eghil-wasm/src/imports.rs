@@ -69,6 +69,32 @@ const MAX_CALL_HASHES: u32 = 8;
 /// opens 100 envelopes, and a clinic-day report reads several pages.
 const MAX_CALL_PHI: u32 = 4_096;
 
+/// Canonical materialized scope path: bounded, `|`-separated ASCII segments
+/// with no traversal (`..`) or empty segments.
+fn valid_scope_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.split('|').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment.len() <= 64
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+}
+
+/// Whether `path` is inside one of the granted scope paths (exact node or a
+/// descendant `GRANT|CHILD...`). Invalid paths fail closed.
+fn scope_contains(scope_paths: &[String], path: &str) -> bool {
+    valid_scope_path(path)
+        && scope_paths.iter().any(|granted| {
+            valid_scope_path(granted)
+                && (path == granted || path.starts_with(&format!("{granted}|")))
+        })
+}
+
 fn memory_of(caller: &mut Caller<'_, CallState>) -> Option<Memory> {
     match caller.get_export("memory") {
         Some(Extern::Memory(memory)) => Some(memory),
@@ -180,9 +206,7 @@ impl CallState {
         if !self.has_scope {
             return false;
         }
-        self.scope_paths
-            .iter()
-            .any(|p| *p == path || p.starts_with(&format!("{path}|")))
+        scope_contains(&self.scope_paths, path)
     }
 
     /// `capability_write(action, delta)` — recorded?
@@ -984,4 +1008,30 @@ fn define_host(linker: &mut GrantedLinker<'_>) -> Result<(), WasmError> {
     },)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scope_contains, valid_scope_path};
+
+    #[test]
+    fn scope_contains_is_descendant_inclusion_with_canonical_paths() {
+        let scope = vec!["LE1|LOC5".to_string()];
+        assert!(scope_contains(&scope, "LE1|LOC5"));
+        assert!(scope_contains(&scope, "LE1|LOC5|DEPT1"));
+        assert!(!scope_contains(&scope, "LE1"), "ancestor is not inside");
+        assert!(!scope_contains(&scope, "LE1|LOC6"));
+        assert!(!scope_contains(&scope, "LE1|LOC50"));
+        assert!(!scope_contains(&scope, "LE1|..|ADMIN"));
+        assert!(!scope_contains(&scope, "LE1||LOC5"));
+        assert!(!scope_contains(&scope, "LE1|LOC5|"));
+        assert!(!scope_contains(&scope, "LE1|LOC/5"));
+        assert!(!scope_contains(&scope, ""));
+
+        let bad_grant = vec!["LE1|..".to_string()];
+        assert!(!scope_contains(&bad_grant, "LE1|LOC5"));
+
+        assert!(valid_scope_path("LE1|LOC5"));
+        assert!(!valid_scope_path("LE1|.."));
+    }
 }

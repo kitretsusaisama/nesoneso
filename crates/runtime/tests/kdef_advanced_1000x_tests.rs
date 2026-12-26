@@ -1,4 +1,4 @@
-//! Advanced KDEF 1000x Dynamic Execution Fabric Tests (conformance/kdef-advanced-1000x-blueprint.md).
+//! Advanced KDEF 1000x Dynamic Execution Fabric Tests.
 //!
 //! Verifies:
 //! - Domain 1: RFC-8785 JSON canonicalization & cryptographic digests (KDEF-004)

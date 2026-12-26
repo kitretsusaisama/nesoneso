@@ -64,10 +64,10 @@ impl CronExpr {
         let offset = UtcOffset::from_whole_seconds(offset_secs).ok()?;
         let local = from.to_offset(offset);
         // Smallest minute-aligned instant strictly after `from` in this zone.
-        let first = local + Duration::minutes(1);
-        let first = first
-            - Duration::seconds(i64::from(first.second()))
-            - Duration::nanoseconds(i64::from(first.nanosecond()));
+        let first = local
+            .checked_add(Duration::minutes(1))?
+            .checked_sub(Duration::seconds(i64::from(local.second())))?
+            .checked_sub(Duration::nanoseconds(i64::from(local.nanosecond())))?;
         let first_date = first.date();
         let (start_h, start_m) = (first.hour(), first.minute());
         let mut day = first_date;

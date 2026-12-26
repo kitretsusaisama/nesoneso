@@ -68,7 +68,12 @@ impl Application {
         region: String,
         now: OffsetDateTime,
     ) -> Result<&Environment, ApplicationRegistryError> {
-        // Enforce unique environment names within the application
+        // Enforce stable environment IDs and unique environment names.
+        if self.environments.contains_key(&id) {
+            return Err(ApplicationRegistryError::EnvironmentAlreadyExists(
+                name, self.id,
+            ));
+        }
         if self.environments.values().any(|e| e.name == name) {
             return Err(ApplicationRegistryError::EnvironmentAlreadyExists(
                 name, self.id,

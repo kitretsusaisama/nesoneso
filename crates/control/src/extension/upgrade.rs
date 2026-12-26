@@ -33,7 +33,9 @@ impl ExtensionUpgradeCoordinator {
         to_version: ExtensionVersion,
     ) -> Result<ExtensionUpgradePlan, ExtensionError> {
         if from_version.major != to_version.major {
-            // Major version bump requires explicit migration validation
+            return Err(ExtensionError::ExecutionError(
+                "Major version upgrade requires explicit migration validation".to_string(),
+            ));
         }
 
         Ok(ExtensionUpgradePlan {
@@ -41,7 +43,7 @@ impl ExtensionUpgradeCoordinator {
             from_version,
             to_version,
             phase: UpgradePhase::Canary10Percent,
-            health_checks_passed: true,
+            health_checks_passed: false,
         })
     }
 
@@ -56,7 +58,11 @@ impl ExtensionUpgradeCoordinator {
         plan.phase = match plan.phase {
             UpgradePhase::Canary10Percent => UpgradePhase::Canary50Percent,
             UpgradePhase::Canary50Percent => UpgradePhase::FullPromotion,
-            UpgradePhase::FullPromotion => UpgradePhase::FullPromotion,
+            UpgradePhase::FullPromotion => {
+                return Err(ExtensionError::ExecutionError(
+                    "Cannot advance an already fully promoted plan".to_string(),
+                ))
+            }
             UpgradePhase::RolledBack => {
                 return Err(ExtensionError::ExecutionError(
                     "Cannot advance an already rolled-back plan".to_string(),

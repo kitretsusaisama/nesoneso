@@ -15,7 +15,7 @@
 //! - a deadline error still stamps the generation the request pinned, across a hot
 //!   cutover (K-001 holds on the failure path too).
 
-use kernel::error::ErrorCategory;
+use kernel::error::{code, AppError, ErrorCategory};
 use kernel::identity::{PrincipalId, TenantId};
 use runtime::generation::{Generation, ResolvedBehaviour};
 use runtime::routing::RadixRouter;
@@ -429,4 +429,85 @@ async fn publication_rejects_a_route_without_a_matching_handler_before_pointer_s
         .contains("ERR_GENERATION_HANDLER_CLOSURE_INCOMPLETE"));
     assert_eq!(plane.current_generation(), 1);
     assert_eq!(plane.registry().publication_count(), 0);
+}
+
+#[tokio::test]
+async fn handler_error_preserves_pinned_generation_across_hot_cutover() {
+    let mut router = RadixRouter::new();
+    router.get("/api/error", "api.error");
+    let initial =
+        Generation::new(1, "v1").with_behaviour(ResolvedBehaviour::new(router.clone()));
+    let plane = Arc::new(ServingPlane::new(initial));
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let started_handler = Arc::clone(&started);
+    let release_handler = Arc::clone(&release);
+    plane.register(
+        "api.error",
+        move |_request: ServingRequest, _lease, _ctx| {
+            let started = Arc::clone(&started_handler);
+            let release = Arc::clone(&release_handler);
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                Err(AppError::internal("controller failure"))
+            })
+        },
+    );
+
+    let (base, server) = boot(Arc::clone(&plane)).await;
+    let client = reqwest::Client::new();
+    let error_client = client.clone();
+    let error_base = base.clone();
+    let pending = tokio::spawn(async move {
+        get(&error_client, &error_base, "/api/error", None).await
+    });
+    started.notified().await;
+
+    // Publish generation 2 while the generation-1 request is still in flight.
+    plane
+        .publish(Generation::new(2, "v2").with_behaviour(ResolvedBehaviour::new(router)))
+        .expect("publish");
+    assert_eq!(plane.current_generation(), 2);
+
+    release.notify_one();
+    let (status, generation, _, body) = pending.await.unwrap();
+    assert_eq!(status, 500);
+    assert_eq!(
+        generation, "1",
+        "error must stamp the generation the request pinned, not the current one"
+    );
+    assert_eq!(body["error"]["code"], code::INTERNAL);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_handler_status_fails_closed_with_500() {
+    let mut router = RadixRouter::new();
+    router.get("/api/bad-status", "api.bad_status");
+    let plane = Arc::new(ServingPlane::new(
+        Generation::new(1, "v1").with_behaviour(ResolvedBehaviour::new(router)),
+    ));
+    plane.register(
+        "api.bad_status",
+        |_request: ServingRequest, _lease, _ctx| {
+            Box::pin(async move {
+                Ok(ServingResponse::json(json!({"ok": true})).with_status(999))
+            })
+        },
+    );
+
+    let (base, server) = boot(Arc::clone(&plane)).await;
+    let client = reqwest::Client::new();
+    let (status, generation, _, body) =
+        get(&client, &base, "/api/bad-status", None).await;
+
+    assert_eq!(
+        status, 500,
+        "invalid handler status must fail closed, never fall back to 200"
+    );
+    assert_eq!(generation, "1");
+    assert_eq!(body["error"]["code"], code::INTERNAL);
+    server.abort();
 }

@@ -36,16 +36,21 @@ impl ZeroTrustInfrastructureSecurity {
         now_epoch_ms: u64,
     ) -> InfrastructureAgentCredential {
         let agent = agent_id.into();
+        let mut map = self.credentials.write().unwrap();
+        if let Some(existing) = map.get(&agent) {
+            if existing.is_revoked {
+                return existing.clone();
+            }
+        }
         let cred = InfrastructureAgentCredential {
             agent_id: agent.clone(),
             workload_identity: workload_identity.into(),
-            token: format!("ksn-zt-{}-{}", agent, now_epoch_ms),
+            token: format!("ksn-zt-{}-{}", agent, uuid::Uuid::new_v4()),
             issued_at_epoch_ms: now_epoch_ms,
             expires_at_epoch_ms: now_epoch_ms + validity_duration_ms,
             is_revoked: false,
         };
 
-        let mut map = self.credentials.write().unwrap();
         map.insert(agent, cred.clone());
         cred
     }
@@ -88,8 +93,8 @@ impl ZeroTrustInfrastructureSecurity {
             });
         }
 
-        // 2. Token match check
-        if cred.token != presented_token {
+        // 2. Token match check (constant-time comparison)
+        if !constant_time_eq(&cred.token, presented_token) {
             return Err(InfrastructureError::PermissionDenied {
                 reason: "Presented token does not match active credential".to_string(),
             });
@@ -104,4 +109,17 @@ impl ZeroTrustInfrastructureSecurity {
 
         Ok(cred.workload_identity.clone())
     }
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= *a ^ *b;
+    }
+    diff == 0
 }

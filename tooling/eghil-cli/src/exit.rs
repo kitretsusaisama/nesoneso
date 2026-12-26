@@ -27,8 +27,8 @@ pub const NOT_IMPLEMENTED_OR_NOT_FOUND: u8 = 3;
 /// separator, or a target that resolves outside the intended parent.
 pub const REFUSED: u8 = 4;
 /// A required dependency of the check is missing: no toolchain, no
-/// `application.toml`, an unset or malformed `DATABASE_URL`/`APP_KEY`, or a
-/// `wasm32-wasip1` target that is not installed.
+/// `application.toml`, an unset or malformed `EGHIL_DATABASE_URL` /
+/// `EGHIL_SECRET_APP_KEY`, or a `wasm32-wasip1` target that is not installed.
 pub const DEPENDENCY_MISSING: u8 = 5;
 /// Verification ran and failed: a signature did not check out, a digest did not
 /// match, or a manifest that was supposed to be signed was not.

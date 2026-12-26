@@ -443,17 +443,33 @@ mod tests {
         (StatusCode::UNAUTHORIZED, "AUTH_UNAUTHENTICATED".to_string())
     }
 
-    /// Artifact helper: plans resolved from the harness graph, optionally
-    /// mutated, pinned the way `eghil route:cache` pins them.
-    fn write_artifact(
-        root: &std::path::Path,
-        graph: &eghil_registry::PlatformGraph,
-        mutate: impl FnOnce(&mut Vec<eghil_registry::RoutePlan>),
-    ) {
-        let mut plans =
-            eghil_registry::resolve_route_plans(graph, &eghil_http::MiddlewareCatalog::builtin())
-                .expect("plans resolve");
-        mutate(&mut plans);
+    /// Materialise the harness graph's manifests under the temp workspace so a
+    /// route-cache artifact can be validated against real workspace content.
+    fn seed_workspace_manifests(root: &std::path::Path) {
+        for (dir, raw) in [
+            (
+                "appointments",
+                include_str!("../../../examples/app-appointments/module.toml"),
+            ),
+            (
+                "oauth2",
+                include_str!("../../../examples/app-oauth2/module.toml"),
+            ),
+            ("orders", include_str!("../../../examples/app-orders/module.toml")),
+        ] {
+            let app = root.join("applications").join(dir);
+            std::fs::create_dir_all(&app).expect("workspace manifest dir");
+            std::fs::write(app.join("module.toml"), raw).expect("workspace manifest writes");
+        }
+    }
+
+    /// Artifact helper: plans resolved from the CURRENT workspace manifests,
+    /// pinned the way `eghil route:cache` pins them.
+    fn write_artifact(root: &std::path::Path) {
+        let graph = crate::graph_routes::compile_graph(root).expect("workspace graph compiles");
+        let catalog =
+            eghil_http::MiddlewareCatalog::load(root).expect("middleware catalog loads");
+        let plans = eghil_registry::resolve_route_plans(&graph, &catalog).expect("plans resolve");
         eghil_registry::RouteCacheArtifact {
             module_abi: eghil_registry::MODULE_ABI,
             manifest_hash: eghil_registry::manifests_hash(root).expect("hash computes"),
@@ -480,6 +496,7 @@ mod tests {
     #[tokio::test]
     async fn route_bundle_hot_swaps_in_flight_keeps_old_bundle() {
         let (state, graph, dir) = fixture();
+        seed_workspace_manifests(&dir);
         let cell = new_bundle(build_graph_bundle(&state, &graph));
 
         // Baseline: /api/v1/appointments/availability is declared
@@ -534,46 +551,63 @@ mod tests {
         // Exactly what an in-flight request holds across the swap.
         let inflight = cell.read().unwrap().as_ref().clone();
 
-        // A fresh artifact whose plan for this route GAINS the auth
-        // middleware — a stack change only the artifact can express (the
-        // manifest still declares the route public; the raw cached chain
-        // is what the middleware stage runs).
-        write_artifact(&dir, &graph, |plans| {
-            let target = plans
-                .iter_mut()
-                .find(|p| p.path == "/api/v1/appointments/availability")
-                .expect("availability plan present");
-            target.chain = vec![eghil_registry::BuiltinMw::Auth];
-        });
+        // A manifest-consistent route-cache rebuild: edit the workspace
+        // manifest so availability is no longer public, then write the cache
+        // `eghil route:cache` would produce for that workspace. The candidate
+        // graph + artifact are both legitimate and agree on the new chain.
+        let manifest_path = dir
+            .join("applications")
+            .join("appointments")
+            .join("module.toml");
+        let raw = std::fs::read_to_string(&manifest_path).expect("seeded manifest reads");
+        let marker = "name = \"availability\"";
+        let marker_end = raw.find(marker).expect("availability route exists") + marker.len();
+        let route_end = raw[marker_end..]
+            .find("[[routes]]")
+            .map(|offset| marker_end + offset)
+            .unwrap_or(raw.len());
+        let route_block = &raw[marker_end..route_end];
+        let updated = format!(
+            "{}{}{}",
+            &raw[..marker_end],
+            route_block.replacen("public = true", "", 1),
+            &raw[route_end..]
+        );
+        assert_ne!(updated, raw, "availability must have lost public = true");
+        std::fs::write(&manifest_path, updated).expect("manifest edit writes");
+        write_artifact(&dir);
 
         let reloader = RouteReloader::new(
             cell.clone(),
             state.clone(),
             graph.clone(),
             dir.clone(),
-            GraphSource::Fixed,
+            GraphSource::Root,
         );
         reloader
             .refresh()
-            .expect("a valid artifact and graph commit");
-        // The state cell now carries the ARTIFACT's plans (the only input
-        // registration reads — graph_routes' `cached_plan` path), so the
-        // rebuilt bundle is provably built from them.
-        {
+            .expect("a valid artifact, graph and manifest edit commit");
+        // The state cell now carries the artifact's plans for the edited
+        // manifest, including the newly-applied auth middleware.
+        let expected_chain = {
             let loaded = state.route_plans.read().unwrap();
             let loaded = loaded.as_ref().expect("plans swapped onto state");
-            let target = loaded
+            loaded
                 .iter()
                 .find(|p| p.path == "/api/v1/appointments/availability")
-                .expect("artifact plan present");
-            assert!(
-                matches!(target.chain.as_slice(), [eghil_registry::BuiltinMw::Auth]),
-                "the artifact's chain is what registration saw"
-            );
-        }
+                .expect("artifact plan present")
+                .chain
+                .clone()
+        };
+        assert!(
+            expected_chain
+                .iter()
+                .any(|mw| matches!(mw, eghil_registry::BuiltinMw::Auth)),
+            "the manifest-consistent artifact chain applies auth: {expected_chain:?}"
+        );
 
-        // New requests: the swapped bundle applies the artifact's stack —
-        // the auth middleware now gates the formerly-public route.
+        // New requests: the swapped bundle applies the new plan's stack —
+        // auth now gates the formerly-public route.
         let after = envelope_via(&cell, Method::GET, "/api/v1/appointments/availability").await;
         assert_eq!(after, auth_envelope(), "new requests observe the new plan");
         assert_ne!(after, before, "response changed with the plan");
@@ -594,12 +628,11 @@ mod tests {
     #[tokio::test]
     async fn stale_artifact_keeps_current_bundle_and_warns() {
         let (state, graph, dir) = fixture();
+        seed_workspace_manifests(&dir);
         let cell = new_bundle(build_graph_bundle(&state, &graph));
         let inflight = cell.read().unwrap().as_ref().clone();
 
-        write_artifact(&dir, &graph, |plans| {
-            plans.iter_mut().for_each(|p| p.chain.clear());
-        });
+        write_artifact(&dir);
         // Drift: a manifest change invalidates the pinned hash.
         let app_dir = dir.join("applications").join("probe");
         std::fs::create_dir_all(&app_dir).unwrap();
@@ -825,6 +858,7 @@ mod tests {
     #[tokio::test]
     async fn artifact_rewrite_swaps_without_a_config_edit() {
         let (state, graph, dir) = fixture();
+        seed_workspace_manifests(&dir);
         let cell = new_bundle(build_graph_bundle(&state, &graph));
         let reloader = RouteReloader::new(
             cell.clone(),
@@ -835,7 +869,7 @@ mod tests {
         );
         assert!(!reloader.artifact_changed(), "baseline is quiet");
 
-        write_artifact(&dir, &graph, |_| {});
+        write_artifact(&dir);
         assert!(
             reloader.artifact_changed(),
             "route:cache rewrite is its own trigger"

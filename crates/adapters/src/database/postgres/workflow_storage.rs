@@ -1061,7 +1061,7 @@ impl WorkflowExecutionLeaseStore for PgWorkflowStorage {
             let mut tx = self.pool.begin().await.map_err(pg_error)?;
             Self::set_tenant_context(&mut tx, &lease.scope).await?;
             let expiry: Option<i64> = sqlx::query_scalar(
-                "UPDATE platform_workflow_execution_leases SET lease_expires_at=clock_timestamp()+($1 * interval '1 millisecond'),updated_at=clock_timestamp()
+                "UPDATE platform_workflow_execution_leases SET lease_expires_at=GREATEST(lease_expires_at,clock_timestamp()+($1 * interval '1 millisecond')),updated_at=clock_timestamp()
                  WHERE scope_kind=$2 AND tenant_scope_id=$3 AND instance_id=$4 AND lease_id=$5 AND owner_id=$6
                    AND fence_generation=$7 AND lease_expires_at > clock_timestamp()
                    AND EXISTS (SELECT 1 FROM platform_workflow_instances i
@@ -2316,7 +2316,7 @@ impl TimerStore for PgWorkflowStorage {
                 return Err(WorkflowPortError::LeaseLost);
             }
             let expiry: Option<i64> = sqlx::query_scalar(
-                "UPDATE platform_workflow_timers SET lease_expires_at=clock_timestamp()+($1 * interval '1 millisecond')\n                 WHERE scope_kind=$2 AND tenant_scope_id=$3 AND timer_id=$4 AND instance_id=$5 AND status='claimed' AND lease_id=$6 AND owner_id=$7 AND fence_generation=$8 AND lease_expires_at>clock_timestamp()\n                 RETURNING floor(extract(epoch FROM lease_expires_at)*1000)::bigint",
+                "UPDATE platform_workflow_timers SET lease_expires_at=GREATEST(lease_expires_at,clock_timestamp()+($1 * interval '1 millisecond'))\n                 WHERE scope_kind=$2 AND tenant_scope_id=$3 AND timer_id=$4 AND instance_id=$5 AND status='claimed' AND lease_id=$6 AND owner_id=$7 AND fence_generation=$8 AND lease_expires_at>clock_timestamp()\n                 RETURNING floor(extract(epoch FROM lease_expires_at)*1000)::bigint",
             ).bind(ttl).bind(cols.kind).bind(cols.tenant_scope_id).bind(claim.timer.timer_id).bind(claim.timer.instance_id.0)
              .bind(claim.lease_id).bind(claim.owner_id.as_str()).bind(db_i64(claim.fence_generation.get(),"timer fence generation")?)
              .fetch_optional(&mut *tx).await.map_err(pg_error)?;

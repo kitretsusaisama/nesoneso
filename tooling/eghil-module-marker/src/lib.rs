@@ -20,8 +20,8 @@
 //! builds of byte-identical source produce different artifacts:
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p eghil-module-marker
-//! EGHIL_MODULE_MARKER=v2 cargo build --release --target wasm32-wasip1 -p eghil-module-marker
+//! mitts build --release --target wasm32-wasip1 -p eghil-module-marker
+//! EGHIL_MODULE_MARKER=v2 mitts build --release --target wasm32-wasip1 -p eghil-module-marker
 //! ```
 //!
 //! The correct target is `wasm32-wasip1`, not `wasm32-unknown-unknown`: the
@@ -164,6 +164,23 @@ fn read_input(ptr: i32, len: i32) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(from as *const u8, to - from) }
 }
 
+/// Escape a string for embedding in a JSON string literal.
+fn push_json_escaped(out: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+}
+
 /// Dispatch one operation: the marker's whole behaviour.
 ///
 /// The module takes no payload of its own — it reports the build marker, the
@@ -182,6 +199,12 @@ pub extern "C" fn eghil_call(op_ptr: i32, op_len: i32, in_ptr: i32, in_len: i32)
         return 0;
     };
     let received = read_input(in_ptr, in_len).len();
-    let body = format!(r#"{{"marker":"{MARKER}","operation":"{op}","received":{received}}}"#);
+    let mut body = String::from("{\"marker\":\"");
+    push_json_escaped(&mut body, MARKER);
+    body.push_str("\",\"operation\":\"");
+    push_json_escaped(&mut body, op);
+    body.push_str("\",\"received\":");
+    body.push_str(&received.to_string());
+    body.push('}');
     respond(&body)
 }

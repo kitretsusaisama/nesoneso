@@ -106,12 +106,52 @@ fn test_job_dead_letter_tracking() {
     let claimed = queue.claim_batch(1, Duration::seconds(30));
     assert_eq!(claimed.len(), 1);
 
-    // Fail permanently to dead letter
-    queue.dead_letter(job_id, "Max retries exceeded: 500 Internal Server Error", 3);
+    // Fail permanently to dead letter with the active lease token
+    queue
+        .dead_letter(
+            job_id,
+            claimed[0].lease_token,
+            "Max retries exceeded: 500 Internal Server Error",
+            3,
+        )
+        .expect("Fenced dead-letter with active lease must succeed");
 
     let dls = queue.dead_letters();
     assert_eq!(dls.len(), 1);
     assert_eq!(dls[0].job_id, job_id);
     assert_eq!(dls[0].attempts, 3);
     assert!(dls[0].failure_reason.contains("500 Internal Server Error"));
+}
+
+#[test]
+fn test_job_queue_reclaims_expired_lease_and_fences_dead_letter() {
+    let queue = JobQueue::new();
+    let tenant = TenantId::new();
+    let job = JobDefinition::new("stuck_job", tenant, json!({"n": 1}));
+    let job_id = job.id;
+    queue.push(job).unwrap();
+
+    let first = queue.claim_batch(1, Duration::seconds(-5));
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].attempts, 1);
+    let stale_token = first[0].lease_token;
+
+    // Expired lease is reclaimed with a fresh fencing token and attempt count.
+    let second = queue.claim_batch(1, Duration::seconds(60));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].job.id, job_id);
+    assert_ne!(second[0].lease_token, stale_token);
+    assert_eq!(second[0].attempts, 2);
+
+    // Stale worker cannot dead-letter or acknowledge the reclaimed job.
+    assert!(queue
+        .dead_letter(job_id, stale_token, "stale failure", 1)
+        .is_err());
+    assert!(queue.acknowledge(job_id, stale_token).is_err());
+    assert!(queue.dead_letters().is_empty());
+
+    queue
+        .dead_letter_fenced(job_id, second[0].lease_token, "fenced failure", 2)
+        .unwrap();
+    assert_eq!(queue.dead_letters().len(), 1);
 }

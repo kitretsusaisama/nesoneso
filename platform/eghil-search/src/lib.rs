@@ -113,7 +113,7 @@ pub struct HybridQuery {
 /// The port every engine implements (in-memory, pgvector, OpenSearch).
 pub trait SearchEngine: Send + Sync {
     fn index(&self, index: &Index, doc: SearchDocument) -> Result<(), AppError>;
-    fn delete(&self, index: &Index, id: &str) -> Result<(), AppError>;
+    fn delete(&self, index: &Index, tenant: TenantId, id: &str) -> Result<(), AppError>;
     fn search(&self, index: &Index, query: &SearchQuery) -> Result<SearchResult, AppError>;
     fn vector_search(&self, index: &Index, query: &VectorQuery) -> Result<SearchResult, AppError>;
     fn hybrid_search(&self, index: &Index, query: &HybridQuery) -> Result<SearchResult, AppError>;
@@ -125,8 +125,8 @@ pub trait SearchEngine: Send + Sync {
 /// tests stable.
 #[derive(Debug, Default)]
 pub struct InMemorySearchEngine {
-    /// index -> id -> document.
-    docs: Mutex<BTreeMap<Index, BTreeMap<String, SearchDocument>>>,
+    /// index -> (tenant, id) -> document.
+    docs: Mutex<BTreeMap<Index, BTreeMap<(TenantId, String), SearchDocument>>>,
 }
 
 impl InMemorySearchEngine {
@@ -213,20 +213,21 @@ impl SearchEngine for InMemorySearchEngine {
         if doc.id.is_empty() {
             return Err(AppError::validation("search document needs an id"));
         }
+        let key = (doc.tenant, doc.id.clone());
         self.docs
             .lock()
             .expect("search engine poisoned")
             .entry(index.clone())
             .or_default()
-            .insert(doc.id.clone(), doc);
+            .insert(key, doc);
         Ok(())
     }
 
-    fn delete(&self, index: &Index, id: &str) -> Result<(), AppError> {
+    fn delete(&self, index: &Index, tenant: TenantId, id: &str) -> Result<(), AppError> {
         let mut docs = self.docs.lock().expect("search engine poisoned");
         match docs.get_mut(index) {
             Some(bucket) => {
-                bucket.remove(id);
+                bucket.remove(&(tenant, id.to_string()));
                 Ok(())
             }
             None => Ok(()),
@@ -645,7 +646,48 @@ mod tests {
         engine
             .index(&index, doc("1", t, "acme", &[], vec![]))
             .unwrap();
-        engine.delete(&index, "1").unwrap();
+        engine.delete(&index, t, "1").unwrap();
         assert_eq!(engine.count(&index, t).unwrap(), 0);
+    }
+
+    #[test]
+    fn same_id_in_different_tenants_stays_isolated() {
+        let engine = InMemorySearchEngine::new();
+        let ours = tenant();
+        let theirs = tenant();
+        let index = Index("invoices".into());
+        engine
+            .index(&index, doc("shared-id", ours, "ours invoice", &[], vec![]))
+            .unwrap();
+        engine
+            .index(
+                &index,
+                doc("shared-id", theirs, "theirs invoice", &[], vec![]),
+            )
+            .unwrap();
+        assert_eq!(engine.count(&index, ours).unwrap(), 1);
+        assert_eq!(engine.count(&index, theirs).unwrap(), 1);
+
+        let ours_result = engine
+            .search(
+                &index,
+                &SearchQuery {
+                    tenant: ours,
+                    text: "invoice".into(),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(ours_result.total, 1);
+        assert_eq!(ours_result.hits[0].id, "shared-id");
+
+        engine.delete(&index, ours, "shared-id").unwrap();
+        assert_eq!(engine.count(&index, ours).unwrap(), 0);
+        assert_eq!(
+            engine.count(&index, theirs).unwrap(),
+            1,
+            "deleting our document must not delete the other tenant's"
+        );
     }
 }

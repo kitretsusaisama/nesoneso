@@ -9,7 +9,9 @@ use std::sync::Arc;
 use eghil_context::ExecutionContext;
 use eghil_execution::{BoxFuture, ExecutionPlan, ExecutionUnit, MutationRecord, OperationHandler};
 use eghil_foundation::{AppError, ExecutionProfileKind, OperationId, TenantId};
-use eghil_models::{FieldDef, FieldType, ModelDef, ModelStore, Record};
+use eghil_models::{
+    FieldDef, FieldFilter, FieldType, FilterOp, ListOpts, ModelDef, ModelStore, Record,
+};
 use eghil_module_sdk::{self, HostModelStore};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -56,6 +58,82 @@ fn require_tenant(ctx: &ExecutionContext) -> Result<TenantId, AppError> {
         .ok_or_else(|| AppError::denied("tenant required"))
 }
 
+/// Find the tenant-scoped counter row for `key`, if it exists.
+fn find_counter(
+    store: &HostModelStore,
+    tenant: TenantId,
+    key: &str,
+) -> Result<Option<Record>, AppError> {
+    let filters = vec![FieldFilter::Cmp {
+        field: "key".into(),
+        op: FilterOp::Eq,
+        value: serde_json::json!(key),
+    }];
+    let page = store.list(
+        &counter_model(),
+        Some(tenant),
+        &filters,
+        &ListOpts::default(),
+    )?;
+    Ok(page.items.into_iter().next())
+}
+
+/// Parse the row's `id` field, refusing a malformed stored row instead of
+/// silently addressing `Uuid::nil()`.
+fn row_id(row: &Record) -> Result<Uuid, AppError> {
+    row.get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::internal("counter row is missing its id"))?
+        .parse::<Uuid>()
+        .map_err(|_| AppError::internal("counter row id is not a uuid"))
+}
+
+fn new_counter_record(id: Uuid, tenant: TenantId, key: &str, value: i64) -> Record {
+    let mut record = Record::new();
+    record.insert("id".into(), serde_json::json!(id.to_string()));
+    record.insert(
+        "tenant_id".into(),
+        serde_json::json!(tenant.as_uuid().to_string()),
+    );
+    record.insert("key".into(), serde_json::json!(key));
+    record.insert("value".into(), serde_json::json!(value));
+    record
+}
+
+/// Update the counter value in place. A missing row is an error, not a silent
+/// drop: the row was just discovered, so `None` means a concurrent removal or
+/// a cross-tenant write.
+fn update_counter_value(
+    store: &HostModelStore,
+    tenant: TenantId,
+    id: Uuid,
+    value: i64,
+) -> Result<Record, AppError> {
+    let mut changes = Record::new();
+    changes.insert("value".into(), serde_json::json!(value));
+    store
+        .update(&counter_model(), id, Some(tenant), &changes)?
+        .ok_or_else(|| AppError::not_found("counter not found"))
+}
+
+/// Declare the change notification and treat a host refusal as a handler
+/// failure rather than a silent drop.
+fn notify_changed(key: &str, old_value: Value, new_value: i64) -> Result<(), AppError> {
+    if !eghil_module_sdk::record_notification(&json!({
+        "event": EVENT_CHANGED,
+        "payload": {
+            "key": key,
+            "old_value": old_value,
+            "new_value": new_value,
+        },
+    })) {
+        return Err(AppError::internal(
+            "the host refused the counter.changed notification this update produced",
+        ));
+    }
+    Ok(())
+}
+
 /// Get handler: read the current counter value.
 pub struct GetHandler {
     plan: ExecutionPlan,
@@ -65,7 +143,8 @@ pub struct GetHandler {
 impl GetHandler {
     pub fn new(store: Arc<HostModelStore>) -> Self {
         let mut plan =
-            ExecutionPlan::new(OperationId::from_static(OP_GET), ExecutionProfileKind::Read);
+            ExecutionPlan::new(OperationId::from_static(OP_GET), ExecutionProfileKind::Read)
+                .with_capability(OP_GET);
         plan.authorization.required = false;
         Self { plan, store }
     }
@@ -88,22 +167,8 @@ impl OperationHandler for GetHandler {
             if key.is_empty() {
                 return Err(AppError::validation("key is required"));
             }
-            let filters = vec![eghil_models::FieldFilter::Cmp {
-                field: "key".into(),
-                op: eghil_models::FilterOp::Eq,
-                value: serde_json::json!(key),
-            }];
-            let page = self.store.list(
-                &counter_model(),
-                Some(tenant),
-                &filters,
-                &eghil_models::ListOpts::default(),
-            )?;
-            let value = page
-                .items
-                .first()
-                .and_then(|r| r.get("value"))
-                .and_then(|v| v.as_i64())
+            let value = find_counter(self.store.as_ref(), tenant, &key)?
+                .and_then(|row| row.get("value").and_then(|v| v.as_i64()))
                 .unwrap_or(0);
             Ok(json!({ "key": key, "value": value }))
         })();
@@ -119,11 +184,11 @@ pub struct IncrementHandler {
 
 impl IncrementHandler {
     pub fn new(store: Arc<HostModelStore>) -> Self {
-        let mut plan = ExecutionPlan::new(
+        let plan = ExecutionPlan::new(
             OperationId::from_static(OP_INCREMENT),
             ExecutionProfileKind::Command,
-        );
-        plan.authorization.required = false;
+        )
+        .with_capability(OP_INCREMENT);
         Self { plan, store }
     }
 }
@@ -146,66 +211,34 @@ impl OperationHandler for IncrementHandler {
                 return Err(AppError::validation("key is required"));
             }
             let amount = int_field(&input, "amount");
-
-            let filters = vec![eghil_models::FieldFilter::Cmp {
-                field: "key".into(),
-                op: eghil_models::FilterOp::Eq,
-                value: serde_json::json!(key),
-            }];
-            let page = self.store.list(
-                &counter_model(),
-                Some(tenant),
-                &filters,
-                &eghil_models::ListOpts::default(),
-            )?;
-
-            let (current, id) = if let Some(row) = page.items.first() {
-                let current = row.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
-                let id = row
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                (current, id)
-            } else {
-                (0, Uuid::now_v7().to_string())
-            };
-
-            let new_value = current + amount;
-
-            // Delete old row if exists
-            if !id.is_empty() {
-                if let Ok(uuid) = Uuid::parse_str(&id) {
-                    let _ = self.store.delete(&counter_model(), uuid, Some(tenant));
+            let existing = find_counter(self.store.as_ref(), tenant, &key)?;
+            let (id, current, new_value) = match existing {
+                Some(row) => {
+                    let id = row_id(&row)?;
+                    let current = row.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let new_value = current + amount;
+                    update_counter_value(self.store.as_ref(), tenant, id, new_value)?;
+                    (id, current, new_value)
                 }
-            }
-
-            // Insert new row
-            let mut record = Record::new();
-            record.insert("id".into(), serde_json::json!(id));
-            record.insert(
-                "tenant_id".into(),
-                serde_json::json!(tenant.as_uuid().to_string()),
-            );
-            record.insert("key".into(), serde_json::json!(key));
-            record.insert("value".into(), serde_json::json!(new_value));
-            self.store.insert(&counter_model(), &record)?;
+                None => {
+                    let id = Uuid::now_v7();
+                    self.store.insert(
+                        &counter_model(),
+                        &new_counter_record(id, tenant, &key, amount),
+                    )?;
+                    (id, 0, amount)
+                }
+            };
 
             unit.record_mutation(MutationRecord {
                 resource_type: "counter".into(),
-                resource_id: Some(Uuid::parse_str(&id).unwrap_or(Uuid::nil())),
+                resource_id: Some(id),
                 resource_version: 1,
-                before: Some(serde_json::json!({"value": current})),
-                after: serde_json::json!({"value": new_value}),
+                before: Some(json!({ "value": current })),
+                after: json!({ "value": new_value }),
                 stream: None,
             });
-
-            eghil_module_sdk::record_notification(&json!({
-                "event": "counter.changed",
-                "key": key,
-                "old_value": current,
-                "new_value": new_value,
-            }));
+            notify_changed(&key, json!(current), new_value)?;
 
             Ok(json!({ "key": key, "value": new_value }))
         })();
@@ -221,11 +254,11 @@ pub struct DecrementHandler {
 
 impl DecrementHandler {
     pub fn new(store: Arc<HostModelStore>) -> Self {
-        let mut plan = ExecutionPlan::new(
+        let plan = ExecutionPlan::new(
             OperationId::from_static(OP_DECREMENT),
             ExecutionProfileKind::Command,
-        );
-        plan.authorization.required = false;
+        )
+        .with_capability(OP_DECREMENT);
         Self { plan, store }
     }
 }
@@ -248,64 +281,24 @@ impl OperationHandler for DecrementHandler {
                 return Err(AppError::validation("key is required"));
             }
             let amount = int_field(&input, "amount");
+            let row = find_counter(self.store.as_ref(), tenant, &key)?
+                .ok_or_else(|| AppError::not_found("counter not found"))?;
+            let id = row_id(&row)?;
+            let current = row.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
+            let new_value = current - amount;
+            update_counter_value(self.store.as_ref(), tenant, id, new_value)?;
 
-            let filters = vec![eghil_models::FieldFilter::Cmp {
-                field: "key".into(),
-                op: eghil_models::FilterOp::Eq,
-                value: serde_json::json!(key),
-            }];
-            let page = self.store.list(
-                &counter_model(),
-                Some(tenant),
-                &filters,
-                &eghil_models::ListOpts::default(),
-            )?;
+            unit.record_mutation(MutationRecord {
+                resource_type: "counter".into(),
+                resource_id: Some(id),
+                resource_version: 1,
+                before: Some(json!({ "value": current })),
+                after: json!({ "value": new_value }),
+                stream: None,
+            });
+            notify_changed(&key, json!(current), new_value)?;
 
-            if let Some(row) = page.items.first() {
-                let current = row.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
-                let id = row
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let new_value = current - amount;
-
-                if !id.is_empty() {
-                    if let Ok(uuid) = Uuid::parse_str(&id) {
-                        let _ = self.store.delete(&counter_model(), uuid, Some(tenant));
-                    }
-                }
-
-                let mut record = Record::new();
-                record.insert("id".into(), serde_json::json!(id));
-                record.insert(
-                    "tenant_id".into(),
-                    serde_json::json!(tenant.as_uuid().to_string()),
-                );
-                record.insert("key".into(), serde_json::json!(key));
-                record.insert("value".into(), serde_json::json!(new_value));
-                self.store.insert(&counter_model(), &record)?;
-
-                unit.record_mutation(MutationRecord {
-                    resource_type: "counter".into(),
-                    resource_id: Some(Uuid::parse_str(&id).unwrap_or(Uuid::nil())),
-                    resource_version: 1,
-                    before: Some(serde_json::json!({"value": current})),
-                    after: serde_json::json!({"value": new_value}),
-                    stream: None,
-                });
-
-                eghil_module_sdk::record_notification(&json!({
-                    "event": "counter.changed",
-                    "key": key,
-                    "old_value": current,
-                    "new_value": new_value,
-                }));
-
-                Ok(json!({ "key": key, "value": new_value }))
-            } else {
-                Err(AppError::not_found("counter not found"))
-            }
+            Ok(json!({ "key": key, "value": new_value }))
         })();
         Box::pin(async move { outcome })
     }
@@ -319,11 +312,11 @@ pub struct ResetHandler {
 
 impl ResetHandler {
     pub fn new(store: Arc<HostModelStore>) -> Self {
-        let mut plan = ExecutionPlan::new(
+        let plan = ExecutionPlan::new(
             OperationId::from_static(OP_RESET),
             ExecutionProfileKind::Command,
-        );
-        plan.authorization.required = false;
+        )
+        .with_capability(OP_RESET);
         Self { plan, store }
     }
 }
@@ -346,66 +339,37 @@ impl OperationHandler for ResetHandler {
                 return Err(AppError::validation("key is required"));
             }
 
-            let filters = vec![eghil_models::FieldFilter::Cmp {
-                field: "key".into(),
-                op: eghil_models::FilterOp::Eq,
-                value: serde_json::json!(key),
-            }];
-            let page = self.store.list(
-                &counter_model(),
-                Some(tenant),
-                &filters,
-                &eghil_models::ListOpts::default(),
-            )?;
-
-            if let Some(row) = page.items.first() {
-                let id = row
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let _ = self.store.delete(
-                    &counter_model(),
-                    Uuid::parse_str(&id).unwrap_or(Uuid::nil()),
-                    Some(tenant),
-                );
-
-                let mut record = Record::new();
-                record.insert("id".into(), serde_json::json!(id));
-                record.insert(
-                    "tenant_id".into(),
-                    serde_json::json!(tenant.as_uuid().to_string()),
-                );
-                record.insert("key".into(), serde_json::json!(key));
-                record.insert("value".into(), serde_json::json!(0));
-                self.store.insert(&counter_model(), &record)?;
-
-                unit.record_mutation(MutationRecord {
-                    resource_type: "counter".into(),
-                    resource_id: Some(Uuid::parse_str(&id).unwrap_or(Uuid::nil())),
-                    resource_version: 1,
-                    before: Some(serde_json::json!({"value": row.get("value")})),
-                    after: serde_json::json!({"value": 0}),
-                    stream: None,
-                });
-
-                eghil_module_sdk::record_notification(&json!({
-                    "event": "counter.changed",
-                    "key": key,
-                    "old_value": row.get("value"),
-                    "new_value": 0,
-                }));
-            } else {
-                let id = Uuid::now_v7();
-                let mut record = Record::new();
-                record.insert("id".into(), serde_json::json!(id.to_string()));
-                record.insert(
-                    "tenant_id".into(),
-                    serde_json::json!(tenant.as_uuid().to_string()),
-                );
-                record.insert("key".into(), serde_json::json!(key));
-                record.insert("value".into(), serde_json::json!(0));
-                self.store.insert(&counter_model(), &record)?;
+            match find_counter(self.store.as_ref(), tenant, &key)? {
+                Some(row) => {
+                    let id = row_id(&row)?;
+                    let current = row.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
+                    update_counter_value(self.store.as_ref(), tenant, id, 0)?;
+                    unit.record_mutation(MutationRecord {
+                        resource_type: "counter".into(),
+                        resource_id: Some(id),
+                        resource_version: 1,
+                        before: Some(json!({ "value": current })),
+                        after: json!({ "value": 0 }),
+                        stream: None,
+                    });
+                    notify_changed(&key, json!(current), 0)?;
+                }
+                None => {
+                    let id = Uuid::now_v7();
+                    self.store.insert(
+                        &counter_model(),
+                        &new_counter_record(id, tenant, &key, 0),
+                    )?;
+                    unit.record_mutation(MutationRecord {
+                        resource_type: "counter".into(),
+                        resource_id: Some(id),
+                        resource_version: 1,
+                        before: None,
+                        after: json!({ "value": 0 }),
+                        stream: None,
+                    });
+                    notify_changed(&key, Value::Null, 0)?;
+                }
             }
 
             Ok(json!({ "key": key, "value": 0 }))
@@ -426,7 +390,7 @@ fn build_handlers() -> Vec<Arc<dyn OperationHandler>> {
 }
 
 /// The manifest this guest declares.
-const MANIFEST_JSON: &str = r#"{"module":{"name":"counter","version":"0.1.0","maturity":"L0","plane":"tenant","description":"Counter module: increment, decrement, get with storage and notifications","api":1,"envelope_context":true},"capabilities":{"decrement":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key","amount"]},"get":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["key"]},"increment":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key","amount"]},"reset":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key"]}},"dependencies":{"contracts":[]},"routes":[{"method":"GET","path":"/api/v1/counter","operation":"get","capability":"get","name":"get","public":true},{"method":"POST","path":"/api/v1/counter/increment","operation":"increment","capability":"increment","name":"increment"},{"method":"POST","path":"/api/v1/counter/decrement","operation":"decrement","capability":"decrement","name":"decrement"},{"method":"POST","path":"/api/v1/counter/reset","operation":"reset","capability":"reset","name":"reset"}],"events":[{"name":"counter.changed","stream":"data"}],"workflows":[],"validation":[],"route_groups":[],"console_commands":[],"channels":[],"url":{"defaults":{}},"config":null,"budget":{"max_memory_mb":null,"max_fuel":null,"max_concurrency":null,"execution_timeout_ms":null}}"#;
+const MANIFEST_JSON: &str = r#"{"module":{"name":"counter","version":"0.1.0","maturity":"L0","plane":"tenant","description":"Counter module: increment, decrement, get with storage and notifications","api":1},"capabilities":{"decrement":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key","amount"]},"get":{"profile":"READ","delta":"required","audit":"required","idempotency":"required","inputs":["key"]},"increment":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key","amount"]},"reset":{"profile":"COMMAND","delta":"required","audit":"required","idempotency":"required","inputs":["key"]}},"dependencies":{"contracts":[]},"routes":[{"method":"GET","path":"/api/v1/counter","operation":"get","capability":"get","name":"get","public":true},{"method":"POST","path":"/api/v1/counter/increment","operation":"increment","capability":"increment","name":"increment"},{"method":"POST","path":"/api/v1/counter/decrement","operation":"decrement","capability":"decrement","name":"decrement"},{"method":"POST","path":"/api/v1/counter/reset","operation":"reset","capability":"reset","name":"reset"}],"events":[{"name":"counter.changed","stream":"data"}],"workflows":[],"validation":[],"route_groups":[],"console_commands":[],"channels":[],"url":{"defaults":{}},"config":null,"budget":{"max_memory_mb":null,"max_fuel":null,"max_concurrency":null,"execution_timeout_ms":null},"envelope_context":true}"#;
 
 eghil_module_sdk::guest_entry! {
     manifest: MANIFEST_JSON,
@@ -441,24 +405,50 @@ mod tests {
     fn get_handler_plan() {
         let h = GetHandler::new(Arc::new(HostModelStore::new()));
         assert_eq!(h.plan.operation.as_str(), "counter.get");
+        assert_eq!(h.plan.authorization.capability.as_deref(), Some(OP_GET));
+        assert!(
+            !h.plan.authorization.required,
+            "the public get route stays relaxed"
+        );
     }
 
     #[test]
     fn increment_handler_plan() {
         let h = IncrementHandler::new(Arc::new(HostModelStore::new()));
         assert_eq!(h.plan.operation.as_str(), "counter.increment");
+        assert_eq!(
+            h.plan.authorization.capability.as_deref(),
+            Some(OP_INCREMENT)
+        );
+        assert!(
+            h.plan.authorization.required,
+            "non-public commands must require authorization"
+        );
     }
 
     #[test]
     fn decrement_handler_plan() {
         let h = DecrementHandler::new(Arc::new(HostModelStore::new()));
         assert_eq!(h.plan.operation.as_str(), "counter.decrement");
+        assert_eq!(
+            h.plan.authorization.capability.as_deref(),
+            Some(OP_DECREMENT)
+        );
+        assert!(
+            h.plan.authorization.required,
+            "non-public commands must require authorization"
+        );
     }
 
     #[test]
     fn reset_handler_plan() {
         let h = ResetHandler::new(Arc::new(HostModelStore::new()));
         assert_eq!(h.plan.operation.as_str(), "counter.reset");
+        assert_eq!(h.plan.authorization.capability.as_deref(), Some(OP_RESET));
+        assert!(
+            h.plan.authorization.required,
+            "non-public commands must require authorization"
+        );
     }
 
     #[test]
@@ -473,6 +463,24 @@ mod tests {
         assert_eq!(v["module"]["name"], "counter");
         assert_eq!(v["module"]["version"], "0.1.0");
         assert_eq!(v["capabilities"].as_object().unwrap().len(), 4);
+        assert_eq!(v["envelope_context"], true);
+        assert!(
+            v["module"].get("envelope_context").is_none(),
+            "envelope_context is top-level host review state, not module header"
+        );
+    }
+
+    #[test]
+    fn declared_manifest_matches_the_sidecar() {
+        let sidecar = eghil_registry::ModuleManifest::from_toml(include_str!("../module.toml"))
+            .expect("sidecar parses");
+        let declared = eghil_registry::ModuleManifest::from_json(MANIFEST_JSON)
+            .expect("manifest parses");
+        assert_eq!(
+            serde_json::to_value(&sidecar).unwrap(),
+            serde_json::to_value(&declared).unwrap(),
+            "guest manifest drifted from the reviewed sidecar"
+        );
     }
 
     #[test]

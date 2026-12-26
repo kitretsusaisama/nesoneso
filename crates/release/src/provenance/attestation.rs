@@ -42,7 +42,7 @@ impl AttestationVerifier {
         if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("source revision must be a full 40- or 64-character hex commit".into());
         }
-        for required in ["os", "architecture", "target", "rustc", "cargo"] {
+        for required in ["os", "architecture", "target", "rustc"] {
             if statement
                 .predicate
                 .build_environment
@@ -51,6 +51,16 @@ impl AttestationVerifier {
             {
                 return Err(format!("build environment is missing {required}"));
             }
+        }
+        let has_toolchain = ["cargo", "mitts"].iter().any(|key| {
+            statement
+                .predicate
+                .build_environment
+                .get(*key)
+                .is_some_and(|v| !v.trim().is_empty())
+        });
+        if !has_toolchain {
+            return Err("build environment is missing cargo or mitts toolchain entry".into());
         }
         if statement.predicate.build_steps.is_empty()
             || statement
