@@ -16,41 +16,55 @@
 
 pub mod admin;
 pub mod audit;
+pub mod compliance;
 pub mod config;
+pub mod console;
+pub mod enterprise;
 pub mod error;
+pub mod extensions;
 pub mod flow;
 pub mod jwt;
 pub mod mfa;
 pub mod mfa_service;
 pub mod notifier;
 pub mod oidc;
+pub mod password_policy;
 pub mod provider;
 pub mod risk;
 pub mod routes;
 pub mod saml;
 pub mod scim;
 pub mod service;
+pub mod sharding;
 pub mod store;
 pub mod xml;
 
 pub use admin::{OrganizationView, RoleView, SessionFamilyView, SubscriptionView};
 pub use audit::{AuthAuditEvent, AuthAuditSink, InMemoryAuditSink, TracingAuditSink};
 pub use config::AuthConfig;
+pub use enterprise::{AbacPolicy, PolicyCondition, TenantSettings, TenantView};
 pub use error::{
     error_json, invalid_credentials, invalid_token, locked, rate_limited, status_for,
     AUTH_ACCOUNT_LOCKED, AUTH_RATE_LIMITED,
 };
+pub use extensions::{eval_expression, eval_simple, hmac_sha256_hex};
 pub use jwt::{JwtAudience, JwtClaims, JwtEngine};
 pub use mfa_service::{
     PasskeyDescriptor, PasskeyLoginOptions, PasskeyRegistrationOptions, PasskeyView, TotpConfirm,
     TotpSetup,
 };
-pub use notifier::{AuthNotifier, MemoryNotifier, OutboundMessage, TracingNotifier};
+pub use notifier::{
+    AuthNotifier, ChannelNotifier, CircuitBreaker, CircuitBreakerConfig, CircuitBreakerNotifier,
+    HttpEmailProvider, HttpProviderConfig, HttpSmsProvider, MemoryNotifier, OutboundMessage,
+    TracingNotifier,
+};
 pub use oidc::{verify_external_jwt, AuthorizeRequest, OidcClientView, TokenRequest};
+pub use password_policy::PasswordPolicy;
 pub use provider::{AuthProvider, AUTH_SERVICE_NAME};
 pub use risk::{LoginHistoryEntry, RiskAssessment, RiskContext, RiskEngine, RiskFactor, RiskLevel};
 pub use service::{
     AuthComponents, AuthService, IssuedTokens, LoginOutcome, OtpRequestOutcome, OtpVerifyOutcome,
     PasswordResetRequestOutcome, RefreshedTokens, RegisterOutcome, RequestMeta, UserView,
 };
+pub use sharding::{ShardConfig, ShardManager};
 pub use store::{AuthRecord, AuthStore, InMemoryAuthStore};

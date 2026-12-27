@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::audit::AuthAuditEvent;
 use crate::error::invalid_token;
 use crate::mfa::{constant_time_eq, sha256_hex};
-use crate::oidc::validate_external_url;
+use crate::oidc::{append_query, validate_external_url};
 use crate::service::{
     AuthService, LoginOutcome, RequestMeta, KIND_FEDERATED_IDENTITY, KIND_PROFILE,
     KIND_SAML_REPLAY, KIND_SAML_REQUEST, KIND_SSO_CONNECTION,
@@ -71,6 +71,13 @@ impl AuthService {
     fn acs_url(&self) -> String {
         format!(
             "{}/auth/saml/acs",
+            self.config().base_url.trim_end_matches('/')
+        )
+    }
+
+    fn slo_url(&self) -> String {
+        format!(
+            "{}/auth/saml/slo",
             self.config().base_url.trim_end_matches('/')
         )
     }
@@ -143,6 +150,7 @@ impl AuthService {
         }
         let entity_id = xml_escape(&self.sp_entity_id());
         let acs = xml_escape(&self.acs_url());
+        let slo = xml_escape(&self.slo_url());
         let name = xml_escape(&self.config().rp_name);
         Ok(format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -151,6 +159,7 @@ impl AuthService {
     <md:KeyDescriptor use="signing"/>
     <md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat>
     <md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="{acs}" index="1" isDefault="true"/>
+    <md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="{slo}"/>
   </md:SPSSODescriptor>
   <md:Organization>
     <md:OrganizationName xml:lang="en">{name}</md:OrganizationName>
@@ -316,43 +325,79 @@ impl AuthService {
         if assertion_issuer.is_empty() {
             return Err(invalid_token());
         }
-        let request_id = in_response_to.as_deref().ok_or_else(invalid_token)?;
-        let request_record = self
-            .store()
-            .get(KIND_SAML_REQUEST, request_id)?
-            .ok_or_else(invalid_token)?;
-        if request_record.expired(now)
-            || request_record
+        let idp_initiated = in_response_to.is_none();
+        let request_id = in_response_to.as_deref();
+        let (connection_id, tenant, connection) = if let Some(request_id) = request_id {
+            let request_record = self
+                .store()
+                .get(KIND_SAML_REQUEST, request_id)?
+                .ok_or_else(invalid_token)?;
+            if request_record.expired(now)
+                || request_record
+                    .data
+                    .get("consumed_at")
+                    .is_some_and(|value| !value.is_null())
+                || request_record.data.get("purpose").and_then(Value::as_str) == Some("logout")
+            {
+                return Err(invalid_token());
+            }
+            let connection_id = request_record
                 .data
-                .get("consumed_at")
-                .is_some_and(|value| !value.is_null())
-        {
-            return Err(invalid_token());
-        }
-        let connection_id = request_record
-            .data
-            .get("connection_id")
-            .and_then(Value::as_str)
-            .ok_or_else(invalid_token)?
-            .to_string();
-        let tenant: TenantId = serde_json::from_value(
-            request_record
-                .data
-                .get("tenant_id")
-                .cloned()
-                .ok_or_else(invalid_token)?,
-        )
-        .map_err(|_| invalid_token())?;
-        let connection = self
-            .store()
-            .get(KIND_SSO_CONNECTION, &connection_id)?
-            .ok_or_else(invalid_token)?;
-        if connection.tenant_id != Some(tenant)
-            || connection.data.get("protocol").and_then(Value::as_str) != Some("saml")
-            || connection.data.get("enabled").and_then(Value::as_bool) != Some(true)
-        {
-            return Err(invalid_token());
-        }
+                .get("connection_id")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_token)?
+                .to_string();
+            let tenant: TenantId = serde_json::from_value(
+                request_record
+                    .data
+                    .get("tenant_id")
+                    .cloned()
+                    .ok_or_else(invalid_token)?,
+            )
+            .map_err(|_| invalid_token())?;
+            let connection = self
+                .store()
+                .get(KIND_SSO_CONNECTION, &connection_id)?
+                .ok_or_else(invalid_token)?;
+            if connection.tenant_id != Some(tenant)
+                || connection.data.get("protocol").and_then(Value::as_str) != Some("saml")
+                || connection.data.get("enabled").and_then(Value::as_bool) != Some(true)
+            {
+                return Err(invalid_token());
+            }
+            (connection_id, tenant, connection)
+        } else {
+            // IdP-initiated SSO: resolve the connection by issuer, and only
+            // when that connection explicitly opts in.
+            if response_issuer != assertion_issuer {
+                return Err(invalid_token());
+            }
+            let connection = self
+                .store()
+                .list(KIND_SSO_CONNECTION, None, None)?
+                .into_iter()
+                .find(|record| {
+                    record.data.get("protocol").and_then(Value::as_str) == Some("saml")
+                        && record.data.get("enabled").and_then(Value::as_bool) == Some(true)
+                        && record.data.get("idp_entity_id").and_then(Value::as_str)
+                            == Some(response_issuer.as_str())
+                        && record
+                            .data
+                            .get("allow_idp_initiated")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                })
+                .ok_or_else(invalid_token)?;
+            let tenant: TenantId = serde_json::from_value(
+                connection
+                    .data
+                    .get("tenant_id")
+                    .cloned()
+                    .ok_or_else(invalid_token)?,
+            )
+            .map_err(|_| invalid_token())?;
+            (connection.key.clone(), tenant, connection)
+        };
         let idp_entity_id = connection
             .data
             .get("idp_entity_id")
@@ -434,9 +479,12 @@ impl AuthService {
                 let recipient_ok = doc
                     .attr(data, "Recipient")
                     .is_none_or(|recipient| recipient == self.acs_url());
-                let response_to_ok = doc
-                    .attr(data, "InResponseTo")
-                    .is_none_or(|value| value == request_id);
+                let response_to_ok = if idp_initiated {
+                    doc.attr(data, "InResponseTo").is_none()
+                } else {
+                    doc.attr(data, "InResponseTo")
+                        .is_none_or(|value| Some(value) == request_id)
+                };
                 let expiry_ok = match doc.attr(data, "NotOnOrAfter") {
                     Some(value) => {
                         let deadline = parse_saml_time(Some(value))?;
@@ -474,21 +522,23 @@ impl AuthService {
                 return Err(invalid_token());
             }
         }
-        // Consume the request atomically.
-        self.store()
-            .update_with(KIND_SAML_REQUEST, request_id, &mut |row| {
-                if row
-                    .data
-                    .get("consumed_at")
-                    .is_some_and(|value| !value.is_null())
-                    || row.expired(now)
-                {
-                    return Err(invalid_token());
-                }
-                row.data["consumed_at"] = json!(now.unix_timestamp());
-                Ok(())
-            })
-            .map_err(|_| invalid_token())?;
+        // Consume the request atomically when this was SP-initiated.
+        if let Some(request_id) = request_id {
+            self.store()
+                .update_with(KIND_SAML_REQUEST, request_id, &mut |row| {
+                    if row
+                        .data
+                        .get("consumed_at")
+                        .is_some_and(|value| !value.is_null())
+                        || row.expired(now)
+                    {
+                        return Err(invalid_token());
+                    }
+                    row.data["consumed_at"] = json!(now.unix_timestamp());
+                    Ok(())
+                })
+                .map_err(|_| invalid_token())?;
+        }
 
         // Attribute extraction.
         let mut attrs = std::collections::BTreeMap::new();
@@ -565,7 +615,7 @@ impl AuthService {
             AuthAuditEvent::new("auth.sso.saml_login", true)
                 .principal(principal.id)
                 .tenant(tenant)
-                .meta(json!({ "connection_id": connection_id, "assertion_id": assertion_id })),
+                .meta(json!({ "connection_id": connection_id, "assertion_id": assertion_id, "idp_initiated": idp_initiated })),
         );
         Ok(LoginOutcome {
             user: self.user_view(&fresh, Some(tenant)),
@@ -658,6 +708,312 @@ impl AuthService {
             .by_id(principal.id)?
             .ok_or_else(invalid_token)
     }
+
+    fn find_saml_connection_by_issuer(&self, issuer: &str) -> Result<Option<AuthRecord>, AppError> {
+        Ok(self
+            .store()
+            .list(KIND_SSO_CONNECTION, None, None)?
+            .into_iter()
+            .find(|record| {
+                record.data.get("protocol").and_then(Value::as_str) == Some("saml")
+                    && record.data.get("enabled").and_then(Value::as_bool) == Some(true)
+                    && record.data.get("idp_entity_id").and_then(Value::as_str) == Some(issuer)
+            }))
+    }
+
+    /// Build a signed-SP-initiated SAML LogoutRequest for `name_id`.
+    pub fn saml_logout_start(
+        &self,
+        tenant: TenantId,
+        connection_id: Option<&str>,
+        name_id: &str,
+        relay_state: Option<&str>,
+        principal_id: Option<PrincipalId>,
+    ) -> Result<Value, AppError> {
+        let connection = self.find_saml_connection(tenant, connection_id)?;
+        let name_id = name_id.trim();
+        if name_id.is_empty() || name_id.len() > 512 || name_id.chars().any(char::is_control) {
+            return Err(AppError::validation("name_id is required"));
+        }
+        if relay_state
+            .is_some_and(|state| state.len() > 1024 || state.chars().any(char::is_control))
+        {
+            return Err(AppError::validation("relay_state is invalid"));
+        }
+        let sso_url = connection
+            .data
+            .get("sso_url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::validation("saml connection missing sso_url"))?;
+        validate_external_url(sso_url)?;
+        let now = self.now();
+        let id = format!("_logout_{}", Uuid::now_v7());
+        let issue_instant = now
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| AppError::internal("IssueInstant formatting failed"))?;
+        let logout_request = format!(
+            r#"<samlp:LogoutRequest xmlns:samlp="{NS_SAMLP}" xmlns:saml="{NS_SAML}" ID="{id}" Version="2.0" IssueInstant="{issue_instant}" Destination="{}"><saml:Issuer>{}</saml:Issuer><saml:NameID>{}</saml:NameID></samlp:LogoutRequest>"#,
+            xml_escape(sso_url),
+            xml_escape(&self.sp_entity_id()),
+            xml_escape(name_id),
+        );
+        let encoded = B64STD.encode(logout_request.as_bytes());
+        let mut record = AuthRecord::new(
+            KIND_SAML_REQUEST,
+            id.clone(),
+            json!({
+                "connection_id": connection.key,
+                "tenant_id": tenant,
+                "purpose": "logout",
+                "principal_id": principal_id,
+                "name_id": name_id,
+                "relay_state": relay_state,
+                "consumed_at": Value::Null,
+            }),
+            now,
+        )
+        .tenant(tenant)
+        .expires(now + Duration::minutes(10));
+        if let Some(principal_id) = principal_id {
+            record = record.principal(principal_id);
+        }
+        self.store().insert(record)?;
+        self.record_audit(
+            AuthAuditEvent::new("auth.sso.saml_logout_started", true)
+                .tenant(tenant)
+                .meta(json!({ "connection_id": connection.key, "request_id": id })),
+        );
+        let relay_state = relay_state.unwrap_or("");
+        let html = format!(
+            "<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"SAMLRequest\" value=\"{}\"/><input type=\"hidden\" name=\"RelayState\" value=\"{}\"/><noscript><button type=\"submit\">Continue</button></noscript></form>",
+            xml_escape(slo_url_endpoint(sso_url)),
+            xml_escape(&encoded),
+            xml_escape(relay_state)
+        );
+        Ok(json!({
+            "id": id,
+            "url": sso_url,
+            "slo_url": self.slo_url(),
+            "saml_request": encoded,
+            "relay_state": relay_state,
+            "html": html,
+        }))
+    }
+
+    /// Single Logout endpoint logic: validates `LogoutRequest`/`LogoutResponse`
+    /// XMLDSig against the pinned IdP certificate, enforces issuer/replay rules,
+    /// revokes sessions and returns a response payload.
+    pub fn saml_slo(
+        &self,
+        saml_message_b64: &str,
+        relay_state: Option<&str>,
+    ) -> Result<Value, AppError> {
+        if saml_message_b64.is_empty() || saml_message_b64.len() > 1024 * 1024 {
+            return Err(invalid_token());
+        }
+        let raw = B64STD
+            .decode(saml_message_b64.trim())
+            .map_err(|_| invalid_token())?;
+        let doc = xml::parse_bytes(&raw).map_err(|_| invalid_token())?;
+        let root_local = doc.node(doc.root).local.clone();
+        if root_local != "LogoutRequest" && root_local != "LogoutResponse" {
+            return Err(invalid_token());
+        }
+        let is_request = root_local == "LogoutRequest";
+        let message_id = doc
+            .attr(doc.root, "ID")
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .ok_or_else(invalid_token)?
+            .to_string();
+        if let Some(destination) = doc.attr(doc.root, "Destination") {
+            if destination != self.slo_url() {
+                return Err(invalid_token());
+            }
+        }
+        let issuer = doc
+            .first_child(doc.root, "Issuer")
+            .map(|node| doc.trimmed_text(node))
+            .unwrap_or_default();
+        if issuer.is_empty() {
+            return Err(invalid_token());
+        }
+        let connection = self
+            .find_saml_connection_by_issuer(&issuer)?
+            .ok_or_else(invalid_token)?;
+        let tenant: TenantId = serde_json::from_value(
+            connection
+                .data
+                .get("tenant_id")
+                .cloned()
+                .ok_or_else(invalid_token)?,
+        )
+        .map_err(|_| invalid_token())?;
+        let cert_b64 = connection
+            .data
+            .get("idp_certificate")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid_token)?;
+        let trusted_cert = parse_certificate(&decode_certificate(cert_b64)?)?;
+        let signature_nodes: Vec<usize> = doc
+            .descendants(doc.root)
+            .into_iter()
+            .filter(|node| doc.node(*node).local == "Signature")
+            .collect();
+        let mut covered = false;
+        for signature_node in &signature_nodes {
+            let (referenced, _) = verify_signature(&doc, *signature_node, &trusted_cert)?;
+            if referenced == doc.root {
+                covered = true;
+            }
+        }
+        let now = self.now();
+        if is_request {
+            if !covered {
+                return Err(invalid_token());
+            }
+            let replay_key = sha256_hex(&format!("saml:logout:{message_id}"));
+            let replay_record = AuthRecord::new(
+                KIND_SAML_REPLAY,
+                replay_key.clone(),
+                json!({ "logout_request_id": message_id }),
+                now,
+            )
+            .tenant(tenant)
+            .expires(now + Duration::minutes(10));
+            if self.store().insert(replay_record).is_err() {
+                return Err(invalid_token());
+            }
+            let name_id = doc
+                .descendants(doc.root)
+                .into_iter()
+                .find(|node| doc.node(*node).local == "NameID")
+                .map(|node| doc.trimmed_text(node))
+                .unwrap_or_default();
+            if name_id.is_empty() || name_id.len() > 512 {
+                return Err(invalid_token());
+            }
+            let fed_key = format!("{}:{}", connection.key, sha256_hex(&name_id));
+            let mut revoked_principal: Option<PrincipalId> = None;
+            if let Some(mapping) = self.store().get(KIND_FEDERATED_IDENTITY, &fed_key)? {
+                if let Some(principal_id) = mapping
+                    .data
+                    .get("principal_id")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value::<PrincipalId>(value).ok())
+                {
+                    self.logout_all(principal_id)?;
+                    revoked_principal = Some(principal_id);
+                }
+            }
+            self.record_audit(
+                AuthAuditEvent::new("auth.sso.saml_logout", true)
+                    .tenant(tenant)
+                    .meta(json!({
+                        "connection_id": connection.key,
+                        "logout_request_id": message_id,
+                        "principal_revoked": revoked_principal.is_some(),
+                    })),
+            );
+            let issue_instant = now
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|_| AppError::internal("IssueInstant formatting failed"))?;
+            let response_id = format!("_logout_resp_{}", Uuid::now_v7());
+            let response_xml = format!(
+                r#"<samlp:LogoutResponse xmlns:samlp="{NS_SAMLP}" xmlns:saml="{NS_SAML}" ID="{response_id}" Version="2.0" IssueInstant="{issue_instant}" Destination="{}" InResponseTo="{message_id}"><saml:Issuer>{}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{STATUS_SUCCESS}"/></samlp:Status></samlp:LogoutResponse>"#,
+                xml_escape(
+                    connection
+                        .data
+                        .get("sso_url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                ),
+                xml_escape(&self.sp_entity_id()),
+            );
+            let encoded = B64STD.encode(response_xml.as_bytes());
+            return Ok(json!({
+                "logged_out": true,
+                "idp_initiated": true,
+                "principal_id": revoked_principal,
+                "logout_response": encoded,
+                "xml": response_xml,
+                "relay_state": relay_state,
+                "redirect_url": append_query(
+                    "/auth/saml/slo",
+                    "SAMLResponse",
+                    &encoded,
+                ),
+            }));
+        }
+        // LogoutResponse: verify signature when present; otherwise require a
+        // matching SP-initiated logout request id.
+        let in_response_to = doc
+            .attr(doc.root, "InResponseTo")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(invalid_token)?;
+        let request_record = self
+            .store()
+            .get(KIND_SAML_REQUEST, in_response_to)?
+            .filter(|record| record.data.get("purpose").and_then(Value::as_str) == Some("logout"))
+            .ok_or_else(invalid_token)?;
+        if request_record.tenant_id != Some(tenant)
+            || request_record
+                .data
+                .get("connection_id")
+                .and_then(Value::as_str)
+                != Some(connection.key.as_str())
+            || request_record.expired(now)
+            || request_record
+                .data
+                .get("consumed_at")
+                .is_some_and(|value| !value.is_null())
+        {
+            return Err(invalid_token());
+        }
+        if !signature_nodes.is_empty() && !covered {
+            return Err(invalid_token());
+        }
+        self.store()
+            .update_with(KIND_SAML_REQUEST, in_response_to, &mut |row| {
+                if row
+                    .data
+                    .get("consumed_at")
+                    .is_some_and(|value| !value.is_null())
+                {
+                    return Err(invalid_token());
+                }
+                row.data["consumed_at"] = json!(now.unix_timestamp());
+                Ok(())
+            })
+            .map_err(|_| invalid_token())?;
+        let principal_id: Option<PrincipalId> = request_record
+            .data
+            .get("principal_id")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<PrincipalId>(value).ok());
+        if let Some(principal_id) = principal_id {
+            self.logout_all(principal_id)?;
+        }
+        self.record_audit(
+            AuthAuditEvent::new("auth.sso.saml_logout", true)
+                .tenant(tenant)
+                .meta(json!({
+                    "connection_id": connection.key,
+                    "logout_request_id": in_response_to,
+                    "principal_revoked": principal_id.is_some(),
+                })),
+        );
+        Ok(json!({
+            "logged_out": true,
+            "idp_initiated": false,
+            "principal_id": principal_id,
+            "in_response_to": in_response_to,
+            "relay_state": relay_state,
+        }))
+    }
+}
+
+fn slo_url_endpoint(sso_url: &str) -> &str {
+    sso_url
 }
 
 fn descendants_named(doc: &Document, root: usize, local: &str) -> Vec<usize> {
@@ -1181,6 +1537,27 @@ mod tests {
         idp_entity: &str,
         email: &str,
     ) -> String {
+        signed_response_xml_with(
+            pair,
+            cert_der,
+            Some(request_id),
+            sp_entity,
+            acs,
+            idp_entity,
+            email,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn signed_response_xml_with(
+        pair: &EcdsaKeyPair,
+        cert_der: &[u8],
+        request_id: Option<&str>,
+        sp_entity: &str,
+        acs: &str,
+        idp_entity: &str,
+        email: &str,
+    ) -> String {
         let b64std = base64::engine::general_purpose::STANDARD;
         let now = OffsetDateTime::now_utc();
         let fmt = |at: OffsetDateTime| {
@@ -1191,8 +1568,12 @@ mod tests {
         let not_on_or_after = fmt(now + Duration::seconds(300));
         let issue_instant = fmt(now);
         let cert_b64 = b64std.encode(cert_der);
+        let response_in_response_to = request_id
+            .map(|id| format!(" InResponseTo=\"{id}\""))
+            .unwrap_or_default();
+        let confirm_in_response_to = response_in_response_to.clone();
         let template = format!(
-            r##"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp1" Version="2.0" IssueInstant="{issue_instant}" Destination="{acs}" InResponseTo="{request_id}"><saml:Issuer>{idp_entity}</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion ID="_assert1" Version="2.0" IssueInstant="{issue_instant}"><saml:Issuer>{idp_entity}</saml:Issuer><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"/><ds:Reference URI="#_assert1"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>DIGEST_PLACEHOLDER</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>SIGNATURE_PLACEHOLDER</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{cert_b64}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="{not_on_or_after}" Recipient="{acs}" InResponseTo="{request_id}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{not_before}" NotOnOrAfter="{not_on_or_after}"><saml:AudienceRestriction><saml:Audience>{sp_entity}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>{email}</saml:AttributeValue></saml:Attribute><saml:Attribute Name="displayName"><saml:AttributeValue>SAML Example</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion></samlp:Response>"##
+            r##"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp1" Version="2.0" IssueInstant="{issue_instant}" Destination="{acs}"{response_in_response_to}><saml:Issuer>{idp_entity}</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion ID="_assert1" Version="2.0" IssueInstant="{issue_instant}"><saml:Issuer>{idp_entity}</saml:Issuer><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"/><ds:Reference URI="#_assert1"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>DIGEST_PLACEHOLDER</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>SIGNATURE_PLACEHOLDER</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{cert_b64}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="{not_on_or_after}" Recipient="{acs}"{confirm_in_response_to}/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{not_before}" NotOnOrAfter="{not_on_or_after}"><saml:AudienceRestriction><saml:Audience>{sp_entity}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>{email}</saml:AttributeValue></saml:Attribute><saml:Attribute Name="displayName"><saml:AttributeValue>SAML Example</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion></samlp:Response>"##
         );
         let doc = crate::xml::parse(&template).expect("template parses");
         let assertion = doc.find_by_id_attr("_assert1").expect("assertion id");
@@ -1310,5 +1691,94 @@ mod tests {
         let unsigned = format!("{}{}", &xml3[..sig_start], &xml3[sig_end..]);
         let unsigned_b64 = base64::engine::general_purpose::STANDARD.encode(unsigned.as_bytes());
         assert!(svc.saml_acs(&unsigned_b64, None, &meta).is_err());
+    }
+    #[test]
+    fn idp_initiated_sso_respects_connection_flag_and_slo_revokes_sessions() {
+        let (svc, _) = service();
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let cert = fake_cert_with_ec_key(pair.public_key().as_ref());
+        let cert_b64 = base64::engine::general_purpose::STANDARD.encode(&cert);
+        let tenant = TenantId::new();
+        let idp_entity = "https://idp-idp-initiated.example.test";
+        // Connection without allow_idp_initiated must reject unsolicited responses.
+        let created = svc
+            .create_saml_connection(
+                tenant,
+                "Closed IdP",
+                idp_entity,
+                "https://idp-idp-initiated.example.test/sso",
+                &cert_b64,
+                false,
+            )
+            .unwrap();
+        let connection_id = created["id"].as_str().unwrap().to_string();
+        let xml = signed_response_xml_with(
+            &pair,
+            &cert,
+            None,
+            "https://sp.example.test/auth/saml/metadata",
+            "https://sp.example.test/auth/saml/acs",
+            idp_entity,
+            "idp.user@example.test",
+        );
+        let b64 = base64::engine::general_purpose::STANDARD.encode(xml.as_bytes());
+        assert!(svc.saml_acs(&b64, None, &RequestMeta::default()).is_err());
+
+        // Enable IdP-initiated for the connection: the same response now links
+        // and authenticates the user.
+        svc.store()
+            .update_with(KIND_SSO_CONNECTION, &connection_id, &mut |row| {
+                row.data["allow_idp_initiated"] = json!(true);
+                Ok(())
+            })
+            .unwrap();
+        let outcome = svc
+            .saml_acs(&b64, None, &RequestMeta::default())
+            .expect("IdP-initiated response accepted");
+        assert_eq!(outcome.user.email.as_deref(), Some("idp.user@example.test"));
+        assert!(outcome.tokens.is_some());
+        let principal = outcome.user.id;
+
+        // SP-initiated logout -> unsigned LogoutResponse without matching
+        // request is rejected; a matching response revokes sessions.
+        let started = svc
+            .saml_logout_start(
+                tenant,
+                Some(&connection_id),
+                "idp.user@example.test",
+                None,
+                Some(principal),
+            )
+            .unwrap();
+        let request_id = started["id"].as_str().unwrap().to_string();
+        let now = OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let unsigned_request = format!(
+            r#"<samlp:LogoutRequest xmlns:samlp="{NS_SAMLP}" xmlns:saml="{NS_SAML}" ID="_unsigned_req" Version="2.0" IssueInstant="{now}" Destination="https://sp.example.test/auth/saml/slo"><saml:Issuer>{idp_entity}</saml:Issuer><saml:NameID>idp.user@example.test</saml:NameID></samlp:LogoutRequest>"#
+        );
+        let unsigned_b64 =
+            base64::engine::general_purpose::STANDARD.encode(unsigned_request.as_bytes());
+        assert!(svc.saml_slo(&unsigned_b64, None).is_err());
+
+        let response = format!(
+            r#"<samlp:LogoutResponse xmlns:samlp="{NS_SAMLP}" xmlns:saml="{NS_SAML}" ID="_logout_resp" Version="2.0" IssueInstant="{now}" Destination="https://sp.example.test/auth/saml/slo" InResponseTo="{request_id}"><saml:Issuer>{idp_entity}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{STATUS_SUCCESS}"/></samlp:Status></samlp:LogoutResponse>"#
+        );
+        let response_b64 = base64::engine::general_purpose::STANDARD.encode(response.as_bytes());
+        let slo = svc
+            .saml_slo(&response_b64, None)
+            .expect("matching logout response accepted");
+        assert_eq!(slo["logged_out"], true);
+        assert_eq!(slo["principal_id"], json!(principal));
+        assert!(svc
+            .list_session_families(tenant, Some(principal))
+            .unwrap()
+            .iter()
+            .all(|f| f.revoked_at.is_some()));
+        // Replaying the logout response is rejected.
+        assert!(svc.saml_slo(&response_b64, None).is_err());
     }
 }

@@ -25,6 +25,10 @@ pub struct RoleView {
     pub display_name: String,
     pub permissions: Vec<String>,
     pub active: bool,
+    #[serde(default)]
+    pub parent_role_key: Option<String>,
+    #[serde(default)]
+    pub auto_assign_domains: Vec<String>,
     #[serde(with = "time::serde::iso8601")]
     pub created_at: OffsetDateTime,
 }
@@ -62,6 +66,18 @@ pub struct SessionFamilyView {
     pub revoked_at: Option<i64>,
     #[serde(default)]
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub last_seen_at: Option<i64>,
 }
 
 fn validate_role_key(key: &str) -> Result<(), AppError> {
@@ -132,6 +148,8 @@ impl AuthService {
             display_name: display_name.to_string(),
             permissions,
             active: true,
+            parent_role_key: None,
+            auto_assign_domains: Vec::new(),
             created_at: now,
         };
         let data = serde_json::to_value(&view)
@@ -249,6 +267,16 @@ impl AuthService {
         principal_id: PrincipalId,
         role_id_or_key: &str,
     ) -> Result<(), AppError> {
+        self.assign_role_with_expiry(tenant, principal_id, role_id_or_key, None)
+    }
+
+    pub fn assign_role_with_expiry(
+        &self,
+        tenant: TenantId,
+        principal_id: PrincipalId,
+        role_id_or_key: &str,
+        expires_at: Option<OffsetDateTime>,
+    ) -> Result<(), AppError> {
         let role_record = self.find_role_record(tenant, role_id_or_key)?;
         let role = Self::role_from_record(&role_record)?;
         if !role.active {
@@ -266,18 +294,31 @@ impl AuthService {
             return Ok(());
         }
         let now = self.now();
+        if let Some(expires_at) = expires_at {
+            if expires_at <= now {
+                return Err(AppError::validation("role expiry must be in the future"));
+            }
+        }
         let data = json!({
             "tenant_id": tenant,
             "principal_id": principal_id,
             "role_id": role.id,
             "role_key": role.role_key,
             "assigned_at": now.unix_timestamp(),
+            "expires_at": expires_at.map(|value| value.unix_timestamp()),
         });
-        self.store().insert(
-            AuthRecord::new(KIND_ROLE_ASSIGNMENT, key, data, now)
-                .tenant(tenant)
-                .principal(principal_id),
-        )?;
+        let record = AuthRecord::new(KIND_ROLE_ASSIGNMENT, key.clone(), data, now)
+            .tenant(tenant)
+            .principal(principal_id);
+        if self.store().get(KIND_ROLE_ASSIGNMENT, &key)?.is_some() {
+            self.store()
+                .update_with(KIND_ROLE_ASSIGNMENT, &key, &mut |row| {
+                    row.data = record.data.clone();
+                    Ok(())
+                })?;
+        } else {
+            self.store().insert(record)?;
+        }
         self.record_audit(
             AuthAuditEvent::new("auth.roles.assigned", true)
                 .principal(principal_id)
@@ -310,9 +351,20 @@ impl AuthService {
         tenant: TenantId,
         principal_id: PrincipalId,
     ) -> Result<Vec<RoleView>, AppError> {
+        let now = self.now().unix_timestamp();
         let assignments =
             self.store()
                 .list(KIND_ROLE_ASSIGNMENT, Some(tenant), Some(principal_id))?;
+        let assignments: Vec<&AuthRecord> = assignments
+            .iter()
+            .filter(|record| {
+                record
+                    .data
+                    .get("expires_at")
+                    .and_then(Value::as_i64)
+                    .is_none_or(|expiry| expiry > now)
+            })
+            .collect();
         let roles = self
             .store()
             .list(KIND_ROLE, Some(tenant), None)?
@@ -336,12 +388,172 @@ impl AuthService {
             .collect())
     }
 
-    pub fn is_admin(&self, tenant: TenantId, principal_id: PrincipalId) -> bool {
-        let capabilities: std::collections::BTreeSet<String> = self
-            .roles_for_principal(tenant, principal_id)
-            .unwrap_or_default()
+    /// Direct roles plus inherited parent roles (cycle-safe, bounded depth).
+    pub fn effective_roles_for_principal(
+        &self,
+        tenant: TenantId,
+        principal_id: PrincipalId,
+    ) -> Result<Vec<RoleView>, AppError> {
+        let all = self.list_roles(tenant)?;
+        let direct = self.roles_for_principal(tenant, principal_id)?;
+        let by_key: std::collections::BTreeMap<String, RoleView> = all
+            .into_iter()
+            .filter(|role| role.active)
+            .map(|role| (role.role_key.clone(), role))
+            .collect();
+        let mut out = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut queue: std::collections::VecDeque<RoleView> = direct.into();
+        while let Some(role) = queue.pop_front() {
+            if !visited.insert(role.role_key.clone()) || visited.len() > 32 {
+                continue;
+            }
+            if let Some(parent_key) = role.parent_role_key.clone() {
+                if let Some(parent) = by_key.get(&parent_key).cloned() {
+                    queue.push_back(parent);
+                }
+            }
+            out.push(role);
+        }
+        out.sort_by(|a, b| a.role_key.cmp(&b.role_key));
+        Ok(out)
+    }
+
+    pub fn effective_permissions(
+        &self,
+        tenant: TenantId,
+        principal_id: PrincipalId,
+    ) -> Result<Vec<String>, AppError> {
+        let permissions: std::collections::BTreeSet<String> = self
+            .effective_roles_for_principal(tenant, principal_id)?
             .into_iter()
             .flat_map(|role| role.permissions)
+            .collect();
+        Ok(permissions.into_iter().collect())
+    }
+
+    pub fn set_role_parent(
+        &self,
+        tenant: TenantId,
+        id_or_key: &str,
+        parent_role_key: Option<&str>,
+    ) -> Result<RoleView, AppError> {
+        let record = self.find_role_record(tenant, id_or_key)?;
+        let mut view = Self::role_from_record(&record)?;
+        let parent_key = parent_role_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(parent_key) = &parent_key {
+            if parent_key == &view.role_key {
+                return Err(AppError::validation("a role cannot be its own parent"));
+            }
+            let parent = self.get_role(tenant, parent_key)?;
+            // Walk the parent chain to reject cycles and over-deep hierarchies.
+            let mut cursor = Some(parent.role_key.clone());
+            let mut depth = 0usize;
+            while let Some(key) = cursor {
+                if key == view.role_key {
+                    return Err(AppError::validation("role hierarchy cycle"));
+                }
+                depth += 1;
+                if depth > 16 {
+                    return Err(AppError::validation("role hierarchy too deep"));
+                }
+                cursor = self
+                    .get_role(tenant, &key)
+                    .ok()
+                    .and_then(|role| role.parent_role_key);
+            }
+        }
+        view.parent_role_key = parent_key;
+        let data = serde_json::to_value(&view)
+            .map_err(|_| AppError::internal("role serialization failed"))?;
+        self.store()
+            .update_with(KIND_ROLE, &record.key, &mut |row| {
+                row.data = data.clone();
+                Ok(())
+            })?;
+        self.record_audit(
+            AuthAuditEvent::new("auth.roles.parent_updated", true)
+                .tenant(tenant)
+                .meta(
+                    json!({ "role_key": view.role_key, "parent_role_key": view.parent_role_key }),
+                ),
+        );
+        Ok(view)
+    }
+
+    pub fn set_role_auto_assign_domains(
+        &self,
+        tenant: TenantId,
+        id_or_key: &str,
+        domains: Vec<String>,
+    ) -> Result<RoleView, AppError> {
+        let record = self.find_role_record(tenant, id_or_key)?;
+        let mut view = Self::role_from_record(&record)?;
+        let mut cleaned = Vec::new();
+        for domain in domains {
+            let domain = domain.trim().trim_start_matches('@').to_ascii_lowercase();
+            if domain.is_empty()
+                || domain.len() > 253
+                || !domain.contains('.')
+                || domain
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '@')
+            {
+                return Err(AppError::validation("auto-assign domain is invalid"));
+            }
+            if !cleaned.contains(&domain) {
+                cleaned.push(domain);
+            }
+        }
+        view.auto_assign_domains = cleaned;
+        let data = serde_json::to_value(&view)
+            .map_err(|_| AppError::internal("role serialization failed"))?;
+        self.store()
+            .update_with(KIND_ROLE, &record.key, &mut |row| {
+                row.data = data.clone();
+                Ok(())
+            })?;
+        Ok(view)
+    }
+
+    /// Dynamic role assignment: roles declaring `auto_assign_domains` are
+    /// granted automatically when a user registers with a matching domain.
+    pub(crate) fn apply_dynamic_roles(
+        &self,
+        tenant: TenantId,
+        principal_id: PrincipalId,
+        email: Option<&str>,
+    ) {
+        let Some(domain) = email.and_then(|email| {
+            email
+                .rsplit_once('@')
+                .map(|(_, domain)| domain.to_ascii_lowercase())
+        }) else {
+            return;
+        };
+        let Ok(roles) = self.list_roles(tenant) else {
+            return;
+        };
+        for role in roles {
+            if role.active
+                && role
+                    .auto_assign_domains
+                    .iter()
+                    .any(|candidate| candidate == &domain)
+            {
+                let _ = self.assign_role_with_expiry(tenant, principal_id, &role.id, None);
+            }
+        }
+    }
+
+    pub fn is_admin(&self, tenant: TenantId, principal_id: PrincipalId) -> bool {
+        let capabilities: std::collections::BTreeSet<String> = self
+            .effective_permissions(tenant, principal_id)
+            .unwrap_or_default()
+            .into_iter()
             .collect();
         capabilities.contains("auth.admin")
             || capabilities.contains("identity.roles.manage")
@@ -631,6 +843,28 @@ impl AuthService {
                     .get("client_id")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                ip: record
+                    .data
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                user_agent: record
+                    .data
+                    .get("user_agent")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                device: record
+                    .data
+                    .get("device")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                fingerprint: record
+                    .data
+                    .get("fingerprint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                created_at: record.data.get("created_at").and_then(Value::as_i64),
+                last_seen_at: record.data.get("last_seen_at").and_then(Value::as_i64),
             });
         }
         Ok(out)

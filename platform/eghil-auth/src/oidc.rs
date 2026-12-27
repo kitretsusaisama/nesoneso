@@ -115,6 +115,7 @@ impl AuthService {
                 "profile".to_string(),
                 "email".to_string(),
                 "offline_access".to_string(),
+                "api".to_string(),
             ]
         } else {
             scopes
@@ -228,14 +229,17 @@ impl AuthService {
             "userinfo_endpoint": format!("{base}/auth/userinfo"),
             "jwks_uri": format!("{base}/auth/certs"),
             "revocation_endpoint": format!("{base}/auth/revoke"),
-            "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "introspection_endpoint": format!("{base}/auth/introspect"),
+            "registration_endpoint": format!("{base}/auth/register/client"),
+            "response_types_supported": ["code", "token", "id_token", "id_token token"],
+            "grant_types_supported": ["authorization_code", "client_credentials", "refresh_token"],
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["ES256"],
-            "scopes_supported": ["openid", "profile", "email", "phone", "offline_access"],
+            "scopes_supported": ["openid", "profile", "email", "phone", "offline_access", "api"],
             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+            "introspection_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
             "code_challenge_methods_supported": ["S256"],
-            "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nonce", "email", "email_verified", "name", "preferred_username", "tenant"],
+            "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nbf", "jti", "nonce", "email", "email_verified", "name", "preferred_username", "tenant", "scope", "client_id", "token_use"],
         })
     }
 
@@ -252,8 +256,14 @@ impl AuthService {
         let row = self
             .oauth_client_row(&req.client_id)?
             .ok_or_else(|| AppError::validation("unknown oauth client"))?;
-        if req.response_type != "code" {
-            return Err(AppError::validation("response_type must be code"));
+        let response_type = req.response_type.trim();
+        let is_code = response_type == "code";
+        let is_id_token = response_type == "id_token" || response_type == "id_token token";
+        let is_access_token = response_type == "token" || response_type == "id_token token";
+        if !is_code && !is_id_token && !is_access_token {
+            return Err(AppError::validation(
+                "response_type must be code, token, id_token or id_token token",
+            ));
         }
         if !row.redirect_uris.iter().any(|uri| uri == &req.redirect_uri) {
             return Err(AppError::validation("redirect_uri is not registered"));
@@ -277,11 +287,23 @@ impl AuthService {
                 )));
             }
         }
-        if req.code_challenge_method != "S256" {
-            return Err(AppError::validation("code_challenge_method must be S256"));
-        }
-        if req.code_challenge.len() < 43 || req.code_challenge.len() > 128 {
-            return Err(AppError::validation("code_challenge is invalid"));
+        if is_code {
+            if req.code_challenge_method != "S256" {
+                return Err(AppError::validation("code_challenge_method must be S256"));
+            }
+            if req.code_challenge.len() < 43 || req.code_challenge.len() > 128 {
+                return Err(AppError::validation("code_challenge is invalid"));
+            }
+        } else if is_id_token {
+            let nonce_ok = req
+                .nonce
+                .as_deref()
+                .is_some_and(|nonce| !nonce.is_empty() && nonce.len() <= 512);
+            if !nonce_ok {
+                return Err(AppError::validation(
+                    "nonce is required for implicit id_token responses",
+                ));
+            }
         }
         let principal = self
             .principals()
@@ -296,6 +318,71 @@ impl AuthService {
             return Err(AppError::denied("no active membership for this tenant"));
         }
         let now = self.now();
+        if !is_code {
+            let scope = scopes.join(" ");
+            let family_id = Uuid::now_v7().to_string();
+            let mut redirect = req.redirect_uri.clone();
+            let mut implicit_access_token: Option<String> = None;
+            if is_access_token {
+                let token = self.sign_access_for(
+                    &principal,
+                    tenant,
+                    &family_id,
+                    &scope,
+                    &req.client_id,
+                    "oidc",
+                )?;
+                redirect = append_fragment(&redirect, "access_token", &token);
+                redirect = append_fragment(&redirect, "token_type", "Bearer");
+                redirect = append_fragment(
+                    &redirect,
+                    "expires_in",
+                    &self.config().access_ttl_secs.to_string(),
+                );
+                implicit_access_token = Some(token);
+            }
+            if is_id_token {
+                let at_hash = implicit_access_token.as_ref().map(|token| {
+                    let digest = Sha256::digest(token.as_bytes());
+                    B64.encode(&digest[..16])
+                });
+                let claims = JwtClaims {
+                    iss: self.config().issuer.clone(),
+                    sub: principal.id.to_string(),
+                    aud: JwtAudience::One(req.client_id.clone()),
+                    exp: now.unix_timestamp() + self.config().access_ttl_secs,
+                    iat: now.unix_timestamp(),
+                    nbf: None,
+                    jti: Uuid::now_v7().to_string(),
+                    tenant: Some(tenant.to_string()),
+                    scope: Some(scope.clone()),
+                    sid: Some(family_id.clone()),
+                    nonce: req.nonce.clone(),
+                    azp: Some(req.client_id.clone()),
+                    at_hash,
+                    auth_time: Some(now.unix_timestamp()),
+                    amr: Some(vec!["pwd".into()]),
+                    email: principal.email.clone(),
+                    email_verified: Some(principal.email_verified_at.is_some()),
+                    name: None,
+                    preferred_username: principal.email.clone().or(principal.phone.clone()),
+                    token_use: Some("id".into()),
+                    extra: Default::default(),
+                };
+                let id_token = self.jwt().sign(&claims)?;
+                redirect = append_fragment(&redirect, "id_token", &id_token);
+            }
+            if let Some(state) = &req.state {
+                redirect = append_fragment(&redirect, "state", state);
+            }
+            self.record_audit(
+                AuthAuditEvent::new("auth.oidc.authorize", true)
+                    .principal(principal_id)
+                    .tenant(tenant)
+                    .meta(json!({ "client_id": req.client_id, "response_type": response_type })),
+            );
+            return Ok(redirect);
+        }
         let code = random_token(32);
         let code_key = sha256_hex(&code);
         let record = AuthRecord::new(
@@ -335,6 +422,7 @@ impl AuthService {
         match req.grant_type.as_str() {
             "authorization_code" => self.oidc_exchange_code(req),
             "refresh_token" => self.oidc_refresh_grant(req),
+            "client_credentials" => self.oidc_client_credentials_grant(req),
             other => Err(AppError::validation(format!(
                 "unsupported grant_type: {other}"
             ))),
@@ -460,6 +548,192 @@ impl AuthService {
             "refresh_token": refreshed.refresh_token,
             "scope": refreshed.scope,
         }))
+    }
+
+    /// OAuth 2.1 client credentials grant for confidential (service) clients.
+    /// The issued access token has no end-user principal; `sub` is the client
+    /// id and `client_id`/`token_use` claims let resource servers authorize it.
+    fn oidc_client_credentials_grant(&self, req: &TokenRequest) -> Result<Value, AppError> {
+        let client =
+            self.authenticate_oauth_client(&req.client_id, req.client_secret.as_deref())?;
+        if client.public_client {
+            return Err(AppError::validation(
+                "client_credentials requires a confidential client",
+            ));
+        }
+        let requested: Vec<String> = req
+            .scope
+            .as_deref()
+            .map(|value| value.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_else(|| {
+                client
+                    .scopes
+                    .iter()
+                    .filter(|scope| {
+                        !matches!(
+                            scope.as_str(),
+                            "openid" | "profile" | "email" | "phone" | "offline_access"
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            });
+        let scope_list = if requested.is_empty() {
+            vec!["api".to_string()]
+        } else {
+            requested
+        };
+        for scope in &scope_list {
+            validate_scope_token(scope)?;
+            if !client.scopes.iter().any(|allowed| allowed == scope) {
+                return Err(AppError::validation(format!(
+                    "scope is not registered for this client: {scope}"
+                )));
+            }
+            if scope == "offline_access" || scope == "openid" {
+                return Err(AppError::validation(format!(
+                    "scope cannot be used with client_credentials: {scope}"
+                )));
+            }
+        }
+        let scope = scope_list.join(" ");
+        let now = self.now();
+        let claims = JwtClaims {
+            iss: self.config().issuer.clone(),
+            sub: client.client_id.clone(),
+            aud: JwtAudience::One(client.client_id.clone()),
+            exp: now.unix_timestamp() + self.config().access_ttl_secs,
+            iat: now.unix_timestamp(),
+            nbf: None,
+            jti: Uuid::now_v7().to_string(),
+            tenant: None,
+            scope: Some(scope.clone()),
+            sid: Some(format!("client:{}", client.client_id)),
+            nonce: None,
+            azp: Some(client.client_id.clone()),
+            at_hash: None,
+            auth_time: None,
+            amr: Some(vec!["client_credentials".into()]),
+            email: None,
+            email_verified: None,
+            name: Some(client.name.clone()),
+            preferred_username: Some(client.client_id.clone()),
+            token_use: Some("access".into()),
+            extra: Default::default(),
+        };
+        let mut claims = claims;
+        claims
+            .extra
+            .insert("client_id".into(), json!(client.client_id));
+        claims
+            .extra
+            .insert("grant_type".into(), json!("client_credentials"));
+        let access_token = self.jwt().sign(&claims)?;
+        self.record_audit(
+            AuthAuditEvent::new("auth.oauth.client_credentials", true)
+                .meta(json!({ "client_id": client.client_id, "scope": scope })),
+        );
+        Ok(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": self.config().access_ttl_secs,
+            "scope": scope,
+        }))
+    }
+
+    /// RFC 7662 token introspection. Only confidential clients may call this;
+    /// public/refresh tokens are inspected without ever echoing the token.
+    pub fn oidc_introspect(
+        &self,
+        client_id: &str,
+        client_secret: Option<&str>,
+        token: &str,
+        token_type_hint: Option<&str>,
+    ) -> Result<Value, AppError> {
+        let _client = self.authenticate_oauth_client(client_id, client_secret)?;
+        if token.is_empty() || token.len() > 16 * 1024 {
+            return Err(AppError::validation("token is required"));
+        }
+        let now = self.now();
+        let is_jwt = token.split('.').count() == 3;
+        if is_jwt && token_type_hint != Some("refresh_token") {
+            if let Ok(claims) = self.verify_access_token_any_audience(token) {
+                let active = claims.exp > now.unix_timestamp()
+                    && claims
+                        .nbf
+                        .is_none_or(|nbf| now.unix_timestamp() >= nbf - 60);
+                if !active {
+                    return Ok(json!({ "active": false }));
+                }
+                let mut body = json!({
+                    "active": true,
+                    "scope": claims.scope,
+                    "client_id": claims.azp.clone().or(claims.extra.get("client_id").and_then(Value::as_str).map(str::to_string)),
+                    "username": claims.preferred_username,
+                    "token_type": "Bearer",
+                    "exp": claims.exp,
+                    "iat": claims.iat,
+                    "nbf": claims.nbf.unwrap_or(claims.iat),
+                    "sub": claims.sub,
+                    "aud": claims.aud,
+                    "iss": claims.iss,
+                    "jti": claims.jti,
+                    "tenant": claims.tenant,
+                    "token_use": claims.token_use,
+                });
+                if let Some(email) = claims.email {
+                    body["email"] = json!(email);
+                }
+                return Ok(body);
+            }
+        }
+        // Refresh token introspection.
+        let hash = sha256_hex(token);
+        if let Some(record) = self.store().get(KIND_REFRESH, &hash)? {
+            let expired = record.expires_at.is_some_and(|expires| now >= expires);
+            let consumed = record
+                .data
+                .get("consumed_at")
+                .is_some_and(|value| !value.is_null());
+            let revoked = record
+                .data
+                .get("revoked_at")
+                .is_some_and(|value| !value.is_null());
+            let family_id = record
+                .data
+                .get("family_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if expired
+                || consumed
+                || revoked
+                || family_id.is_empty()
+                || self.session_revoked(family_id)
+            {
+                return Ok(json!({ "active": false }));
+            }
+            let principal_id: Option<PrincipalId> = record
+                .data
+                .get("principal_id")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok());
+            let username = principal_id
+                .and_then(|id| self.principals().by_id(id).ok().flatten())
+                .and_then(|principal| principal.email.or(principal.phone));
+            return Ok(json!({
+                "active": true,
+                "scope": record.data.get("scope"),
+                "client_id": record.data.get("client_id"),
+                "username": username,
+                "token_type": "refresh_token",
+                "exp": record.expires_at.map(|value| value.unix_timestamp()),
+                "iat": record.data.get("created_at"),
+                "sub": record.data.get("principal_id"),
+                "tenant": record.data.get("tenant_id"),
+                "jti": record.key,
+            }));
+        }
+        Ok(json!({ "active": false }))
     }
 
     pub(crate) fn issue_oidc_tokens(
@@ -1443,6 +1717,16 @@ pub(crate) fn append_query(base: &str, key: &str, value: &str) -> String {
         "{}{}{}={}",
         base,
         if base.contains('?') { '&' } else { '?' },
+        url_encode(key),
+        url_encode(value)
+    )
+}
+
+pub(crate) fn append_fragment(base: &str, key: &str, value: &str) -> String {
+    format!(
+        "{}{}{}={}",
+        base,
+        if base.contains('#') { '&' } else { '#' },
         url_encode(key),
         url_encode(value)
     )

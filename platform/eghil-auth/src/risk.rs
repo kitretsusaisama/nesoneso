@@ -308,3 +308,105 @@ mod tests {
             .any(|f| f.name == "recent_failures"));
     }
 }
+
+/// Rolling-window anomaly detector from the source telemetry package. Values
+/// are compared against mean/std-dev in a bounded window; at least
+/// `min_samples` points are required before a value can be classified as
+/// anomalous (prevents false positives during warm-up).
+pub struct AnomalyDetector {
+    window_size: usize,
+    threshold: f64,
+    min_samples: usize,
+    samples: std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<f64>>>,
+}
+
+impl Default for AnomalyDetector {
+    fn default() -> Self {
+        Self::new(50, 3.0)
+    }
+}
+
+impl AnomalyDetector {
+    pub fn new(window_size: usize, threshold: f64) -> Self {
+        Self {
+            window_size: window_size.clamp(2, 10_000),
+            threshold: if threshold.is_finite() && threshold > 0.0 {
+                threshold
+            } else {
+                3.0
+            },
+            min_samples: 10,
+            samples: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Record a sample and return true when it is anomalous relative to the
+    /// samples already in the window. The window is size-bounded; old values
+    /// fall off so the detector adapts to baseline drift.
+    pub fn record(&self, metric: &str, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        let mut guard = self.samples.lock().unwrap();
+        let window = guard
+            .entry(metric.to_string())
+            .or_insert_with(|| std::collections::VecDeque::with_capacity(self.window_size));
+        let mut anomalous = false;
+        if window.len() >= self.min_samples {
+            let n = window.len() as f64;
+            let mean = window.iter().sum::<f64>() / n;
+            let variance = window
+                .iter()
+                .map(|sample| (sample - mean).powi(2))
+                .sum::<f64>()
+                / n;
+            let std_dev = variance.sqrt();
+            if std_dev > 0.0 {
+                anomalous = (value - mean).abs() > self.threshold * std_dev;
+            } else {
+                anomalous = (value - mean).abs() > 1e-9;
+            }
+        }
+        window.push_back(value);
+        while window.len() > self.window_size {
+            window.pop_front();
+        }
+        anomalous
+    }
+
+    pub fn samples(&self, metric: &str) -> Vec<f64> {
+        self.samples
+            .lock()
+            .unwrap()
+            .get(metric)
+            .map(|window| window.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn reset(&self, metric: Option<&str>) {
+        let mut guard = self.samples.lock().unwrap();
+        match metric {
+            Some(metric) => {
+                guard.remove(metric);
+            }
+            None => guard.clear(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod anomaly_tests {
+    use super::*;
+
+    #[test]
+    fn spike_is_anomalous_and_baseline_recovers() {
+        let detector = AnomalyDetector::new(50, 3.0);
+        for _ in 0..10 {
+            assert!(!detector.record("login_latency_ms", 10.0));
+        }
+        assert!(detector.record("login_latency_ms", 50.0));
+        for _ in 0..15 {
+            assert!(!detector.record("login_latency_ms", 10.0));
+        }
+    }
+}

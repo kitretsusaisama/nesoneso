@@ -23,6 +23,7 @@ const SCHEMA_GROUP: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 const SCHEMA_LIST: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const SCHEMA_ERROR: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 const SCHEMA_PATCH: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+const BULK_RESPONSE: &str = "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScimFilter {
@@ -421,7 +422,7 @@ impl AuthService {
         json!({
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
             "patch": { "supported": true },
-            "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
+            "bulk": { "supported": true, "maxOperations": 100, "maxPayloadSize": 1048576 },
             "filter": { "supported": true, "maxResults": 100 },
             "changePassword": { "supported": true },
             "sort": { "supported": false },
@@ -627,7 +628,8 @@ impl AuthService {
             joined_at: now,
         })?;
         if let Some(password) = &fields.password {
-            self.validate_password(password)?;
+            let personal = self.password_personal_info(Some(&principal));
+            self.validate_password_with_policy(password, Some(tenant), &personal)?;
             let hash = self.hash_password_value(password)?;
             self.credentials().create(Credential {
                 id: Uuid::now_v7(),
@@ -637,6 +639,7 @@ impl AuthService {
                 created_at: now,
                 expires_at: None,
             })?;
+            self.record_password_history(principal.id, None, Some(tenant))?;
         }
         let profile = fields.to_profile();
         self.store().insert(
@@ -749,7 +752,14 @@ impl AuthService {
         self.principals()
             .update_contact(id, fields.email.as_deref(), fields.phone.as_deref())?;
         if let Some(password) = &fields.password {
-            self.validate_password(password)?;
+            let personal = self.password_personal_info(Some(&principal));
+            self.validate_password_with_policy(password, Some(tenant), &personal)?;
+            let policy = self.password_policy(Some(tenant));
+            self.check_password_history(id, &policy, password)?;
+            let old_hash = self
+                .credentials()
+                .password_for(id)?
+                .map(|credential| credential.secret_hash.expose().to_string());
             let hash = self.hash_password_value(password)?;
             if self.credentials().password_for(id)?.is_some() {
                 self.credentials()
@@ -764,6 +774,7 @@ impl AuthService {
                     expires_at: None,
                 })?;
             }
+            self.record_password_history(id, old_hash.as_deref(), Some(tenant))?;
         }
         let status = if fields.active {
             PrincipalStatus::Active
@@ -1100,6 +1111,148 @@ impl AuthService {
         Ok(self.group_resource(tenant, id, &data))
     }
 
+    /// SCIM 2.0 Bulk (RFC 7644 section 3.7): bounded sequential operations with
+    /// `bulkId` cross-references, per-operation status and failOnErrors.
+    pub fn scim_bulk(&self, tenant: TenantId, body: &Value) -> Result<Value, AppError> {
+        let operations = body
+            .get("Operations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AppError::validation("SCIM Bulk requires Operations"))?;
+        if operations.is_empty() || operations.len() > 100 {
+            return Err(AppError::validation(
+                "SCIM Bulk requires between 1 and 100 operations",
+            ));
+        }
+        let fail_on_errors = body
+            .get("failOnErrors")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(0);
+        let mut responses = Vec::new();
+        let mut bulk_ids = std::collections::HashMap::new();
+        let mut errors = 0usize;
+        for operation in operations {
+            if fail_on_errors > 0 && errors >= fail_on_errors {
+                break;
+            }
+            let method = operation
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let path = operation
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let bulk_id = operation
+                .get("bulkId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mut data = operation.get("data").cloned().unwrap_or(Value::Null);
+            substitute_bulk_ids(&mut data, &bulk_ids);
+            let result = self.scim_bulk_operation(tenant, &method, path, &data);
+            let mut entry = serde_json::Map::new();
+            entry.insert("method".into(), json!(method));
+            if let Some(bulk_id) = &bulk_id {
+                entry.insert("bulkId".into(), json!(bulk_id));
+            }
+            match result {
+                Ok((status, resource)) => {
+                    if let Some(resource) = &resource {
+                        if method == "POST" {
+                            if let (Some(bulk_id), Some(id)) =
+                                (&bulk_id, resource.get("id").and_then(Value::as_str))
+                            {
+                                bulk_ids.insert(bulk_id.clone(), id.to_string());
+                            }
+                        }
+                        entry.insert("response".into(), resource.clone());
+                        if let Some(location) = resource
+                            .get("meta")
+                            .and_then(|meta| meta.get("location"))
+                            .and_then(Value::as_str)
+                        {
+                            entry.insert("location".into(), json!(location));
+                        }
+                    }
+                    entry.insert("status".into(), json!(status));
+                }
+                Err(error) => {
+                    errors += 1;
+                    let status = crate::error::status_for(&error);
+                    entry.insert("status".into(), json!(status.as_u16().to_string()));
+                    entry.insert(
+                        "response".into(),
+                        json!({
+                            "schemas": [SCHEMA_ERROR],
+                            "detail": error.public_message,
+                            "status": status.as_u16().to_string(),
+                        }),
+                    );
+                }
+            }
+            responses.push(Value::Object(entry));
+        }
+        Ok(json!({
+            "schemas": [BULK_RESPONSE],
+            "Operations": responses,
+        }))
+    }
+
+    fn scim_bulk_operation(
+        &self,
+        tenant: TenantId,
+        method: &str,
+        path: &str,
+        data: &Value,
+    ) -> Result<(String, Option<Value>), AppError> {
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method, parts.as_slice()) {
+            ("POST", ["Users"]) => {
+                let resource = self.scim_create_user(tenant, data)?;
+                Ok(("201".into(), Some(resource)))
+            }
+            ("POST", ["Groups"]) => {
+                let resource = self.scim_create_group(tenant, data)?;
+                Ok(("201".into(), Some(resource)))
+            }
+            ("PUT", ["Users", id]) | ("PATCH", ["Users", id]) => {
+                let id = Uuid::parse_str(id)
+                    .map(PrincipalId::from_uuid)
+                    .map_err(|_| AppError::validation("SCIM user id must be a uuid"))?;
+                let resource = if method == "PUT" {
+                    self.scim_replace_user(tenant, id, data)?
+                } else {
+                    self.scim_patch_user(tenant, id, data)?
+                };
+                Ok(("200".into(), Some(resource)))
+            }
+            ("PUT", ["Groups", id]) | ("PATCH", ["Groups", id]) => {
+                let resource = if method == "PUT" {
+                    self.scim_replace_group(tenant, id, data)?
+                } else {
+                    self.scim_patch_group(tenant, id, data)?
+                };
+                Ok(("200".into(), Some(resource)))
+            }
+            ("DELETE", ["Users", id]) => {
+                let id = Uuid::parse_str(id)
+                    .map(PrincipalId::from_uuid)
+                    .map_err(|_| AppError::validation("SCIM user id must be a uuid"))?;
+                self.scim_delete_user(tenant, id)?;
+                Ok(("204".into(), None))
+            }
+            ("DELETE", ["Groups", id]) => {
+                self.scim_delete_group(tenant, id)?;
+                Ok(("204".into(), None))
+            }
+            _ => Err(AppError::validation(
+                "unsupported SCIM Bulk operation method/path",
+            )),
+        }
+    }
+
     pub fn scim_delete_group(&self, tenant: TenantId, id: &str) -> Result<(), AppError> {
         let record = self
             .store()
@@ -1113,6 +1266,29 @@ impl AuthService {
                 .meta(json!({ "group_id": id })),
         );
         Ok(())
+    }
+}
+
+fn substitute_bulk_ids(value: &mut Value, ids: &std::collections::HashMap<String, String>) {
+    match value {
+        Value::String(text) => {
+            if let Some(id) = text.strip_prefix("bulkId:") {
+                if let Some(replacement) = ids.get(id) {
+                    *text = replacement.clone();
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                substitute_bulk_ids(item, ids);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                substitute_bulk_ids(item, ids);
+            }
+        }
+        _ => {}
     }
 }
 

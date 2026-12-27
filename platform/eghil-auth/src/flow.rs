@@ -10,7 +10,7 @@ use time::Duration;
 use uuid::Uuid;
 
 use crate::error::invalid_token;
-use crate::service::{AuthService, RequestMeta, KIND_AUTH_FLOW};
+use crate::service::{AuthService, RequestMeta, KIND_AUTH_FLOW, KIND_PROFILE};
 use crate::store::AuthRecord;
 
 impl AuthService {
@@ -278,6 +278,7 @@ impl AuthService {
                     .and_then(Value::as_str)
                     .ok_or_else(|| AppError::validation("token is required"))?;
                 let outcome = self.consume_magic_link(token, meta)?;
+                data["verified_principal_id"] = json!(outcome.user_id);
                 state = "success".into();
                 if let Some(tokens) = outcome.tokens {
                     result = json!({
@@ -301,6 +302,9 @@ impl AuthService {
                     .and_then(Value::as_str)
                     .ok_or_else(|| AppError::validation("otp is required"))?;
                 let outcome = self.verify_otp(session_id, otp, meta, true)?;
+                if let Some(user_id) = outcome.user_id {
+                    data["verified_principal_id"] = json!(user_id);
+                }
                 state = "success".into();
                 if let Some(tokens) = outcome.tokens {
                     result = json!({
@@ -339,6 +343,110 @@ impl AuthService {
                     hint["token"] = json!(token);
                 }
                 ui_hints = Some(hint);
+            }
+            "set_password" => {
+                // Allowed only after a verified passwordless step (OTP / magic
+                // link) in this flow, so a flow id alone cannot set passwords.
+                let principal_id: eghil_foundation::PrincipalId = data
+                    .get("verified_principal_id")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .ok_or_else(|| {
+                        AppError::denied("verify a passwordless factor before setting a password")
+                    })?;
+                let new_password = payload
+                    .get("password")
+                    .or_else(|| payload.get("new_password"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| AppError::validation("password is required"))?;
+                let principal = self
+                    .principals()
+                    .by_id(principal_id)?
+                    .ok_or_else(|| AppError::not_found("principal"))?;
+                let personal = self.password_personal_info(Some(&principal));
+                self.validate_password_with_policy(new_password, Some(tenant), &personal)?;
+                let policy = self.password_policy(Some(tenant));
+                let existing = self.credentials().password_for(principal_id)?;
+                if let Some(existing) = &existing {
+                    let current = payload
+                        .get("current_password")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            AppError::validation(
+                                "current_password is required to replace an existing password",
+                            )
+                        })?;
+                    if !eghil_identity::verify_credential(
+                        existing,
+                        &eghil_identity::CredentialValue::new(current),
+                    )
+                    .unwrap_or(false)
+                    {
+                        return Err(crate::error::invalid_credentials());
+                    }
+                }
+                self.check_password_history(principal_id, &policy, new_password)?;
+                let old_hash = existing
+                    .as_ref()
+                    .map(|credential| credential.secret_hash.expose().to_string());
+                let hash = self.hash_password_value(new_password)?;
+                if existing.is_some() {
+                    self.credentials().replace_password_hash(
+                        principal_id,
+                        eghil_identity::CredentialValue::new(hash),
+                    )?;
+                } else {
+                    self.credentials().create(eghil_identity::Credential {
+                        id: Uuid::now_v7(),
+                        principal_id,
+                        kind: eghil_identity::CredentialKind::PasswordArgon2,
+                        secret_hash: eghil_identity::CredentialValue::new(hash),
+                        created_at: self.now(),
+                        expires_at: None,
+                    })?;
+                }
+                self.record_password_history(principal_id, old_hash.as_deref(), Some(tenant))?;
+                let profile_key = principal_id.to_string();
+                let now = self.now();
+                let profile = self
+                    .store()
+                    .get(KIND_PROFILE, &profile_key)?
+                    .map(|record| record.data)
+                    .unwrap_or_else(|| json!({}));
+                let mut profile = if profile.is_object() {
+                    profile
+                } else {
+                    json!({})
+                };
+                profile["is_profile_complete"] = json!(true);
+                if self.store().get(KIND_PROFILE, &profile_key)?.is_some() {
+                    self.store()
+                        .update_with(KIND_PROFILE, &profile_key, &mut |row| {
+                            row.data = profile.clone();
+                            Ok(())
+                        })?;
+                } else {
+                    self.store().insert(
+                        crate::store::AuthRecord::new(
+                            KIND_PROFILE,
+                            profile_key,
+                            profile.clone(),
+                            now,
+                        )
+                        .tenant(tenant)
+                        .principal(principal_id),
+                    )?;
+                }
+                self.record_audit(
+                    crate::audit::AuthAuditEvent::new("auth.password.set", true)
+                        .principal(principal_id)
+                        .tenant(tenant),
+                );
+                state = "success".into();
+                result = json!({
+                    "password_set": true,
+                    "user": self.get_user_or_view(principal_id, Some(tenant))?,
+                });
             }
             other => {
                 return Err(AppError::validation(format!(

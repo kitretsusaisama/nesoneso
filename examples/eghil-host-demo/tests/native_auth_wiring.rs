@@ -168,4 +168,56 @@ async fn native_auth_routes_are_mounted_under_v1_and_share_host_identity() {
     )
     .await;
     assert_eq!(scim_unauth.0, StatusCode::UNAUTHORIZED, "{}", scim_unauth.1);
+
+    // OpenAPI/Swagger and the admin console are mounted under /v1 with
+    // prefix-aware links/redirects.
+    let openapi = send(
+        &app,
+        json_req(Method::GET, "/v1/api-docs/openapi.json", Value::Null, None),
+    )
+    .await;
+    assert_eq!(openapi.0, StatusCode::OK, "{}", openapi.1);
+    assert!(openapi.1["paths"].get("/auth/login").is_some());
+    assert!(openapi.1["paths"].get("/graphql").is_some());
+
+    let admin_login_page = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/admin/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_login_page.status(), StatusCode::OK);
+    let page_bytes = axum::body::to_bytes(admin_login_page.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let page_text = String::from_utf8_lossy(&page_bytes);
+    assert!(page_text.contains("action=\"/v1/admin/login\""), "{page_text}");
+    assert!(page_text.contains("href=\"/v1/admin/register\""), "{page_text}");
+
+    let admin_redirect = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/admin/dashboard")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_redirect.status(), StatusCode::FOUND);
+    assert_eq!(
+        admin_redirect
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/v1/admin/login")
+    );
 }

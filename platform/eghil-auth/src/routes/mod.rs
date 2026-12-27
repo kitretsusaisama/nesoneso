@@ -4,6 +4,7 @@
 
 mod admin;
 mod auth;
+mod enterprise;
 mod oidc;
 mod scim;
 
@@ -29,6 +30,8 @@ pub fn router(service: AuthService) -> Router {
         .merge(oidc::router())
         .merge(scim::router())
         .merge(admin::router())
+        .merge(enterprise::router())
+        .merge(crate::console::router())
         .with_state(service)
 }
 

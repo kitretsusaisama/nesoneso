@@ -1096,6 +1096,8 @@ struct FlowResumeBody {
     action: String,
     #[serde(default)]
     data: Value,
+    #[serde(default)]
+    payload: Value,
 }
 
 async fn flow_resume(
@@ -1105,10 +1107,12 @@ async fn flow_resume(
     Json(body): Json<FlowResumeBody>,
 ) -> ApiResult {
     let meta = request_meta(&headers, None, None, None);
-    let payload = if body.data.is_null() {
-        json!({})
-    } else {
+    let payload = if !body.data.is_null() {
         body.data
+    } else if !body.payload.is_null() {
+        body.payload
+    } else {
+        json!({})
     };
     let value = service
         .auth_flow_resume(&id, &body.action, &payload, &meta)

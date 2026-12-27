@@ -420,7 +420,14 @@ impl JwtEngine {
 }
 
 /// Generate a P-256 PKCS#8 key pair. Returns `(kid_suggestion, pkcs8_der)`.
-pub fn generate_pkcs8(kid_hint: &str) -> Result<(String, Vec<u8>), AppError> {
+pub(crate) fn generate_rotation_pkcs8() -> Result<Vec<u8>, AppError> {
+    let rng = SystemRandom::new();
+    let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .map_err(|_| AppError::internal("JWT key generation failed"))?;
+    Ok(doc.as_ref().to_vec())
+}
+
+fn generate_pkcs8(kid_hint: &str) -> Result<(String, Vec<u8>), AppError> {
     let rng = SystemRandom::new();
     let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .map_err(|_| AppError::internal("JWT key generation failed"))?;

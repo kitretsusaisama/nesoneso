@@ -53,11 +53,23 @@ pub(crate) const KIND_SCIM_TOKEN: &str = "scim_token";
 pub(crate) const KIND_SCIM_MAPPING: &str = "scim_mapping";
 pub(crate) const KIND_SCIM_GROUP: &str = "scim_group";
 pub(crate) const KIND_ROLE: &str = "role";
+pub(crate) const KIND_PASSWORD_HISTORY: &str = "password_history";
+pub(crate) const KIND_TENANT_PASSWORD_POLICY: &str = "tenant_password_policy";
+pub(crate) const KIND_TENANT: &str = "tenant";
+pub(crate) const KIND_TENANT_SETTINGS: &str = "tenant_settings";
+pub(crate) const KIND_TENANT_DOMAIN: &str = "tenant_domain";
+pub(crate) const KIND_ABAC_POLICY: &str = "abac_policy";
+pub(crate) const KIND_SUDO: &str = "sudo";
+pub(crate) const KIND_DEVICE: &str = "device";
+pub(crate) const KIND_WEBHOOK: &str = "webhook";
+pub(crate) const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
+pub(crate) const KIND_HOOK: &str = "hook";
 pub(crate) const KIND_ORGANIZATION: &str = "organization";
 pub(crate) const KIND_TENANT_LINK: &str = "tenant_link";
 pub(crate) const KIND_SUBSCRIPTION: &str = "subscription";
 pub(crate) const KIND_ROLE_ASSIGNMENT: &str = "role_assignment";
 pub(crate) const KIND_AUDIT_EVENT: &str = "audit_event";
+pub(crate) const KIND_AUDIT_CHAIN_HEAD: &str = "audit_chain_head";
 pub(crate) const KIND_AUTH_FLOW: &str = "auth_flow";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -217,11 +229,14 @@ struct Inner {
     granted_capabilities: Vec<String>,
     audit: Arc<dyn AuthAuditSink>,
     notifier: Arc<dyn AuthNotifier>,
-    jwt: JwtEngine,
+    jwt: std::sync::RwLock<JwtEngine>,
     default_tenant: Option<TenantId>,
     risk: RiskEngine,
+    anomaly: Arc<crate::risk::AnomalyDetector>,
     clock: Arc<dyn Clock>,
     dummy_hash: OnceLock<String>,
+    audit_chain_lock: std::sync::Mutex<()>,
+    metrics: std::sync::Mutex<std::collections::HashMap<String, i64>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -272,11 +287,14 @@ impl AuthService {
                 notifier: components
                     .notifier
                     .unwrap_or_else(|| Arc::new(TracingNotifier)),
-                jwt,
+                jwt: std::sync::RwLock::new(jwt),
                 default_tenant: components.default_tenant,
                 risk: components.risk.unwrap_or_default(),
+                anomaly: Arc::new(crate::risk::AnomalyDetector::default()),
                 clock: components.clock.unwrap_or_else(|| Arc::new(SystemClock)),
                 dummy_hash: OnceLock::new(),
+                audit_chain_lock: std::sync::Mutex::new(()),
+                metrics: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
         })
     }
@@ -305,8 +323,47 @@ impl AuthService {
         &self.inner.tokens
     }
 
-    pub fn jwt(&self) -> &JwtEngine {
-        &self.inner.jwt
+    pub fn jwt(&self) -> JwtEngine {
+        self.inner.jwt.read().unwrap().clone()
+    }
+
+    /// Rotate the signing key: generate a new ES256 key with `kid`, make it
+    /// active for new tokens while retaining prior public keys in JWKS so
+    /// outstanding short-lived tokens still verify.
+    pub fn rotate_jwt_key(&self, kid: &str) -> Result<Value, AppError> {
+        let kid = kid.trim();
+        if kid.is_empty()
+            || kid.len() > 64
+            || !kid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(AppError::validation("kid must match [A-Za-z0-9._-]{1,64}"));
+        }
+        let mut engine = self.inner.jwt.write().unwrap();
+        if engine.active_kid() == kid {
+            return Err(AppError::conflict("kid is already the active key"));
+        }
+        let pkcs8 = crate::jwt::generate_rotation_pkcs8()?;
+        engine.rotate_to(kid, pkcs8)?;
+        let active = engine.active_kid().to_string();
+        drop(engine);
+        self.record_audit(
+            AuthAuditEvent::new("auth.jwt.key_rotated", true).meta(json!({ "active_kid": active })),
+        );
+        Ok(json!({ "active_kid": active, "kids": self.jwt().jwks()["keys"].clone() }))
+    }
+
+    pub fn record_anomaly_metric(&self, metric: &str, value: f64) -> bool {
+        self.inner.anomaly.record(metric, value)
+    }
+
+    pub fn anomaly_samples(&self, metric: &str) -> Vec<f64> {
+        self.inner.anomaly.samples(metric)
+    }
+
+    pub fn reset_anomaly_metrics(&self, metric: Option<&str>) {
+        self.inner.anomaly.reset(metric);
     }
 
     pub fn sessions(&self) -> Option<&Arc<SessionMiddleware>> {
@@ -339,6 +396,22 @@ impl AuthService {
         ))
     }
 
+    pub(crate) fn inc_metric(&self, name: &str) {
+        let mut counters = self.inner.metrics.lock().unwrap();
+        let entry = counters.entry(name.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    pub fn metric_counters(&self) -> std::collections::BTreeMap<String, i64> {
+        self.inner
+            .metrics
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), *value))
+            .collect()
+    }
+
     pub fn audit(&self) -> &Arc<dyn AuthAuditSink> {
         &self.inner.audit
     }
@@ -352,12 +425,37 @@ impl AuthService {
     }
 
     pub(crate) fn audit_event(&self, event: AuthAuditEvent) {
-        let mut record = AuthRecord::new(
-            KIND_AUDIT_EVENT,
-            event.id.to_string(),
-            serde_json::to_value(&event).unwrap_or(Value::Null),
-            self.now(),
-        );
+        let now = self.now();
+        let _chain_guard = self.inner.audit_chain_lock.lock().unwrap();
+        let base = serde_json::to_value(&event).unwrap_or(Value::Null);
+        let webhook_payload = base.clone();
+        let payload_hash =
+            crate::mfa::sha256_hex(&serde_json::to_string(&base).unwrap_or_default());
+        let head = self
+            .inner
+            .store
+            .get(KIND_AUDIT_CHAIN_HEAD, "head")
+            .ok()
+            .flatten();
+        let prev_sequence = head
+            .as_ref()
+            .and_then(|record| record.data.get("sequence").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let prev_hash = head
+            .as_ref()
+            .and_then(|record| record.data.get("hash").and_then(Value::as_str))
+            .unwrap_or("0000000000000000000000000000000000000000000000000000000000000000")
+            .to_string();
+        let sequence = prev_sequence.saturating_add(1);
+        let hash = crate::mfa::sha256_hex(&format!("{payload_hash}:{prev_hash}:{sequence}"));
+        let mut data = base;
+        if let Value::Object(map) = &mut data {
+            map.insert("payload_hash".into(), json!(payload_hash));
+            map.insert("audit_sequence".into(), json!(sequence));
+            map.insert("prev_hash".into(), json!(prev_hash));
+            map.insert("hash".into(), json!(hash));
+        }
+        let mut record = AuthRecord::new(KIND_AUDIT_EVENT, event.id.to_string(), data, now);
         // Audit queries are tenant/principal scoped; the persisted record must
         // carry the same scope as the event or the admin audit endpoint would
         // silently return an empty page.
@@ -368,9 +466,35 @@ impl AuthService {
             record = record.principal(principal);
         }
         let _ = self.inner.store.insert(record);
-        if let Err(error) = self.inner.audit.record(event) {
+        let head_data =
+            json!({ "sequence": sequence, "hash": hash, "updated_at": now.unix_timestamp() });
+        let head_record = AuthRecord::new(KIND_AUDIT_CHAIN_HEAD, "head", head_data, now);
+        let _ = if head.is_some() {
+            self.inner
+                .store
+                .update_with(KIND_AUDIT_CHAIN_HEAD, "head", &mut |row| {
+                    row.data = json!({ "sequence": sequence, "hash": hash, "updated_at": now.unix_timestamp() });
+                    Ok(())
+                })
+                .map(|_| ())
+        } else {
+            self.inner.store.insert(head_record).map(|_| ())
+        };
+        drop(_chain_guard);
+        if let Err(error) = self.inner.audit.record(event.clone()) {
             tracing::error!(%error, "auth audit sink failed");
         }
+        self.inc_metric("auth_events_total");
+        self.inc_metric(&format!(
+            "event_{}",
+            event.event.replace('.', "_").replace('-', "_")
+        ));
+        if event.success {
+            self.inc_metric("auth_events_success_total");
+        } else {
+            self.inc_metric("auth_events_failure_total");
+        }
+        self.emit_webhook_event(event.tenant_id, &event, &webhook_payload);
     }
 
     pub(crate) fn record_audit(&self, event: AuthAuditEvent) {
@@ -431,36 +555,19 @@ impl AuthService {
     // ------------------------------------------------------------ password
 
     pub fn validate_password(&self, password: &str) -> Result<(), AppError> {
-        if password.is_empty() || password.len() > 128 || password.chars().any(char::is_control) {
-            return Err(AppError::validation(
-                "password must be 1..=128 characters without control characters",
-            ));
-        }
-        if password.chars().count() < self.inner.config.password_min_length {
-            return Err(AppError::validation(format!(
-                "password must be at least {} characters",
-                self.inner.config.password_min_length
-            )));
-        }
-        let cfg = &self.inner.config;
-        if cfg.password_require_letters && !password.chars().any(|c| c.is_alphabetic()) {
+        let mut policy = crate::password_policy::PasswordPolicy::from_config(&self.inner.config);
+        // The legacy `password_require_letters` flag was not represented by
+        // the mixed-case check alone; keep an explicit alphabetic check.
+        if self.inner.config.password_require_letters
+            && !password.chars().any(|c| c.is_alphabetic())
+        {
             return Err(AppError::validation("password must contain a letter"));
         }
-        if cfg.password_require_numbers && !password.chars().any(|c| c.is_ascii_digit()) {
-            return Err(AppError::validation("password must contain a digit"));
-        }
-        if cfg.password_require_symbols && !password.chars().any(|c| !c.is_alphanumeric()) {
-            return Err(AppError::validation("password must contain a symbol"));
-        }
-        if cfg.password_require_mixed_case
-            && (!password.chars().any(|c| c.is_uppercase())
-                || !password.chars().any(|c| c.is_lowercase()))
-        {
-            return Err(AppError::validation(
-                "password must contain upper and lower case letters",
-            ));
-        }
-        Ok(())
+        policy.disallow_common_passwords = false;
+        policy.disallow_personal_info = false;
+        policy.disallow_repeated_chars = false;
+        policy.disallow_sequential_chars = false;
+        policy.validate(password, &[])
     }
 
     pub(crate) fn hash_password_value(&self, password: &str) -> Result<String, AppError> {
@@ -617,11 +724,15 @@ impl AuthService {
         Ok(())
     }
 
-    fn record_failed_attempt(&self, identifier: &str) -> Result<u32, AppError> {
+    fn record_failed_attempt(
+        &self,
+        identifier: &str,
+        max: u32,
+        lockout_secs: i64,
+    ) -> Result<u32, AppError> {
         let key = self.lockout_key(identifier);
         let now = self.now();
-        let max = self.inner.config.max_failed_logins;
-        let lock_until = now.unix_timestamp() + self.inner.config.lockout_secs;
+        let lock_until = now.unix_timestamp() + lockout_secs;
         let record = match self.inner.store.get(KIND_LOCKOUT, &key)? {
             Some(_record) => self.inner.store.update_with(KIND_LOCKOUT, &key, &mut |row| {
                 let failures = row
@@ -690,10 +801,26 @@ impl AuthService {
         }
         let email = email.map(|value| self.validate_email(value)).transpose()?;
         let phone = phone.map(|value| self.normalize_phone(value)).transpose()?;
-        if let Some(password) = password {
-            self.validate_password(password)?;
-        }
         let tenant = self.resolve_tenant(tenant_raw)?;
+        self.ensure_tenant_active(tenant)?;
+        self.enforce_hooks(
+            tenant,
+            "pre_register",
+            &json!({
+                "event": "register",
+                "email": email,
+                "phone": phone,
+                "tenant_id": tenant,
+            }),
+        )?;
+        if let Some(password) = password {
+            let personal: Vec<String> = email
+                .as_deref()
+                .and_then(|value| value.split('@').next())
+                .map(|local| vec![local.to_string()])
+                .unwrap_or_default();
+            self.validate_password_with_policy(password, Some(tenant), &personal)?;
+        }
         let now = self.now();
         let principal = Principal {
             id: PrincipalId::new(),
@@ -722,6 +849,9 @@ impl AuthService {
             status: MembershipStatus::Active,
             joined_at: now,
         })?;
+        if password.is_some() {
+            self.record_password_history(principal.id, None, Some(tenant))?;
+        }
         let mut profile = if profile.is_null() {
             json!({})
         } else {
@@ -736,6 +866,7 @@ impl AuthService {
                 .tenant(tenant)
                 .principal(principal.id),
         )?;
+        self.apply_dynamic_roles(tenant, principal.id, email.as_deref());
 
         let mut verification_token = None;
         let mut verification_sent_to = None;
@@ -751,9 +882,15 @@ impl AuthService {
                 self.inner.config.base_url.trim_end_matches('/'),
                 issued.plaintext
             );
-            let body = format!(
-                "Verify your account by opening: {link}\nOr enter this token: {}",
-                issued.plaintext
+            let body = self.render_email_template(
+                tenant,
+                "verify_email",
+                &json!({
+                    "link": link,
+                    "token": issued.plaintext,
+                    "email": email,
+                    "tenant_name": self.inner.config.rp_name,
+                }),
             );
             self.inner.notifier.send(OutboundMessage::Email {
                 to: email.clone(),
@@ -783,6 +920,16 @@ impl AuthService {
                 verification_token = Some(issued.plaintext);
             }
         }
+        let _ = self.run_hook_phase(
+            Some(tenant),
+            "post_register",
+            &json!({
+                "event": "register",
+                "principal_id": principal.id,
+                "email": principal.email,
+                "tenant_id": tenant,
+            }),
+        );
         self.audit_event(
             AuthAuditEvent::new("auth.register", true)
                 .principal(principal.id)
@@ -808,9 +955,25 @@ impl AuthService {
         remember: bool,
         meta: &RequestMeta,
     ) -> Result<LoginOutcome, AppError> {
+        let login_started = std::time::Instant::now();
         let (_, normalized) = self.detect_identifier(identifier)?;
-        self.ensure_not_locked(&normalized)?;
         let tenant = self.resolve_tenant(tenant_raw)?;
+        self.ensure_tenant_active(tenant)?;
+        let policy = self.password_policy(Some(tenant));
+        self.enforce_hooks(
+            tenant,
+            "pre_login",
+            &json!({
+                "event": "login",
+                "identifier": normalized,
+                "email": normalized,
+                "tenant_id": tenant,
+                "ip": meta.ip,
+                "device": meta.device,
+                "user_agent": meta.user_agent,
+            }),
+        )?;
+        self.ensure_not_locked(&normalized)?;
         let principal = self.find_principal_by_identifier(&normalized)?;
         let credential = match &principal {
             Some(principal) => self.inner.credentials.password_for(principal.id)?,
@@ -827,7 +990,11 @@ impl AuthService {
             }
         };
         let Some(principal) = principal else {
-            self.record_failed_attempt(&normalized)?;
+            self.record_failed_attempt(
+                &normalized,
+                policy.lockout_threshold,
+                i64::from(policy.lockout_duration_minutes) * 60,
+            )?;
             self.audit_event(AuthAuditEvent::new("auth.login.failed", false).meta(json!({
                 "reason": "unknown_principal",
                 "ip": meta.ip,
@@ -835,7 +1002,11 @@ impl AuthService {
             return Err(invalid_credentials());
         };
         if !password_ok {
-            let failures = self.record_failed_attempt(&normalized)?;
+            let failures = self.record_failed_attempt(
+                &normalized,
+                policy.lockout_threshold,
+                i64::from(policy.lockout_duration_minutes) * 60,
+            )?;
             self.audit_event(
                 AuthAuditEvent::new("auth.login.failed", false)
                     .principal(principal.id)
@@ -871,6 +1042,21 @@ impl AuthService {
             return Err(AppError::denied(
                 "email verification is required before login",
             ));
+        }
+        if let Some(max_age_days) = policy.max_age_days {
+            if let Some(changed_at) = self.password_changed_at(principal.id) {
+                if self.now() >= changed_at + time::Duration::days(max_age_days) {
+                    self.audit_event(
+                        AuthAuditEvent::new("auth.login.failed", false)
+                            .principal(principal.id)
+                            .tenant(tenant)
+                            .meta(json!({ "reason": "password_expired" })),
+                    );
+                    return Err(AppError::validation(
+                        "password has expired; reset your password to continue",
+                    ));
+                }
+            }
         }
         self.clear_failed_attempts(&normalized);
 
@@ -913,7 +1099,25 @@ impl AuthService {
         }
         let tokens =
             self.issue_login_tokens(&principal, tenant, mode, remember, "password", meta)?;
+        self.record_anomaly_metric(
+            "login_latency_ms",
+            login_started.elapsed().as_secs_f64() * 1000.0,
+        );
+        self.record_anomaly_metric("login_attempts", 1.0);
         self.record_login_event(principal.id, tenant, meta, true);
+        let _ = self.run_hook_phase(
+            Some(tenant),
+            "post_login",
+            &json!({
+                "event": "login",
+                "principal_id": principal.id,
+                "email": principal.email,
+                "tenant_id": tenant,
+                "ip": meta.ip,
+                "device": meta.device,
+                "auth_method": "password",
+            }),
+        );
         self.audit_event(
             AuthAuditEvent::new("auth.login.success", true)
                 .principal(principal.id)
@@ -982,6 +1186,7 @@ impl AuthService {
         .principal(principal)
         .expires(now + Duration::days(90));
         let _ = self.inner.store.insert(record);
+        let _ = self.record_device_seen(principal, tenant, meta, success);
     }
 
     fn available_mfa_methods(&self, principal: PrincipalId) -> Vec<String> {
@@ -1266,7 +1471,7 @@ impl AuthService {
         mode: Option<&str>,
         remember: bool,
         auth_method: &str,
-        _meta: &RequestMeta,
+        meta: &RequestMeta,
     ) -> Result<IssuedTokens, AppError> {
         self.install_policy_snapshot(principal.id, tenant)?;
         let now = self.now();
@@ -1297,7 +1502,7 @@ impl AuthService {
             token_use: Some("access".into()),
             extra: Default::default(),
         };
-        let access_token = self.inner.jwt.sign(&claims)?;
+        let access_token = self.jwt().sign(&claims)?;
         let refresh_expires = now + Duration::seconds(self.inner.config.refresh_ttl_secs);
         self.inner.store.insert(
             AuthRecord::new(
@@ -1307,12 +1512,20 @@ impl AuthService {
                     "principal_id": principal.id,
                     "tenant_id": tenant,
                     "revoked_at": Value::Null,
+                    "ip": meta.ip,
+                    "user_agent": meta.user_agent,
+                    "device": meta.device,
+                    "geolocation": meta.geolocation,
+                    "fingerprint": session_fingerprint(meta),
+                    "created_at": now.unix_timestamp(),
+                    "last_seen_at": now.unix_timestamp(),
                 }),
                 now,
             )
             .tenant(tenant)
             .principal(principal.id),
         )?;
+        self.enforce_concurrent_sessions(tenant, principal.id, Some(&family_id))?;
         self.inner.store.insert(
             AuthRecord::new(
                 KIND_REFRESH,
@@ -1399,28 +1612,28 @@ impl AuthService {
         expected_audience: Option<&str>,
     ) -> Result<JwtClaims, AppError> {
         let expected = expected_audience.unwrap_or(&self.inner.config.base_url);
-        let claims = self.inner.jwt.verify(token, Some(expected))?;
+        let claims = self.jwt().verify(token, Some(expected))?;
         if claims.token_use.as_deref() != Some("access") {
             return Err(invalid_token());
         }
         let Some(sid) = claims.sid.as_deref() else {
             return Err(invalid_token());
         };
-        if self.session_revoked(sid) {
+        if !sid.starts_with("client:") && self.session_revoked(sid) {
             return Err(invalid_token());
         }
         Ok(claims)
     }
 
     pub fn verify_access_token_any_audience(&self, token: &str) -> Result<JwtClaims, AppError> {
-        let claims = self.inner.jwt.verify(token, None)?;
+        let claims = self.jwt().verify(token, None)?;
         if claims.token_use.as_deref() != Some("access") {
             return Err(invalid_token());
         }
         let Some(sid) = claims.sid.as_deref() else {
             return Err(invalid_token());
         };
-        if self.session_revoked(sid) {
+        if !sid.starts_with("client:") && self.session_revoked(sid) {
             return Err(invalid_token());
         }
         Ok(claims)
@@ -1669,7 +1882,7 @@ impl AuthService {
             token_use: Some("access".into()),
             extra: Default::default(),
         };
-        self.inner.jwt.sign(&claims)
+        self.jwt().sign(&claims)
     }
 
     /// Revoke a refresh-token family (logout / token revocation).
@@ -1822,14 +2035,26 @@ impl AuthService {
             Duration::minutes(60),
             Some("email".into()),
         )?;
+        let link = format!(
+            "{}/auth/verify/email?token={}",
+            self.inner.config.base_url.trim_end_matches('/'),
+            issued.plaintext
+        );
+        let tenant = principal_tenant_or_default(self, principal_id);
+        let body = self.render_email_template(
+            tenant,
+            "verify_email",
+            &json!({
+                "link": link,
+                "token": issued.plaintext,
+                "email": email,
+                "tenant_name": self.inner.config.rp_name,
+            }),
+        );
         self.inner.notifier.send(OutboundMessage::Email {
             to: email,
             subject: "Verify your email".into(),
-            body: format!(
-                "Verify your account by opening {}/auth/verify/email?token={}",
-                self.inner.config.base_url.trim_end_matches('/'),
-                issued.plaintext
-            ),
+            body,
         })?;
         Ok(self
             .inner
@@ -1887,14 +2112,26 @@ impl AuthService {
                     Duration::minutes(30),
                     Some("password_reset".into()),
                 )?;
+                let link = format!(
+                    "{}/auth/password-reset/complete?token={}",
+                    self.inner.config.base_url.trim_end_matches('/'),
+                    issued.plaintext
+                );
+                let tenant = principal_tenant_or_default(self, principal.id);
+                let body = self.render_email_template(
+                    tenant,
+                    "password_reset",
+                    &json!({
+                        "link": link,
+                        "token": issued.plaintext,
+                        "email": email,
+                        "tenant_name": self.inner.config.rp_name,
+                    }),
+                );
                 self.inner.notifier.send(OutboundMessage::Email {
                     to: email,
                     subject: "Reset your password".into(),
-                    body: format!(
-                        "Reset your password by opening {}/auth/password-reset/complete?token={}",
-                        self.inner.config.base_url.trim_end_matches('/'),
-                        issued.plaintext
-                    ),
+                    body,
                 })?;
                 self.audit_event(
                     AuthAuditEvent::new("auth.password.reset_requested", true)
@@ -1922,13 +2159,30 @@ impl AuthService {
         token: &str,
         new_password: &str,
     ) -> Result<PrincipalId, AppError> {
-        self.validate_password(new_password)?;
         let consumed = self
             .inner
             .tokens
             .consume(TokenPurpose::Reset, token)
             .map_err(|_| invalid_token())?;
         let principal_id = consumed.principal_id;
+        let tenant = self.inner.default_tenant.filter(|tenant| {
+            self.inner
+                .memberships
+                .find(principal_id, *tenant)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        let principal = self.inner.principals.by_id(principal_id)?;
+        let personal = self.password_personal_info(principal.as_ref());
+        self.validate_password_with_policy(new_password, tenant, &personal)?;
+        let policy = self.password_policy(tenant);
+        self.check_password_history(principal_id, &policy, new_password)?;
+        let old_hash = self
+            .inner
+            .credentials
+            .password_for(principal_id)?
+            .map(|credential| credential.secret_hash.expose().to_string());
         let hash = self.hash_password_value(new_password)?;
         if self.inner.credentials.password_for(principal_id)?.is_some() {
             self.inner
@@ -1944,6 +2198,7 @@ impl AuthService {
                 expires_at: None,
             })?;
         }
+        self.record_password_history(principal_id, old_hash.as_deref(), tenant)?;
         self.logout_all(principal_id)?;
         self.audit_event(AuthAuditEvent::new("auth.password.reset", true).principal(principal_id));
         Ok(principal_id)
@@ -1955,7 +2210,30 @@ impl AuthService {
         current_password: &str,
         new_password: &str,
     ) -> Result<(), AppError> {
-        self.validate_password(new_password)?;
+        self.change_password_scoped(principal_id, None, current_password, new_password)
+    }
+
+    pub fn change_password_scoped(
+        &self,
+        principal_id: PrincipalId,
+        tenant: Option<TenantId>,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), AppError> {
+        let tenant = tenant.or_else(|| {
+            self.inner.default_tenant.filter(|tenant| {
+                self.inner
+                    .memberships
+                    .find(principal_id, *tenant)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        });
+        let principal = self.inner.principals.by_id(principal_id)?;
+        let personal = self.password_personal_info(principal.as_ref());
+        self.validate_password_with_policy(new_password, tenant, &personal)?;
+        let policy = self.password_policy(tenant);
         let credential = self
             .inner
             .credentials
@@ -1965,11 +2243,28 @@ impl AuthService {
         {
             return Err(invalid_credentials());
         }
+        self.check_password_history(principal_id, &policy, new_password)?;
+        if let Some(tenant) = tenant {
+            self.enforce_hooks(
+                tenant,
+                "pre_password_change",
+                &json!({ "event": "password_change", "principal_id": principal_id, "tenant_id": tenant }),
+            )?;
+        }
+        let old_hash = credential.secret_hash.expose().to_string();
         let hash = self.hash_password_value(new_password)?;
         self.inner
             .credentials
             .replace_password_hash(principal_id, CredentialValue::new(hash))?;
+        self.record_password_history(principal_id, Some(&old_hash), tenant)?;
         self.logout_all(principal_id)?;
+        if let Some(tenant) = tenant {
+            let _ = self.run_hook_phase(
+                Some(tenant),
+                "post_password_change",
+                &json!({ "event": "password_change", "principal_id": principal_id, "tenant_id": tenant }),
+            );
+        }
         self.audit_event(
             AuthAuditEvent::new("auth.password.changed", true).principal(principal_id),
         );
@@ -2232,11 +2527,22 @@ impl AuthService {
             self.inner.config.challenge_ttl_secs
         );
         match method {
-            "email" => self.inner.notifier.send(OutboundMessage::Email {
-                to: normalized.clone(),
-                subject: "Your verification code".into(),
-                body,
-            })?,
+            "email" => {
+                let body = self.render_email_template(
+                    tenant,
+                    "otp",
+                    &json!({
+                        "code": code,
+                        "email": normalized,
+                        "tenant_name": self.inner.config.rp_name,
+                    }),
+                );
+                self.inner.notifier.send(OutboundMessage::Email {
+                    to: normalized.clone(),
+                    subject: "Your verification code".into(),
+                    body,
+                })?
+            }
             _ => self.inner.notifier.send(OutboundMessage::Sms {
                 to: normalized.clone(),
                 body,
@@ -2501,11 +2807,22 @@ impl AuthService {
             self.inner.config.base_url.trim_end_matches('/')
         );
         match kind.as_str() {
-            "email" => self.inner.notifier.send(OutboundMessage::Email {
-                to: normalized,
-                subject: "Your sign-in link".into(),
-                body: format!("Sign in with this one-time link: {link}"),
-            })?,
+            "email" => {
+                let body = self.render_email_template(
+                    tenant,
+                    "magic_link",
+                    &json!({
+                        "link": link,
+                        "email": normalized,
+                        "tenant_name": self.inner.config.rp_name,
+                    }),
+                );
+                self.inner.notifier.send(OutboundMessage::Email {
+                    to: normalized,
+                    subject: "Your sign-in link".into(),
+                    body,
+                })?
+            }
             _ => self.inner.notifier.send(OutboundMessage::Sms {
                 to: normalized,
                 body: format!("Sign in with this one-time link: {link}"),
@@ -2679,4 +2996,30 @@ pub fn mask_identifier(value: &str, kind: &str) -> String {
     } else {
         value.to_string()
     }
+}
+
+fn session_fingerprint(meta: &RequestMeta) -> String {
+    sha256_hex(
+        format!(
+            "{}|{}|{}",
+            meta.user_agent.as_deref().unwrap_or(""),
+            meta.device.as_deref().unwrap_or(""),
+            meta.geolocation.as_deref().unwrap_or("")
+        )
+        .as_str(),
+    )
+}
+
+fn principal_tenant_or_default(service: &AuthService, principal_id: PrincipalId) -> TenantId {
+    service
+        .default_tenant()
+        .filter(|tenant| {
+            service
+                .memberships()
+                .find(principal_id, *tenant)
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .unwrap_or_else(TenantId::new)
 }

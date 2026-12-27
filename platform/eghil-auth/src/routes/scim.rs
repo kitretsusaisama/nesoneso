@@ -22,6 +22,7 @@ pub fn router() -> Router<AuthService> {
         )
         .route("/scim/v2/Schemas", get(schemas))
         .route("/scim/v2/ResourceTypes", get(resource_types))
+        .route("/scim/v2/Bulk", axum::routing::post(bulk))
         .route("/scim/v2/Users", get(list_users).post(create_user))
         .route(
             "/scim/v2/Users/{id}",
@@ -358,6 +359,21 @@ async fn delete_group(
     }
     match service.scim_delete_group(tenant, &id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => map_error(error),
+    }
+}
+
+async fn bulk(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let tenant = match scim_tenant(&service, &headers) {
+        Ok(tenant) => tenant,
+        Err(response) => return response,
+    };
+    match service.scim_bulk(tenant, &body) {
+        Ok(value) => scim_response(StatusCode::OK, value),
         Err(error) => map_error(error),
     }
 }

@@ -143,6 +143,10 @@ struct CreateRoleBody {
     display_name: Option<String>,
     #[serde(default)]
     permissions: Vec<String>,
+    #[serde(default)]
+    parent_role_key: Option<String>,
+    #[serde(default)]
+    auto_assign_domains: Vec<String>,
 }
 
 async fn create_role(
@@ -156,9 +160,19 @@ async fn create_role(
         .or(body.name)
         .ok_or_else(|| err(AppError::validation("role_key is required")))?;
     let display_name = body.display_name.unwrap_or_else(|| role_key.clone());
-    let role = service
+    let mut role = service
         .create_role(tenant, &role_key, &display_name, body.permissions)
         .map_err(err)?;
+    if let Some(parent) = body.parent_role_key.as_deref() {
+        role = service
+            .set_role_parent(tenant, &role.id, Some(parent))
+            .map_err(err)?;
+    }
+    if !body.auto_assign_domains.is_empty() {
+        role = service
+            .set_role_auto_assign_domains(tenant, &role.id, body.auto_assign_domains)
+            .map_err(err)?;
+    }
     Ok(created(serde_json::to_value(role).unwrap_or(Value::Null)))
 }
 
@@ -186,6 +200,10 @@ struct UpdateRoleBody {
     permissions: Option<Vec<String>>,
     #[serde(default)]
     active: Option<bool>,
+    #[serde(default)]
+    parent_role_key: Option<Value>,
+    #[serde(default)]
+    auto_assign_domains: Option<Vec<String>>,
 }
 
 async fn update_role(
@@ -195,7 +213,7 @@ async fn update_role(
     Json(body): Json<UpdateRoleBody>,
 ) -> ApiResult {
     let (_, tenant) = require_admin(&service, &headers)?;
-    let role = service
+    let mut role = service
         .update_role(
             tenant,
             &id,
@@ -204,6 +222,17 @@ async fn update_role(
             body.active,
         )
         .map_err(err)?;
+    if let Some(parent) = body.parent_role_key {
+        let parent = parent.as_str().map(str::to_string);
+        role = service
+            .set_role_parent(tenant, &role.id, parent.as_deref())
+            .map_err(err)?;
+    }
+    if let Some(domains) = body.auto_assign_domains {
+        role = service
+            .set_role_auto_assign_domains(tenant, &role.id, domains)
+            .map_err(err)?;
+    }
     Ok(ok(serde_json::to_value(role).unwrap_or(Value::Null)))
 }
 
@@ -220,6 +249,8 @@ async fn delete_role(
 #[derive(Debug, Deserialize)]
 struct AssignRoleBody {
     principal_id: String,
+    #[serde(default)]
+    expires_at: Option<String>,
 }
 
 async fn assign_role(
@@ -229,8 +260,20 @@ async fn assign_role(
     Json(body): Json<AssignRoleBody>,
 ) -> ApiResult {
     let (_, tenant) = require_admin(&service, &headers)?;
+    let expires_at = body
+        .expires_at
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            time::OffsetDateTime::parse(
+                value.trim(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map_err(|_| err(AppError::validation("expires_at must be RFC3339")))
+        })
+        .transpose()?;
     service
-        .assign_role(tenant, path_principal(&body.principal_id)?, &id)
+        .assign_role_with_expiry(tenant, path_principal(&body.principal_id)?, &id, expires_at)
         .map_err(err)?;
     Ok(ok(json!({ "assigned": true })))
 }

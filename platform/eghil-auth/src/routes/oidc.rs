@@ -30,11 +30,15 @@ pub fn router() -> Router<AuthService> {
         .route("/auth/userinfo", get(userinfo))
         .route("/auth/userinfo", post(userinfo))
         .route("/auth/revoke", post(revoke))
+        .route("/auth/introspect", post(introspect))
+        .route("/auth/register/client", post(register_client))
         .route("/auth/oidc/login", get(oidc_login))
         .route("/auth/oidc/callback", get(oidc_callback))
         .route("/auth/saml/metadata", get(saml_metadata))
         .route("/auth/saml/login", get(saml_login))
         .route("/auth/saml/acs", post(saml_acs))
+        .route("/auth/saml/logout", post(saml_logout_start))
+        .route("/auth/saml/slo", post(saml_slo))
         .route(
             "/auth/admin/oauth-clients",
             get(list_oauth_clients).post(create_oauth_client),
@@ -77,6 +81,11 @@ async fn authorize(
     let tenant = context
         .tenant_id
         .ok_or_else(|| err(AppError::denied("tenant context is required")))?;
+    let response_type = query
+        .response_type
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| err(AppError::validation("response_type is required")))?;
+    let requires_pkce = response_type == "code";
     let request = AuthorizeRequest {
         client_id: query
             .client_id
@@ -86,24 +95,29 @@ async fn authorize(
             .redirect_uri
             .filter(|value| !value.is_empty())
             .ok_or_else(|| err(AppError::validation("redirect_uri is required")))?,
-        response_type: query
-            .response_type
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| err(AppError::validation("response_type is required")))?,
+        response_type,
         scope: query
             .scope
             .filter(|value| !value.is_empty())
             .ok_or_else(|| err(AppError::validation("scope is required")))?,
         state: query.state,
         nonce: query.nonce,
-        code_challenge: query
-            .code_challenge
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| err(AppError::validation("code_challenge is required")))?,
-        code_challenge_method: query
-            .code_challenge_method
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| err(AppError::validation("code_challenge_method is required")))?,
+        code_challenge: if requires_pkce {
+            query
+                .code_challenge
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| err(AppError::validation("code_challenge is required")))?
+        } else {
+            query.code_challenge.unwrap_or_default()
+        },
+        code_challenge_method: if requires_pkce {
+            query
+                .code_challenge_method
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| err(AppError::validation("code_challenge_method is required")))?
+        } else {
+            query.code_challenge_method.unwrap_or_default()
+        },
     };
     let url = service
         .oidc_authorize(&request, context.principal_id, tenant)
@@ -245,6 +259,160 @@ async fn revoke(State(service): State<AuthService>, headers: HeaderMap, body: By
     .ok_or_else(|| err(AppError::validation("token is required")))?;
     service.oidc_revoke(&token).map_err(err)?;
     Ok(ok(json!({})))
+}
+
+async fn introspect(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let (token, token_type_hint, mut client_id, mut client_secret) =
+        if content_type.starts_with("application/json") {
+            let value: Value = serde_json::from_slice(&body)
+                .map_err(|_| err(AppError::validation("introspection body is not valid JSON")))?;
+            (
+                value
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                value
+                    .get("token_type_hint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                value
+                    .get("client_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                value
+                    .get("client_secret")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            )
+        } else {
+            let form = parse_form(&body).map_err(err)?;
+            (
+                form.get("token").cloned().unwrap_or_default(),
+                form.get("token_type_hint").cloned(),
+                form.get("client_id").cloned().unwrap_or_default(),
+                form.get("client_secret").cloned(),
+            )
+        };
+    if let Some((basic_id, basic_secret)) = parse_basic_client(&headers).map_err(err)? {
+        if !client_id.is_empty() && client_id != basic_id {
+            return Err(err(AppError::unauthenticated()));
+        }
+        if client_secret.is_some() {
+            return Err(err(AppError::unauthenticated()));
+        }
+        client_id = basic_id;
+        client_secret = basic_secret;
+    }
+    let response = service
+        .oidc_introspect(
+            &client_id,
+            client_secret.as_deref(),
+            &token,
+            token_type_hint.as_deref(),
+        )
+        .map_err(err)?;
+    Ok(ok(response))
+}
+
+#[derive(Debug, Deserialize)]
+struct DynamicClientBody {
+    #[serde(default)]
+    client_name: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    token_endpoint_auth_method: Option<String>,
+    #[serde(default)]
+    grant_types: Vec<String>,
+    #[serde(default)]
+    response_types: Vec<String>,
+}
+
+async fn register_client(
+    State(service): State<AuthService>,
+    Json(body): Json<DynamicClientBody>,
+) -> ApiResult {
+    if !service.config().registration_open {
+        return Err(err(AppError::denied(
+            "dynamic client registration is closed",
+        )));
+    }
+    let name = body
+        .client_name
+        .or(body.name)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| err(AppError::validation("client_name is required")))?;
+    if body.redirect_uris.is_empty() {
+        return Err(err(AppError::validation("redirect_uris is required")));
+    }
+    let auth_method = body
+        .token_endpoint_auth_method
+        .unwrap_or_else(|| "client_secret_basic".to_string());
+    if !matches!(
+        auth_method.as_str(),
+        "client_secret_basic" | "client_secret_post" | "none"
+    ) {
+        return Err(err(AppError::validation(
+            "token_endpoint_auth_method is not supported",
+        )));
+    }
+    for grant in &body.grant_types {
+        if !matches!(
+            grant.as_str(),
+            "authorization_code" | "refresh_token" | "client_credentials" | "implicit"
+        ) {
+            return Err(err(AppError::validation(format!(
+                "unsupported grant_type: {grant}"
+            ))));
+        }
+    }
+    let mut scopes = body.scopes;
+    if scopes.is_empty() {
+        if let Some(scope) = body.scope {
+            scopes = scope.split_whitespace().map(str::to_string).collect();
+        }
+    }
+    let public_client = auth_method == "none";
+    let (client, secret) = service
+        .register_oauth_client(&name, body.redirect_uris, scopes, public_client)
+        .map_err(err)?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    Ok(super::created(json!({
+        "client_id": client.client_id,
+        "client_secret": secret,
+        "client_name": client.name,
+        "redirect_uris": client.redirect_uris,
+        "scope": client.scopes.join(" "),
+        "grant_types": if body.grant_types.is_empty() {
+            vec!["authorization_code".to_string(), "refresh_token".to_string()]
+        } else {
+            body.grant_types
+        },
+        "response_types": if body.response_types.is_empty() {
+            vec!["code".to_string()]
+        } else {
+            body.response_types
+        },
+        "token_endpoint_auth_method": auth_method,
+        "client_id_issued_at": now,
+        "client_secret_expires_at": if secret.is_some() { 0 } else { 0 },
+    })))
 }
 
 // -------------------------------------------------------------- OIDC client
@@ -402,6 +570,94 @@ async fn saml_acs(
         .map_err(err)?;
     let (value, cookie) = login_body(outcome);
     Ok(with_cookie(ok(value), cookie))
+}
+
+#[derive(Debug, Deserialize)]
+struct SamlLogoutBody {
+    #[serde(default)]
+    connection_id: Option<String>,
+    #[serde(default)]
+    name_id: Option<String>,
+    #[serde(default)]
+    relay_state: Option<String>,
+}
+
+async fn saml_logout_start(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(body): Json<SamlLogoutBody>,
+) -> ApiResult {
+    let context = resolve_auth(&service, &headers)?;
+    let tenant = context
+        .tenant_id
+        .ok_or_else(|| err(AppError::denied("tenant context is required")))?;
+    let name_id = match body.name_id {
+        Some(value) => value,
+        None => {
+            let user = service
+                .get_user_or_view(context.principal_id, Some(tenant))
+                .map_err(err)?;
+            user.email
+                .or(user.phone)
+                .ok_or_else(|| err(AppError::validation("name_id is required")))?
+        }
+    };
+    let started = service
+        .saml_logout_start(
+            tenant,
+            body.connection_id.as_deref(),
+            &name_id,
+            body.relay_state.as_deref(),
+            Some(context.principal_id),
+        )
+        .map_err(err)?;
+    Ok(ok(started))
+}
+
+#[derive(Debug, Deserialize)]
+struct SamlSloBody {
+    #[serde(default, alias = "SAMLRequest")]
+    saml_request: Option<String>,
+    #[serde(default, alias = "SAMLResponse")]
+    saml_response: Option<String>,
+    #[serde(default, alias = "RelayState")]
+    relay_state: Option<String>,
+}
+
+async fn saml_slo(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let parsed = if content_type.starts_with("application/json") {
+        serde_json::from_slice::<SamlSloBody>(&body)
+            .map_err(|_| AppError::validation("SAML SLO body is not valid JSON"))
+            .map_err(err)?
+    } else {
+        let form = parse_form(&body).map_err(err)?;
+        SamlSloBody {
+            saml_request: form.get("SAMLRequest").cloned(),
+            saml_response: form.get("SAMLResponse").cloned(),
+            relay_state: form.get("RelayState").cloned(),
+        }
+    };
+    let message = parsed
+        .saml_request
+        .or(parsed.saml_response)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            err(AppError::validation(
+                "SAMLRequest or SAMLResponse is required",
+            ))
+        })?;
+    let response = service
+        .saml_slo(&message, parsed.relay_state.as_deref())
+        .map_err(err)?;
+    Ok(ok(response))
 }
 
 // ------------------------------------------------------------ SSO admin
