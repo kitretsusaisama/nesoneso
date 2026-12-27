@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod compat_pool;
 pub mod tenant;
 
