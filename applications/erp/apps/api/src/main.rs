@@ -1,10 +1,13 @@
 use std::path::Path;
 use std::time::Duration;
 
+use axum::middleware;
 use eghil_framework::eghil_config::Environment;
+use eghil_framework::SecurityHeaders;
 use eghil_observability::{ObservabilityRuntime, ServiceIdentity, TelemetryConfig};
 use erp_api::{router, ApiState};
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use erp_core_platform::compat_pool::ErpTenantPool;
+use erp_core_platform::state::ErpState;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,21 +35,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     telemetry.start()?;
 
-    let db: Option<PgPool> = if std::env::var("EGHIL_ERP_SKIP_DB").ok().as_deref() == Some("1") {
-        None
+    let skip_db = std::env::var("EGHIL_ERP_SKIP_DB").ok().as_deref() == Some("1");
+    let pool = if skip_db {
+        ErpTenantPool::lazy("postgres://invalid:invalid@127.0.0.1:1/none")?
     } else {
         match cfg.database() {
-            Some(database) => Some(
-                PgPoolOptions::new()
-                    .max_connections(database.max_connections)
-                    .connect(&database.url)
-                    .await?,
-            ),
-            None => None,
+            Some(database) => {
+                ErpTenantPool::connect(&database.url, database.max_connections).await?
+            }
+            None => {
+                return Err(
+                    "config [database] section is required unless EGHIL_ERP_SKIP_DB=1".into(),
+                )
+            }
         }
     };
+    let erp = ErpState::new(pool);
+    let app_state = ApiState::from_erp_state(erp);
 
-    let app = router(ApiState { db });
+    let security = cfg.security();
+    let headers = SecurityHeaders {
+        enabled: security.headers.enabled,
+        hsts_max_age_secs: security.headers.hsts_max_age_secs,
+        hsts_include_subdomains: security.headers.hsts_include_subdomains,
+        csp: security.headers.csp.clone(),
+        referrer_policy: security.headers.referrer_policy.clone(),
+    };
+    let app = router(app_state).layer(middleware::from_fn_with_state(
+        headers,
+        eghil_http::security_headers_fn,
+    ));
+
     let addr: std::net::SocketAddr = cfg.app().listen.parse()?;
     tracing::info!(%addr, "eghil-erp-api listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;

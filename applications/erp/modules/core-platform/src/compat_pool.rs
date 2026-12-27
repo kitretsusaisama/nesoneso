@@ -45,6 +45,7 @@ impl ErpTenantPool {
     pub fn lazy(url: &str) -> Result<Self, AppError> {
         PgPoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(2))
             .connect_lazy(url)
             .map(|pool| Self {
                 pool,
