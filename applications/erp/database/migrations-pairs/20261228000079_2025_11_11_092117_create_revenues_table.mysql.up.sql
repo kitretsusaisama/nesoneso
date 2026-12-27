@@ -1,0 +1,27 @@
+-- Generated from packages/workdo/Account/src/Database/Migrations/2025_11_11_092117_create_revenues_table.php
+CREATE TABLE IF NOT EXISTS `revenues` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `revenue_number` VARCHAR(255) NOT NULL,
+    `revenue_date` DATE NOT NULL,
+    `category_id` BIGINT NOT NULL,
+    `bank_account_id` BIGINT NOT NULL,
+    `chart_of_account_id` BIGINT NULL,
+    `reference_number` VARCHAR(100) NULL,
+    `amount` DECIMAL(15, 2) NOT NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'posted')),
+    `description` TEXT NULL,
+    `approved_by` BIGINT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `revenues_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `revenue_categories`(`id`),
+    CONSTRAINT `revenues_bank_account_id_foreign` FOREIGN KEY (`bank_account_id`) REFERENCES `bank_accounts`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `revenues_chart_of_account_id_foreign` FOREIGN KEY (`chart_of_account_id`) REFERENCES `chart_of_accounts`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `revenues_approved_by_foreign` FOREIGN KEY (`approved_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `revenues_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `revenues_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `revenues_approved_by_index` (`approved_by`),
+    KEY `revenues_creator_id_index` (`creator_id`),
+    KEY `revenues_created_by_index` (`created_by`)
+);

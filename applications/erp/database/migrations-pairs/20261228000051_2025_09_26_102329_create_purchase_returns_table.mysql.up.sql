@@ -1,0 +1,28 @@
+-- Generated from database/migrations/2025_09_26_102329_create_purchase_returns_table.php
+CREATE TABLE IF NOT EXISTS `purchase_returns` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `return_number` VARCHAR(255) NOT NULL,
+    `return_date` DATE NOT NULL,
+    `vendor_id` BIGINT NOT NULL,
+    `warehouse_id` BIGINT NULL,
+    `original_invoice_id` BIGINT NOT NULL,
+    `reason` VARCHAR(255) NOT NULL DEFAULT 'defective' CHECK (reason IN ('defective', 'wrong_item', 'damaged', 'excess_quantity', 'other')),
+    `subtotal` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `tax_amount` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `discount_amount` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `total_amount` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'completed', 'cancelled')),
+    `notes` TEXT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `purchase_returns_vendor_id_foreign` FOREIGN KEY (`vendor_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `purchase_returns_original_invoice_id_foreign` FOREIGN KEY (`original_invoice_id`) REFERENCES `purchase_invoices`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `purchase_returns_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `purchase_returns_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `purchase_returns_creator_id_index` (`creator_id`),
+    KEY `purchase_returns_created_by_index` (`created_by`),
+    KEY `purchase_returns_status_return_date_index` (`status`, `return_date`),
+    KEY `purchase_returns_vendor_id_index` (`vendor_id`)
+);

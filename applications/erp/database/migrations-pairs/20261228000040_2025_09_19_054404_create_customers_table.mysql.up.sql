@@ -1,0 +1,26 @@
+-- Generated from packages/workdo/Account/src/Database/Migrations/2025_09_19_054404_create_customers_table.php
+CREATE TABLE IF NOT EXISTS `customers` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `user_id` BIGINT NULL,
+    `customer_code` VARCHAR(255) NOT NULL,
+    `company_name` VARCHAR(255) NOT NULL,
+    `contact_person_name` VARCHAR(255) NOT NULL,
+    `contact_person_email` VARCHAR(255) NOT NULL,
+    `contact_person_mobile` VARCHAR(255) NULL,
+    `tax_number` VARCHAR(255) NULL,
+    `payment_terms` VARCHAR(255) NULL,
+    `billing_address` JSON NULL,
+    `shipping_address` JSON NULL,
+    `same_as_billing` TINYINT(1) NOT NULL DEFAULT 0,
+    `notes` TEXT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `customers_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `customers_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `customers_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `customers_user_id_index` (`user_id`),
+    KEY `customers_creator_id_index` (`creator_id`),
+    KEY `customers_created_by_index` (`created_by`)
+);

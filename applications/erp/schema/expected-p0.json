@@ -1,5 +1,124 @@
 {
   "tables": {
+    "account_categories": {
+      "columns": {
+        "code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "account_categories.created_by->users.id:cascade",
+        "account_categories.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "account_categories:created_by:index",
+        "account_categories:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "account_types": {
+      "columns": {
+        "category_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "is_system_type": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "normal_balance": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "account_types.category_id->account_categories.id:cascade",
+        "account_types.created_by->users.id:cascade",
+        "account_types.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "account_types:created_by:index",
+        "account_types:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "add_ons": {
       "columns": {
         "created_at": {
@@ -53,6 +172,160 @@
       },
       "foreign_keys": [],
       "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "bank_accounts": {
+      "columns": {
+        "account_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "account_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "account_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "bank_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "branch_name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "current_balance": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "gl_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "iban": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "opening_balance": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "payment_gateway": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "routing_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "swift_code": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "bank_accounts.created_by->users.id:cascade",
+        "bank_accounts.creator_id->users.id:set_null",
+        "bank_accounts.gl_account_id->chart_of_accounts.id:set_null"
+      ],
+      "indexes": [
+        "bank_accounts:created_by:index",
+        "bank_accounts:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "bank_transactions": {
+      "columns": {
+        "amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "bank_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reconciliation_status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "running_balance": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "transaction_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "transaction_status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "transaction_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "bank_transactions.bank_account_id->bank_accounts.id:cascade",
+        "bank_transactions.created_by->users.id:cascade"
+      ],
+      "indexes": [
+        "bank_transactions:created_by:index"
+      ],
       "primary_key": [
         "id"
       ]
@@ -120,6 +393,89 @@
         "id"
       ]
     },
+    "bank_transfers": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "from_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "journal_entry_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "to_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "transfer_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "transfer_charges": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "transfer_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "transfer_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "bank_transfers.created_by->users.id:cascade",
+        "bank_transfers.creator_id->users.id:set_null",
+        "bank_transfers.from_account_id->bank_accounts.id:cascade",
+        "bank_transfers.journal_entry_id->journal_entries.id:set_null",
+        "bank_transfers.to_account_id->bank_accounts.id:cascade"
+      ],
+      "indexes": [
+        "bank_transfers:created_by:index",
+        "bank_transfers:creator_id:index",
+        "bank_transfers:from_account_id:index",
+        "bank_transfers:status:index",
+        "bank_transfers:to_account_id:index",
+        "bank_transfers:transfer_date:index",
+        "bank_transfers:transfer_number:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "cache": {
       "columns": {
         "expiration": {
@@ -160,6 +516,196 @@
       "indexes": [],
       "primary_key": [
         "key"
+      ]
+    },
+    "ch_favorites": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "favorite_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "ch_messages": {
+      "columns": {
+        "attachment": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "body": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "deleted_by_receiver": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "deleted_by_sender": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "from_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "seen": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "to_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "ch_pinned": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "pinned_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "ch_pinned.pinned_id->users.id:cascade",
+        "ch_pinned.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "ch_pinned:user_id_pinned_id:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "chart_of_accounts": {
+      "columns": {
+        "account_code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "account_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "account_type_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "current_balance": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "is_system_account": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "level": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "normal_balance": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "opening_balance": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "parent_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "chart_of_accounts.account_type_id->account_types.id:cascade",
+        "chart_of_accounts.created_by->users.id:set_null",
+        "chart_of_accounts.creator_id->users.id:set_null",
+        "chart_of_accounts.parent_account_id->chart_of_accounts.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
       ]
     },
     "coupons": {
@@ -246,6 +792,255 @@
         "id"
       ]
     },
+    "credit_note_applications": {
+      "columns": {
+        "application_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "applied_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "credit_note_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payment_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "credit_note_applications.created_by->users.id:cascade",
+        "credit_note_applications.creator_id->users.id:set_null",
+        "credit_note_applications.credit_note_id->credit_notes.id:cascade",
+        "credit_note_applications.payment_id->customer_payments.id:cascade"
+      ],
+      "indexes": [
+        "credit_note_applications:created_by:index",
+        "credit_note_applications:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "credit_note_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "credit_note_item_taxes.item_id->credit_note_items.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "credit_note_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "credit_note_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "credit_note_items.credit_note_id->credit_notes.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "credit_notes": {
+      "columns": {
+        "applied_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "approved_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "balance_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "credit_note_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "credit_note_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "customer_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "return_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "credit_notes.approved_by->users.id:set_null",
+        "credit_notes.created_by->users.id:cascade",
+        "credit_notes.creator_id->users.id:set_null",
+        "credit_notes.customer_id->users.id:cascade",
+        "credit_notes.invoice_id->sales_invoices.id:set_null",
+        "credit_notes.return_id->sales_invoice_returns.id:set_null"
+      ],
+      "indexes": [
+        "credit_notes:approved_by:index",
+        "credit_notes:created_by:index",
+        "credit_notes:creator_id:index",
+        "credit_notes:customer_id:index",
+        "credit_notes:status_credit_note_date:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "custom_pages": {
       "columns": {
         "content": {
@@ -292,6 +1087,467 @@
       "foreign_keys": [],
       "indexes": [
         "custom_pages:slug:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "customer_payment_allocations": {
+      "columns": {
+        "allocated_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payment_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "customer_payment_allocations.created_by->users.id:cascade",
+        "customer_payment_allocations.creator_id->users.id:set_null",
+        "customer_payment_allocations.invoice_id->sales_invoices.id:cascade",
+        "customer_payment_allocations.payment_id->customer_payments.id:cascade"
+      ],
+      "indexes": [
+        "customer_payment_allocations:created_by:index",
+        "customer_payment_allocations:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "customer_payments": {
+      "columns": {
+        "bank_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "customer_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "payment_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "payment_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "payment_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "customer_payments.bank_account_id->bank_accounts.id:cascade",
+        "customer_payments.created_by->users.id:cascade",
+        "customer_payments.creator_id->users.id:set_null",
+        "customer_payments.customer_id->users.id:cascade"
+      ],
+      "indexes": [
+        "customer_payments:created_by:index",
+        "customer_payments:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "customers": {
+      "columns": {
+        "billing_address": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "company_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "contact_person_email": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "contact_person_mobile": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "contact_person_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "customer_code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "payment_terms": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "same_as_billing": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "shipping_address": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "tax_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "customers.created_by->users.id:cascade",
+        "customers.creator_id->users.id:set_null",
+        "customers.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "customers:created_by:index",
+        "customers:creator_id:index",
+        "customers:user_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "debit_note_applications": {
+      "columns": {
+        "application_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "applied_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "debit_note_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payment_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "debit_note_applications.created_by->users.id:cascade",
+        "debit_note_applications.creator_id->users.id:set_null",
+        "debit_note_applications.debit_note_id->debit_notes.id:cascade",
+        "debit_note_applications.payment_id->vendor_payments.id:cascade"
+      ],
+      "indexes": [
+        "debit_note_applications:created_by:index",
+        "debit_note_applications:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "debit_note_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "debit_note_item_taxes.item_id->debit_note_items.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "debit_note_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "debit_note_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "debit_note_items.debit_note_id->debit_notes.id:cascade"
+      ],
+      "indexes": [
+        "debit_note_items:created_by:index",
+        "debit_note_items:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "debit_notes": {
+      "columns": {
+        "applied_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "approved_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "balance_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "debit_note_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "debit_note_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "return_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "vendor_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "debit_notes.approved_by->users.id:set_null",
+        "debit_notes.created_by->users.id:cascade",
+        "debit_notes.creator_id->users.id:set_null",
+        "debit_notes.invoice_id->purchase_invoices.id:set_null",
+        "debit_notes.return_id->purchase_returns.id:set_null",
+        "debit_notes.vendor_id->users.id:cascade"
+      ],
+      "indexes": [
+        "debit_notes:created_by:index",
+        "debit_notes:creator_id:index",
+        "debit_notes:debit_note_number:unique"
       ],
       "primary_key": [
         "id"
@@ -389,6 +1645,142 @@
         "id"
       ]
     },
+    "expense_categories": {
+      "columns": {
+        "category_code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "category_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "gl_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "expense_categories.created_by->users.id:cascade",
+        "expense_categories.creator_id->users.id:set_null",
+        "expense_categories.gl_account_id->chart_of_accounts.id:set_null"
+      ],
+      "indexes": [
+        "expense_categories:created_by:index",
+        "expense_categories:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "expenses": {
+      "columns": {
+        "amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "approved_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "bank_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "category_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "chart_of_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "expense_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "expense_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "expenses.approved_by->users.id:set_null",
+        "expenses.bank_account_id->bank_accounts.id:cascade",
+        "expenses.category_id->expense_categories.id:no_action",
+        "expenses.chart_of_account_id->chart_of_accounts.id:set_null",
+        "expenses.created_by->users.id:cascade",
+        "expenses.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "expenses:approved_by:index",
+        "expenses:created_by:index",
+        "expenses:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "failed_jobs": {
       "columns": {
         "connection": {
@@ -423,6 +1815,164 @@
       "foreign_keys": [],
       "indexes": [
         "failed_jobs:uuid:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "helpdesk_categories": {
+      "columns": {
+        "color": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "helpdesk_categories.created_by->users.id:cascade",
+        "helpdesk_categories.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "helpdesk_categories:created_by:index",
+        "helpdesk_categories:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "helpdesk_replies": {
+      "columns": {
+        "attachments": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_internal": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "message": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "ticket_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "helpdesk_replies.created_by->users.id:cascade",
+        "helpdesk_replies.ticket_id->helpdesk_tickets.id:cascade"
+      ],
+      "indexes": [
+        "helpdesk_replies:created_by:index",
+        "helpdesk_replies:ticket_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "helpdesk_tickets": {
+      "columns": {
+        "category_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "priority": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "resolved_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "ticket_id": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "title": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "helpdesk_tickets.category_id->helpdesk_categories.id:set_null",
+        "helpdesk_tickets.created_by->users.id:cascade"
+      ],
+      "indexes": [
+        "helpdesk_tickets:category_id:index",
+        "helpdesk_tickets:created_by:index",
+        "helpdesk_tickets:ticket_id:unique"
       ],
       "primary_key": [
         "id"
@@ -511,6 +2061,140 @@
       "foreign_keys": [],
       "indexes": [
         "jobs:queue:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "journal_entries": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "entry_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "journal_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "journal_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "reference_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "reference_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "total_credit": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_debit": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "journal_entries.created_by->users.id:cascade",
+        "journal_entries.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "journal_entries:created_by:index",
+        "journal_entries:creator_id:index",
+        "journal_entries:entry_type_status:index",
+        "journal_entries:journal_date:index",
+        "journal_entries:journal_number:unique",
+        "journal_entries:reference_type_reference_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "journal_entry_items": {
+      "columns": {
+        "account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "credit_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "debit_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "journal_entry_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "journal_entry_items.account_id->chart_of_accounts.id:cascade",
+        "journal_entry_items.created_by->users.id:cascade",
+        "journal_entry_items.creator_id->users.id:set_null",
+        "journal_entry_items.journal_entry_id->journal_entries.id:cascade"
+      ],
+      "indexes": [
+        "journal_entry_items:account_id:index",
+        "journal_entry_items:created_by:index",
+        "journal_entry_items:creator_id:index",
+        "journal_entry_items:journal_entry_id:index"
       ],
       "primary_key": [
         "id"
@@ -1019,6 +2703,59 @@
         "id"
       ]
     },
+    "opening_balances": {
+      "columns": {
+        "account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "balance_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "effective_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "financial_year": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "opening_balance": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "opening_balances.account_id->chart_of_accounts.id:cascade",
+        "opening_balances.created_by->users.id:set_null",
+        "opening_balances.creator_id->users.id:set_null"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
     "orders": {
       "columns": {
         "card_exp_month": {
@@ -1514,6 +3251,532 @@
         "id"
       ]
     },
+    "purchase_invoice_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_invoice_item_taxes.item_id->purchase_invoice_items.id:cascade"
+      ],
+      "indexes": [
+        "purchase_invoice_item_taxes:item_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "purchase_invoice_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_invoice_items.invoice_id->purchase_invoices.id:cascade"
+      ],
+      "indexes": [
+        "purchase_invoice_items:invoice_id:index",
+        "purchase_invoice_items:product_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "purchase_invoices": {
+      "columns": {
+        "balance_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "debit_note_applied": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "due_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "invoice_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "paid_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "payment_terms": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "vendor_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_invoices.created_by->users.id:cascade",
+        "purchase_invoices.creator_id->users.id:set_null",
+        "purchase_invoices.vendor_id->users.id:cascade"
+      ],
+      "indexes": [
+        "purchase_invoices:created_by:index",
+        "purchase_invoices:creator_id:index",
+        "purchase_invoices:status_invoice_date:index",
+        "purchase_invoices:vendor_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "purchase_return_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_return_item_taxes.item_id->purchase_return_items.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "purchase_return_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "original_invoice_item_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "original_quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "return_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "return_quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_return_items.return_id->purchase_returns.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "purchase_returns": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "original_invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "return_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "return_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "vendor_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "purchase_returns.created_by->users.id:cascade",
+        "purchase_returns.creator_id->users.id:set_null",
+        "purchase_returns.original_invoice_id->purchase_invoices.id:cascade",
+        "purchase_returns.vendor_id->users.id:cascade"
+      ],
+      "indexes": [
+        "purchase_returns:created_by:index",
+        "purchase_returns:creator_id:index",
+        "purchase_returns:status_return_date:index",
+        "purchase_returns:vendor_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "revenue_categories": {
+      "columns": {
+        "category_code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "category_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "gl_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "revenue_categories.created_by->users.id:cascade",
+        "revenue_categories.creator_id->users.id:set_null",
+        "revenue_categories.gl_account_id->chart_of_accounts.id:set_null"
+      ],
+      "indexes": [
+        "revenue_categories:created_by:index",
+        "revenue_categories:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "revenues": {
+      "columns": {
+        "amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "approved_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "bank_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "category_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "chart_of_account_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "revenue_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "revenue_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "revenues.approved_by->users.id:set_null",
+        "revenues.bank_account_id->bank_accounts.id:cascade",
+        "revenues.category_id->revenue_categories.id:no_action",
+        "revenues.chart_of_account_id->chart_of_accounts.id:set_null",
+        "revenues.created_by->users.id:cascade",
+        "revenues.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "revenues:approved_by:index",
+        "revenues:created_by:index",
+        "revenues:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "role_has_permissions": {
       "columns": {
         "permission_id": {
@@ -1574,6 +3837,590 @@
         "roles.created_by->users.id:cascade"
       ],
       "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoice_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoice_item_taxes.item_id->sales_invoice_items.id:cascade"
+      ],
+      "indexes": [
+        "sales_invoice_item_taxes:item_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoice_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoice_items.invoice_id->sales_invoices.id:cascade"
+      ],
+      "indexes": [
+        "sales_invoice_items:invoice_id:index",
+        "sales_invoice_items:product_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoice_return_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoice_return_item_taxes.item_id->sales_invoice_return_items.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoice_return_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "original_invoice_item_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "original_quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "return_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "return_quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoice_return_items.return_id->sales_invoice_returns.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoice_returns": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "customer_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "original_invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "reason": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "return_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "return_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoice_returns.created_by->users.id:cascade",
+        "sales_invoice_returns.creator_id->users.id:set_null",
+        "sales_invoice_returns.customer_id->users.id:cascade",
+        "sales_invoice_returns.original_invoice_id->sales_invoices.id:cascade"
+      ],
+      "indexes": [
+        "sales_invoice_returns:created_by:index",
+        "sales_invoice_returns:creator_id:index",
+        "sales_invoice_returns:customer_id:index",
+        "sales_invoice_returns:status_return_date:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_invoices": {
+      "columns": {
+        "balance_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "customer_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "due_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "invoice_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "paid_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "payment_terms": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_invoices.created_by->users.id:cascade",
+        "sales_invoices.creator_id->users.id:set_null",
+        "sales_invoices.customer_id->users.id:cascade"
+      ],
+      "indexes": [
+        "sales_invoices:created_by:index",
+        "sales_invoices:creator_id:index",
+        "sales_invoices:customer_id:index",
+        "sales_invoices:status_invoice_date:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_proposal_item_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "item_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tax_rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_proposal_item_taxes.item_id->sales_proposal_items.id:cascade"
+      ],
+      "indexes": [
+        "sales_proposal_item_taxes:item_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_proposal_items": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "discount_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "proposal_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_percentage": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "unit_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_proposal_items.proposal_id->sales_proposals.id:cascade"
+      ],
+      "indexes": [
+        "sales_proposal_items:product_id:index",
+        "sales_proposal_items:proposal_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sales_proposals": {
+      "columns": {
+        "converted_to_invoice": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "customer_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "due_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "payment_terms": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "proposal_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "proposal_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "subtotal": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "total_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "sales_proposals.created_by->users.id:cascade",
+        "sales_proposals.creator_id->users.id:set_null",
+        "sales_proposals.customer_id->users.id:cascade",
+        "sales_proposals.invoice_id->sales_invoices.id:set_null"
+      ],
+      "indexes": [
+        "sales_proposals:created_by:index",
+        "sales_proposals:creator_id:index",
+        "sales_proposals:customer_id:index",
+        "sales_proposals:status_proposal_date:index"
+      ],
       "primary_key": [
         "id"
       ]
@@ -1650,6 +4497,67 @@
       ],
       "indexes": [
         "settings:created_by:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "transfers": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "date": {
+          "data_type": "date",
+          "nullable": true
+        },
+        "from_warehouse": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "quantity": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "to_warehouse": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "transfers.created_by->users.id:cascade",
+        "transfers.creator_id->users.id:set_null",
+        "transfers.from_warehouse->warehouses.id:cascade",
+        "transfers.product_id->product_service_items.id:cascade",
+        "transfers.to_warehouse->warehouses.id:cascade"
+      ],
+      "indexes": [
+        "transfers:created_by:index",
+        "transfers:creator_id:index",
+        "transfers:from_warehouse:index",
+        "transfers:product_id:index",
+        "transfers:to_warehouse:index"
       ],
       "primary_key": [
         "id"
@@ -1837,6 +4745,196 @@
         "users:created_by:index",
         "users:creator_id:index",
         "users:slug:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "vendor_payment_allocations": {
+      "columns": {
+        "allocated_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "invoice_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payment_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "vendor_payment_allocations.invoice_id->purchase_invoices.id:no_action",
+        "vendor_payment_allocations.payment_id->vendor_payments.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "vendor_payments": {
+      "columns": {
+        "bank_account_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "payment_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "payment_date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "payment_number": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "reference_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "vendor_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "vendor_payments.bank_account_id->bank_accounts.id:cascade",
+        "vendor_payments.created_by->users.id:cascade",
+        "vendor_payments.creator_id->users.id:set_null",
+        "vendor_payments.vendor_id->users.id:cascade"
+      ],
+      "indexes": [
+        "vendor_payments:created_by:index",
+        "vendor_payments:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "vendors": {
+      "columns": {
+        "billing_address": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "company_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "contact_person_email": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "contact_person_mobile": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "contact_person_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "notes": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "payment_terms": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "same_as_billing": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "shipping_address": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "tax_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "vendor_code": {
+          "data_type": "character varying",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "vendors.created_by->users.id:cascade",
+        "vendors.creator_id->users.id:set_null",
+        "vendors.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "vendors:created_by:index",
+        "vendors:creator_id:index",
+        "vendors:user_id:index"
       ],
       "primary_key": [
         "id"

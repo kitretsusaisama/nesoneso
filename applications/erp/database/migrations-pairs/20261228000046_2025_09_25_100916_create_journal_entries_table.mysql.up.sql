@@ -1,0 +1,25 @@
+-- Generated from packages/workdo/Account/src/Database/Migrations/2025_09_25_100916_create_journal_entries_table.php
+CREATE TABLE IF NOT EXISTS `journal_entries` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `journal_number` VARCHAR(255) NOT NULL,
+    `journal_date` DATE NOT NULL,
+    `entry_type` VARCHAR(255) NOT NULL CHECK (entry_type IN ('automatic', 'manual')),
+    `reference_type` VARCHAR(255) NOT NULL,
+    `reference_id` BIGINT NULL,
+    `description` TEXT NOT NULL,
+    `total_debit` DECIMAL(15, 2) NOT NULL,
+    `total_credit` DECIMAL(15, 2) NOT NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'posted', 'reversed')),
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `journal_entries_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `journal_entries_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    UNIQUE KEY `journal_entries_journal_number_unique` (`journal_number`),
+    KEY `journal_entries_creator_id_index` (`creator_id`),
+    KEY `journal_entries_created_by_index` (`created_by`),
+    KEY `journal_entries_entry_type_status_index` (`entry_type`, `status`),
+    KEY `journal_entries_reference_type_reference_id_index` (`reference_type`, `reference_id`),
+    KEY `journal_entries_journal_date_index` (`journal_date`)
+);

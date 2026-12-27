@@ -1,0 +1,26 @@
+-- Generated from packages/workdo/Account/src/Database/Migrations/2025_09_25_100915_create_bank_accounts_table.php
+CREATE TABLE IF NOT EXISTS `bank_accounts` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `account_number` VARCHAR(255) NOT NULL,
+    `account_name` VARCHAR(255) NOT NULL,
+    `bank_name` VARCHAR(255) NOT NULL,
+    `branch_name` VARCHAR(255) NULL,
+    `account_type` VARCHAR(255) NOT NULL DEFAULT '0',
+    `payment_gateway` VARCHAR(255) NULL,
+    `opening_balance` DECIMAL(10, 2) NULL,
+    `current_balance` DECIMAL(10, 2) NULL,
+    `iban` VARCHAR(255) NULL,
+    `swift_code` VARCHAR(255) NULL,
+    `routing_number` VARCHAR(255) NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 0,
+    `gl_account_id` BIGINT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `bank_accounts_gl_account_id_foreign` FOREIGN KEY (`gl_account_id`) REFERENCES `chart_of_accounts`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `bank_accounts_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `bank_accounts_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `bank_accounts_creator_id_index` (`creator_id`),
+    KEY `bank_accounts_created_by_index` (`created_by`)
+);

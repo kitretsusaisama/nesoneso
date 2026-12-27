@@ -548,6 +548,9 @@ def convert_sources(sources, source_root, out_dir, manifest_path, expected_path,
             match = re.search(r'^\s*name\s*=\s*"([^"]+)"', block, re.M)
             if not match or match.group(1) in generated_names:
                 continue
+            up_match = re.search(r'^\s*up\s*=\s*"([^"]+)"', block, re.M)
+            if not up_match or not (out_dir / up_match.group(1)).is_file():
+                continue
             manifest_lines.extend(line for line in block.strip().splitlines())
             manifest_lines.append("")
     manifest_path.write_text("\n".join(manifest_lines), encoding="utf-8")
