@@ -1,0 +1,48 @@
+name: EGHIL ERP
+
+on:
+  pull_request:
+    paths:
+      - 'applications/erp/**'
+      - '.github/workflows/eghil-erp.yml'
+  push:
+    branches: [main, worktree-clean-framework]
+    paths:
+      - 'applications/erp/**'
+      - '.github/workflows/eghil-erp.yml'
+
+jobs:
+  erp-p0:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: eghil
+          POSTGRES_PASSWORD: eghil_dev_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U eghil"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      EGHIL_ERP_TEST_DATABASE_URL: postgres://eghil:eghil_dev_only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: applications/erp -> target
+      - name: Python converter tests
+        run: python3 -m unittest discover -s applications/erp/tools -p 'test_*.py' -v
+      - name: Rust formatting
+        run: cargo fmt --manifest-path applications/erp/Cargo.toml --all -- --check
+      - name: Rust clippy
+        run: cargo clippy --manifest-path applications/erp/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo test --manifest-path applications/erp/Cargo.toml --workspace

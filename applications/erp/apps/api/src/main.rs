@@ -13,13 +13,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut telemetry_config = TelemetryConfig::from_section(cfg.telemetry());
     if cfg.telemetry().and_then(|s| s.get("format")).is_none() {
-        telemetry_config.format = if cfg.app().env.is_prod()
-            || matches!(cfg.app().env, Environment::Staging)
-        {
-            "json".into()
-        } else {
-            "pretty".into()
-        };
+        telemetry_config.format =
+            if cfg.app().env.is_prod() || matches!(cfg.app().env, Environment::Staging) {
+                "json".into()
+            } else {
+                "pretty".into()
+            };
     }
     if let Ok(level) = std::env::var("RUST_LOG") {
         telemetry_config.level = level;

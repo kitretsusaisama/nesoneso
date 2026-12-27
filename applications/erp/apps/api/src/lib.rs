@@ -21,7 +21,10 @@ async fn readyz(State(state): State<ApiState>) -> Response {
     let Some(pool) = state.db else {
         return (StatusCode::SERVICE_UNAVAILABLE, "database not configured").into_response();
     };
-    match sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&pool).await {
+    match sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&pool)
+        .await
+    {
         Ok(_) => (StatusCode::OK, "ready").into_response(),
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response(),
     }

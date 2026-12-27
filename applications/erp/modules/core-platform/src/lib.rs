@@ -15,7 +15,13 @@ mod tests {
     fn manifest_declares_warehouse_routes() {
         let manifest = module_manifest();
         assert_eq!(manifest.module.name, MODULE_NAME);
-        assert!(manifest.routes.iter().any(|r| r.path == "/api/v1/warehouses"));
-        assert!(manifest.routes.iter().any(|r| r.method.eq_ignore_ascii_case("POST")));
+        assert!(manifest
+            .routes
+            .iter()
+            .any(|r| r.path == "/api/v1/warehouses"));
+        assert!(manifest
+            .routes
+            .iter()
+            .any(|r| r.method.eq_ignore_ascii_case("POST")));
     }
 }
