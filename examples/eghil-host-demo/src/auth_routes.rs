@@ -552,6 +552,7 @@ pub(crate) fn build_native_auth(
     components.granted_capabilities = granted_capabilities;
     components.default_tenant = default_tenant;
     components.notifier = Some(std::sync::Arc::new(HostAuthNotifier { mail }));
+    components.cache = Some(std::sync::Arc::new(eghil_auth::AuthCache::default()));
     eghil_auth::AuthService::new(components)
 }
 

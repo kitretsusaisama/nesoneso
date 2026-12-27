@@ -88,7 +88,12 @@ pub fn router() -> Router<AuthService> {
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+    Json(json!({
+        "status": "ok",
+        "message": "SSO Platform API is healthy",
+        "service": "eghil-auth",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
 }
 
 #[derive(Debug, Deserialize)]

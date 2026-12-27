@@ -10,7 +10,9 @@ mod scim;
 
 use std::collections::HashMap;
 
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use eghil_foundation::{AppError, PrincipalId, TenantId};
@@ -25,6 +27,7 @@ pub(crate) type ApiError = (StatusCode, Json<Value>);
 pub(crate) type ApiResult = Result<Response, ApiError>;
 
 pub fn router(service: AuthService) -> Router {
+    let throttle_state = service.clone();
     Router::new()
         .merge(auth::router())
         .merge(oidc::router())
@@ -32,7 +35,94 @@ pub fn router(service: AuthService) -> Router {
         .merge(admin::router())
         .merge(enterprise::router())
         .merge(crate::console::router())
+        .layer(middleware::from_fn(platform_headers))
+        .layer(middleware::from_fn_with_state(
+            throttle_state,
+            api_rate_limit,
+        ))
         .with_state(service)
+}
+
+/// Request ID + defensive security headers applied to the entire native auth
+/// surface (mirrors the source middleware stack without hiding host headers).
+async fn platform_headers(request: Request, next: Next) -> Response {
+    let incoming_id = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .map(str::to_string);
+    let request_id = incoming_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-request-id"),
+        HeaderValue::from_str(&request_id).unwrap_or_else(|_| HeaderValue::from_static("invalid")),
+    );
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "strict-origin-when-cross-origin"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=()",
+        ),
+    ] {
+        headers
+            .entry(HeaderName::from_static(name))
+            .or_insert(HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Global token-bucket admission gate when the host configured a throttle
+/// store. Harnesses without a throttle store pass through (per-route limits
+/// still apply on sensitive auth endpoints).
+async fn api_rate_limit(
+    State(service): State<AuthService>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !service.throttle_present() {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let method = request.method().as_str();
+    let skip = method == "OPTIONS"
+        || path.ends_with("/health")
+        || path == "/health"
+        || path.contains("/.well-known/")
+        || path.ends_with("/auth/certs")
+        || path.starts_with("/api-docs")
+        || path.starts_with("/swagger-ui")
+        || path.contains("/admin/login")
+        || path.contains("/admin/register");
+    if skip {
+        return next.run(request).await;
+    }
+    let ip = request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .or_else(|| {
+            request
+                .headers()
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| value.len() <= 128)
+        })
+        .unwrap_or("anonymous");
+    let key = format!("auth:http:{ip}:{method}:{path}");
+    match service.take_throttle(&key, 300, 5.0).await {
+        Ok(true) => next.run(request).await,
+        Ok(false) => error_json(&crate::error::rate_limited()).into_response(),
+        Err(error) => error_json(&error).into_response(),
+    }
 }
 
 pub(crate) fn err(error: AppError) -> ApiError {

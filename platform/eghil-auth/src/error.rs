@@ -78,9 +78,18 @@ pub fn error_json(err: &AppError) -> (StatusCode, axum::Json<Value>) {
     } else {
         err.public_message.clone()
     };
+    // RFC 7807-style fields are additive; existing clients keep reading
+    // `error`/`code`, while problem+json aware clients get type/title/status/
+    // detail. Internal error details are never included.
+    let type_url = format!("https://auth.eghil.dev/errors/{}", err.code);
     (
         status,
         axum::Json(json!({
+            "type": type_url,
+            "title": public,
+            "status": status.as_u16(),
+            "detail": public,
+            "message": public,
             "error": public,
             "code": err.code,
         })),

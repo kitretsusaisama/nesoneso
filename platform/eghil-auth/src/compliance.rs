@@ -353,6 +353,7 @@ impl AuthService {
             },
             "sessions_enabled": self.sessions().is_some(),
             "rate_limit_enabled": self.throttle_present(),
+            "cache": self.cache().map(|cache| cache.snapshot()),
         })
     }
 }

@@ -101,6 +101,23 @@ impl AuthService {
             .get("data")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if matches!(
+            action,
+            "submit_password"
+                | "authenticate"
+                | "verify_mfa"
+                | "submit_otp"
+                | "submit_webauthn"
+                | "set_password"
+        ) {
+            let attempts = data.get("attempts").and_then(Value::as_u64).unwrap_or(0);
+            if attempts >= 10 {
+                return Err(AppError::denied(
+                    "too many authentication attempts in this flow; start a new flow",
+                ));
+            }
+            data["attempts"] = json!(attempts + 1);
+        }
         let mut result = Value::Null;
         let mut error = Value::Null;
         let mut state = "in_progress".to_string();

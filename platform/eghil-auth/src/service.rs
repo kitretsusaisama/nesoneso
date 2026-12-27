@@ -184,6 +184,7 @@ pub struct AuthComponents {
     pub default_tenant: Option<TenantId>,
     pub risk: Option<RiskEngine>,
     pub clock: Option<Arc<dyn Clock>>,
+    pub cache: Option<Arc<crate::cache::AuthCache>>,
 }
 
 impl AuthComponents {
@@ -212,6 +213,7 @@ impl AuthComponents {
             default_tenant: None,
             risk: None,
             clock: None,
+            cache: None,
         }
     }
 }
@@ -234,6 +236,7 @@ struct Inner {
     risk: RiskEngine,
     anomaly: Arc<crate::risk::AnomalyDetector>,
     clock: Arc<dyn Clock>,
+    cache: Option<Arc<crate::cache::AuthCache>>,
     dummy_hash: OnceLock<String>,
     audit_chain_lock: std::sync::Mutex<()>,
     metrics: std::sync::Mutex<std::collections::HashMap<String, i64>>,
@@ -292,6 +295,7 @@ impl AuthService {
                 risk: components.risk.unwrap_or_default(),
                 anomaly: Arc::new(crate::risk::AnomalyDetector::default()),
                 clock: components.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+                cache: components.cache,
                 dummy_hash: OnceLock::new(),
                 audit_chain_lock: std::sync::Mutex::new(()),
                 metrics: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -422,6 +426,10 @@ impl AuthService {
 
     pub fn now(&self) -> OffsetDateTime {
         self.inner.clock.now()
+    }
+
+    pub fn cache(&self) -> Option<&Arc<crate::cache::AuthCache>> {
+        self.inner.cache.as_ref()
     }
 
     pub(crate) fn audit_event(&self, event: AuthAuditEvent) {

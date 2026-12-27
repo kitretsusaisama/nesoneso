@@ -292,12 +292,27 @@ impl AuthService {
     // ------------------------------------------------------ settings/branding
 
     pub fn get_tenant_settings(&self, tenant: TenantId) -> TenantSettings {
-        self.store()
+        let cache_key = format!("auth:tenant-settings:{tenant}");
+        if let Some(cache) = self.cache() {
+            if let Some(raw) = cache.get(&cache_key) {
+                if let Ok(settings) = serde_json::from_str::<TenantSettings>(&raw) {
+                    return settings;
+                }
+            }
+        }
+        let settings = self
+            .store()
             .get(KIND_TENANT_SETTINGS, &tenant.to_string())
             .ok()
             .flatten()
             .and_then(|record| serde_json::from_value::<TenantSettings>(record.data).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(cache) = self.cache() {
+            if let Ok(raw) = serde_json::to_string(&settings) {
+                cache.set(&cache_key, &raw, std::time::Duration::from_secs(60));
+            }
+        }
+        settings
     }
 
     pub fn update_tenant_settings(
@@ -377,6 +392,9 @@ impl AuthService {
         } else {
             self.store()
                 .insert(AuthRecord::new(KIND_TENANT_SETTINGS, key, data, now).tenant(tenant))?;
+        }
+        if let Some(cache) = self.cache() {
+            cache.delete(&format!("auth:tenant-settings:{tenant}"));
         }
         self.record_audit(AuthAuditEvent::new("auth.tenant.settings_updated", true).tenant(tenant));
         Ok(settings)

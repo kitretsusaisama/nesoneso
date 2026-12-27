@@ -95,6 +95,8 @@ pub fn router() -> Router<AuthService> {
         .route("/auth/admin/anomalies", get(anomaly_status))
         .route("/auth/admin/anomalies/record", post(record_anomaly))
         .route("/auth/admin/shards", get(shard_status))
+        .route("/auth/admin/cache/stats", get(cache_stats))
+        .route("/auth/admin/cache/invalidate", post(cache_invalidate))
         // Hooks
         .route("/auth/admin/hooks", get(list_hooks).post(create_hook))
         .route("/auth/admin/hooks/evaluate", post(evaluate_hook))
@@ -809,6 +811,53 @@ async fn record_anomaly(
         "anomalous": anomalous,
         "sample_count": samples.len(),
     })))
+}
+
+async fn cache_stats(State(service): State<AuthService>, headers: HeaderMap) -> ApiResult {
+    require_admin(&service, &headers)?;
+    match service.cache() {
+        Some(cache) => {
+            let mut snapshot = cache.snapshot();
+            if let (Some(hits), Some(misses)) = (
+                snapshot.get("hits").and_then(Value::as_u64),
+                snapshot.get("misses").and_then(Value::as_u64),
+            ) {
+                snapshot["hit_ratio"] = json!(crate::cache::cache_hit_ratio(hits, misses));
+            }
+            Ok(ok(snapshot))
+        }
+        None => Ok(ok(json!({ "enabled": false, "l1_entries": 0 }))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CacheInvalidateBody {
+    #[serde(default)]
+    key: Option<String>,
+}
+
+async fn cache_invalidate(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(body): Json<CacheInvalidateBody>,
+) -> ApiResult {
+    require_admin(&service, &headers)?;
+    let Some(cache) = service.cache() else {
+        return Ok(ok(json!({ "enabled": false })));
+    };
+    match body.key {
+        Some(key) => {
+            if key.is_empty() || key.len() > 512 {
+                return Err(err(AppError::validation("cache key is invalid")));
+            }
+            cache.delete(&key);
+            Ok(ok(json!({ "invalidated": key })))
+        }
+        None => {
+            cache.clear();
+            Ok(ok(json!({ "cleared": true })))
+        }
+    }
 }
 
 async fn shard_status(State(service): State<AuthService>, headers: HeaderMap) -> ApiResult {

@@ -1334,6 +1334,11 @@ pub fn openapi_spec(service: &AuthService) -> Value {
                 "Error": {
                     "type": "object",
                     "properties": {
+                        "type": { "type": "string" },
+                        "title": { "type": "string" },
+                        "status": { "type": "integer" },
+                        "detail": { "type": "string" },
+                        "message": { "type": "string" },
                         "error": { "type": "string" },
                         "code": { "type": "string" },
                     },

@@ -1131,9 +1131,40 @@ async fn abac_compliance_audit_chain_gdpr_jwt_rotation_and_anomaly_endpoints() {
     .await;
     assert_eq!(posture.status, StatusCode::OK, "{:?}", posture.body);
     assert_eq!(posture.data()["active_jwt_kid"], "auth-2");
+    assert_eq!(posture.data()["cache"]["enabled"], true);
     let shards = authed(&h, Method::GET, "/auth/admin/shards", None, &admin).await;
     assert_eq!(shards.status, StatusCode::OK, "{:?}", shards.body);
     assert_eq!(shards.data()["ring_size"], 100);
+
+    // Cache diagnostics + invalidation.
+    let _ = h.service.get_tenant_settings(h.tenant);
+    let _ = h.service.get_tenant_settings(h.tenant);
+    let cache_stats = authed(&h, Method::GET, "/auth/admin/cache/stats", None, &admin).await;
+    assert_eq!(cache_stats.status, StatusCode::OK, "{:?}", cache_stats.body);
+    assert_eq!(cache_stats.data()["enabled"], true);
+    assert!(cache_stats.data()["hits"].as_u64().unwrap() >= 1);
+    let invalidated = authed(
+        &h,
+        Method::POST,
+        "/auth/admin/cache/invalidate",
+        Some(json!({ "key": format!("auth:tenant-settings:{}", h.tenant) })),
+        &admin,
+    )
+    .await;
+    assert_eq!(invalidated.status, StatusCode::OK, "{:?}", invalidated.body);
+    assert_eq!(
+        invalidated.data()["invalidated"],
+        format!("auth:tenant-settings:{}", h.tenant)
+    );
+    let cleared = authed(
+        &h,
+        Method::POST,
+        "/auth/admin/cache/invalidate",
+        Some(json!({})),
+        &admin,
+    )
+    .await;
+    assert_eq!(cleared.data()["cleared"], true);
 
     // Anomaly detector endpoint: warm baseline, spike flagged.
     for _ in 0..10 {
@@ -1832,6 +1863,94 @@ async fn hooks_webhooks_graphql_openapi_admin_ui_metrics_and_sessions() {
     assert_eq!(leave.status, StatusCode::OK, "{:?}", leave.body);
     let status_after = get_json(&h.router, "/auth/sudo/status", Some(&latest_token), None).await;
     assert_eq!(status_after.data()["sudo"], false);
+}
+
+#[tokio::test]
+async fn security_headers_request_id_and_flow_attempt_guard() {
+    let h = harness();
+    let health = send(
+        &h.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/auth/health")
+            .header("x-request-id", "req-parity-123")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(health.status, StatusCode::OK);
+    assert_eq!(
+        health
+            .headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("req-parity-123")
+    );
+    assert_eq!(
+        health
+            .headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        health
+            .headers
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let generated = send(
+        &h.router,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/auth/health")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(generated
+        .headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|id| id.len() >= 32));
+
+    let started = post_json(
+        &h.router,
+        "/auth/flow/start",
+        json!({ "flow_type": "login", "tenant": "dev" }),
+    )
+    .await;
+    let flow_id = started.data()["flow_id"].as_str().unwrap().to_string();
+    let identified = post_json(
+        &h.router,
+        &format!("/auth/flow/{flow_id}/resume"),
+        json!({ "action": "submit_identifier", "data": { "identifier": "attempts@example.test" } }),
+    )
+    .await;
+    assert_eq!(identified.status, StatusCode::OK, "{:?}", identified.body);
+    for _ in 0..10 {
+        let failed = post_json(
+            &h.router,
+            &format!("/auth/flow/{flow_id}/resume"),
+            json!({ "action": "submit_password", "payload": { "password": "Wrong-password-99!" } }),
+        )
+        .await;
+        assert_eq!(failed.status, StatusCode::OK, "{:?}", failed.body);
+        assert_eq!(failed.data()["state"], "authenticate");
+    }
+    let throttled = post_json(
+        &h.router,
+        &format!("/auth/flow/{flow_id}/resume"),
+        json!({ "action": "submit_password", "payload": { "password": "Wrong-password-99!" } }),
+    )
+    .await;
+    assert_eq!(
+        throttled.status,
+        StatusCode::FORBIDDEN,
+        "{:?}",
+        throttled.body
+    );
 }
 
 #[tokio::test]

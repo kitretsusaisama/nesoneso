@@ -96,6 +96,7 @@ pub fn harness_with(config: AuthConfig) -> Harness {
     components.audit = Some(audit.clone() as Arc<dyn AuthAuditSink>);
     components.notifier = Some(notifier.clone() as Arc<dyn AuthNotifier>);
     components.default_tenant = Some(tenant);
+    components.cache = Some(Arc::new(eghil_auth::AuthCache::default()));
     let service = AuthService::new(components).expect("auth service builds");
     let router = eghil_auth::routes::router(service.clone());
     Harness {

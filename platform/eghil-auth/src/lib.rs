@@ -16,6 +16,7 @@
 
 pub mod admin;
 pub mod audit;
+pub mod cache;
 pub mod compliance;
 pub mod config;
 pub mod console;
@@ -30,6 +31,7 @@ pub mod notifier;
 pub mod oidc;
 pub mod password_policy;
 pub mod provider;
+pub mod resilience;
 pub mod risk;
 pub mod routes;
 pub mod saml;
@@ -41,6 +43,7 @@ pub mod xml;
 
 pub use admin::{OrganizationView, RoleView, SessionFamilyView, SubscriptionView};
 pub use audit::{AuthAuditEvent, AuthAuditSink, InMemoryAuditSink, TracingAuditSink};
+pub use cache::{AuthCache, CacheBackend};
 pub use config::AuthConfig;
 pub use enterprise::{AbacPolicy, PolicyCondition, TenantSettings, TenantView};
 pub use error::{
@@ -61,6 +64,7 @@ pub use notifier::{
 pub use oidc::{verify_external_jwt, AuthorizeRequest, OidcClientView, TokenRequest};
 pub use password_policy::PasswordPolicy;
 pub use provider::{AuthProvider, AUTH_SERVICE_NAME};
+pub use resilience::{retry_async, RetryConfig};
 pub use risk::{LoginHistoryEntry, RiskAssessment, RiskContext, RiskEngine, RiskFactor, RiskLevel};
 pub use service::{
     AuthComponents, AuthService, IssuedTokens, LoginOutcome, OtpRequestOutcome, OtpVerifyOutcome,
