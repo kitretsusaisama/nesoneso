@@ -1,0 +1,28 @@
+[app]
+name = "eghil-erp"
+env = "dev"
+listen = "127.0.0.1:8082"
+debug = true
+
+[database]
+url = "postgres://eghil:eghil_dev_only@127.0.0.1:5432/eghil_erp"
+max_connections = 8
+run_migrations = true
+required = false
+
+[http]
+problem_json = true
+
+[security.headers]
+enabled = true
+
+[security.csrf]
+skip_paths = []
+
+[telemetry]
+level = "info"
+format = "pretty"
+
+[telemetry.exporters.console]
+kind = "console"
+critical = true

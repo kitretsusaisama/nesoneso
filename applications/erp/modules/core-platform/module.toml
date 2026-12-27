@@ -1,0 +1,28 @@
+[module]
+name = "core-platform"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "tenant"
+description = "EGHIL ERP core compatibility platform: auth, RBAC, tenant mapping, module enablement, and sample warehouse API"
+
+[capabilities]
+"warehouse.list" = { profile = "READ", inputs = ["page", "per_page"] }
+"warehouse.create" = { profile = "COMMAND", inputs = ["name", "address", "city", "zip_code"] }
+
+[dependencies]
+contracts = []
+
+[[routes]]
+method = "GET"
+path = "/api/v1/warehouses"
+operation = "warehouse.list"
+capability = "warehouse.list"
+name = "warehouses.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/warehouses"
+operation = "warehouse.create"
+capability = "warehouse.create"
+name = "warehouses.store"

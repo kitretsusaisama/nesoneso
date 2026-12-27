@@ -139,6 +139,8 @@ exclude = [
   # consumer-app: the generated project, a standalone workspace with its own
   # Cargo.lock - that separateness IS the SDK-001 claim under test
   "your-app",
+  # standalone ERP application workspace; builds with its own lockfile
+  "applications/erp",
   # guest: wasm32 module artifacts and the host applications that load them.
   # Built by `cargo xtask host-fixture` / `wasm-sync`, never by the root closure.
   "examples/eghil-example-minimal", "examples/eghil-example-reference",
