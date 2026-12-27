@@ -1,0 +1,136 @@
+[module]
+name = "landing-page"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo LandingPage: public landing/pricing/marketplace content, custom pages, and newsletter subscribers"
+
+[capabilities]
+"landing-page.settings.read" = { profile = "READ", inputs = [] }
+"landing-page.settings.update" = { profile = "COMMAND", inputs = ["company_name", "contact_email", "contact_phone", "contact_address", "config_sections"] }
+"landing-page.marketplace.read" = { profile = "READ", inputs = ["module"] }
+"landing-page.marketplace.update" = { profile = "COMMAND", inputs = ["module", "title", "subtitle", "config_sections"] }
+"landing-page.pages.list" = { profile = "READ", inputs = ["title", "sort", "direction", "page", "per_page"] }
+"landing-page.pages.create" = { profile = "COMMAND", inputs = ["title", "slug", "content", "meta_title", "meta_description", "is_active"] }
+"landing-page.pages.update" = { profile = "COMMAND", inputs = ["title", "slug", "content", "meta_title", "meta_description", "is_active"] }
+"landing-page.pages.delete" = { profile = "COMMAND", inputs = [] }
+"landing-page.newsletter.list" = { profile = "READ", inputs = ["email", "sort", "direction", "page", "per_page"] }
+"landing-page.newsletter.delete" = { profile = "COMMAND", inputs = [] }
+"landing-page.newsletter.export" = { profile = "READ", inputs = ["email"] }
+"landing-page.newsletter.subscribe" = { profile = "COMMAND", inputs = ["email"] }
+
+[dependencies]
+contracts = []
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page"
+operation = "landing-page.public.show"
+capability = ""
+name = "landing-page.public.show"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/pricing"
+operation = "landing-page.public.pricing"
+capability = ""
+name = "landing-page.public.pricing"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/marketplace/{slug}"
+operation = "landing-page.public.marketplace"
+capability = ""
+name = "landing-page.public.marketplace"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/pages/{slug}"
+operation = "landing-page.public.page"
+capability = ""
+name = "landing-page.public.page"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/landing-page/newsletter/subscribe"
+operation = "landing-page.newsletter.subscribe"
+capability = "landing-page.newsletter.subscribe"
+name = "landing-page.newsletter.subscribe"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/settings"
+operation = "landing-page.settings.read"
+capability = "landing-page.settings.read"
+name = "landing-page.settings.read"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/landing-page/settings"
+operation = "landing-page.settings.update"
+capability = "landing-page.settings.update"
+name = "landing-page.settings.update"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/marketplace/settings"
+operation = "landing-page.marketplace.read"
+capability = "landing-page.marketplace.read"
+name = "landing-page.marketplace.read"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/landing-page/marketplace/settings"
+operation = "landing-page.marketplace.update"
+capability = "landing-page.marketplace.update"
+name = "landing-page.marketplace.update"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/custom-pages"
+operation = "landing-page.pages.list"
+capability = "landing-page.pages.list"
+name = "landing-page.pages.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/landing-page/custom-pages"
+operation = "landing-page.pages.create"
+capability = "landing-page.pages.create"
+name = "landing-page.pages.create"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/landing-page/custom-pages/{id}"
+operation = "landing-page.pages.update"
+capability = "landing-page.pages.update"
+name = "landing-page.pages.update"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/landing-page/custom-pages/{id}"
+operation = "landing-page.pages.delete"
+capability = "landing-page.pages.delete"
+name = "landing-page.pages.delete"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/newsletter-subscribers"
+operation = "landing-page.newsletter.list"
+capability = "landing-page.newsletter.list"
+name = "landing-page.newsletter.list"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/landing-page/newsletter-subscribers/{id}"
+operation = "landing-page.newsletter.delete"
+capability = "landing-page.newsletter.delete"
+name = "landing-page.newsletter.delete"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/landing-page/newsletter-subscribers/export"
+operation = "landing-page.newsletter.export"
+capability = "landing-page.newsletter.export"
+name = "landing-page.newsletter.export"

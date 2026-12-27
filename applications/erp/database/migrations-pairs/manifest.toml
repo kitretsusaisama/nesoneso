@@ -6,20 +6,6 @@ migrations = [
 ]
 
 [[migration]]
-name = "20261228000900_erp_compatibility_schema"
-up = "20261228000900_erp_compatibility_schema.up.sql"
-down = "20261228000900_erp_compatibility_schema.down.sql"
-mysql_up = "20261228000900_erp_compatibility_schema.mysql.up.sql"
-mysql_down = "20261228000900_erp_compatibility_schema.mysql.down.sql"
-
-[[migration]]
-name = "20261228000910_product_service_rls"
-up = "20261228000910_product_service_rls.up.sql"
-down = "20261228000910_product_service_rls.down.sql"
-mysql_up = "20261228000910_product_service_rls.mysql.up.sql"
-mysql_down = "20261228000910_product_service_rls.mysql.down.sql"
-
-[[migration]]
 name = "20261228000001_0001_01_01_000000_create_users_table"
 up = "20261228000001_0001_01_01_000000_create_users_table.up.sql"
 down = "20261228000001_0001_01_01_000000_create_users_table.down.sql"
@@ -207,3 +193,45 @@ up = "20261228000027_2025_09_13_000000_create_warehouse_stocks_table.up.sql"
 down = "20261228000027_2025_09_13_000000_create_warehouse_stocks_table.down.sql"
 mysql_up = "20261228000027_2025_09_13_000000_create_warehouse_stocks_table.mysql.up.sql"
 mysql_down = "20261228000027_2025_09_13_000000_create_warehouse_stocks_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000028_2025_01_20_000004_create_newsletter_subscribers_table"
+up = "20261228000028_2025_01_20_000004_create_newsletter_subscribers_table.up.sql"
+down = "20261228000028_2025_01_20_000004_create_newsletter_subscribers_table.down.sql"
+mysql_up = "20261228000028_2025_01_20_000004_create_newsletter_subscribers_table.mysql.up.sql"
+mysql_down = "20261228000028_2025_01_20_000004_create_newsletter_subscribers_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000029_2025_09_09_000002_create_landing_page_settings_table"
+up = "20261228000029_2025_09_09_000002_create_landing_page_settings_table.up.sql"
+down = "20261228000029_2025_09_09_000002_create_landing_page_settings_table.down.sql"
+mysql_up = "20261228000029_2025_09_09_000002_create_landing_page_settings_table.mysql.up.sql"
+mysql_down = "20261228000029_2025_09_09_000002_create_landing_page_settings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000030_2025_09_09_000002_create_marketplace_settings_table"
+up = "20261228000030_2025_09_09_000002_create_marketplace_settings_table.up.sql"
+down = "20261228000030_2025_09_09_000002_create_marketplace_settings_table.down.sql"
+mysql_up = "20261228000030_2025_09_09_000002_create_marketplace_settings_table.mysql.up.sql"
+mysql_down = "20261228000030_2025_09_09_000002_create_marketplace_settings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000031_2025_09_10_000003_create_custom_pages_table"
+up = "20261228000031_2025_09_10_000003_create_custom_pages_table.up.sql"
+down = "20261228000031_2025_09_10_000003_create_custom_pages_table.down.sql"
+mysql_up = "20261228000031_2025_09_10_000003_create_custom_pages_table.mysql.up.sql"
+mysql_down = "20261228000031_2025_09_10_000003_create_custom_pages_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000900_erp_compatibility_schema"
+up = "20261228000900_erp_compatibility_schema.up.sql"
+down = "20261228000900_erp_compatibility_schema.down.sql"
+mysql_up = "20261228000900_erp_compatibility_schema.mysql.up.sql"
+mysql_down = "20261228000900_erp_compatibility_schema.mysql.down.sql"
+
+[[migration]]
+name = "20261228000910_product_service_rls"
+up = "20261228000910_product_service_rls.up.sql"
+down = "20261228000910_product_service_rls.down.sql"
+mysql_up = "20261228000910_product_service_rls.mysql.up.sql"
+mysql_down = "20261228000910_product_service_rls.mysql.down.sql"

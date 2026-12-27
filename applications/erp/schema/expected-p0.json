@@ -246,6 +246,57 @@
         "id"
       ]
     },
+    "custom_pages": {
+      "columns": {
+        "content": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "is_disabled": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "meta_description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "meta_title": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "slug": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "title": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "custom_pages:slug:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
     "email_template_langs": {
       "columns": {
         "content": {
@@ -465,6 +516,47 @@
         "id"
       ]
     },
+    "landing_page_settings": {
+      "columns": {
+        "company_name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "config_sections": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "contact_address": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "contact_email": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "contact_phone": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
     "login_histories": {
       "columns": {
         "created_at": {
@@ -512,6 +604,43 @@
         "login_histories:created_by:index",
         "login_histories:user_id:index"
       ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "marketplace_settings": {
+      "columns": {
+        "config_sections": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "subtitle": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "title": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
       "primary_key": [
         "id"
       ]
@@ -718,6 +847,94 @@
         "model_id",
         "model_type",
         "role_id"
+      ]
+    },
+    "newsletter_subscribers": {
+      "columns": {
+        "browser": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "city": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "country": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "country_code": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "device": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "email": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "ip_address": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "isp": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "latitude": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "longitude": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "org": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "os": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "region": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "subscribed_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": false
+        },
+        "timezone": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_agent": {
+          "data_type": "character varying",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "newsletter_subscribers:email:unique",
+        "newsletter_subscribers:subscribed_at:index"
+      ],
+      "primary_key": [
+        "id"
       ]
     },
     "notification_template_langs": {

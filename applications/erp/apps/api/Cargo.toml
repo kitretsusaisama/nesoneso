@@ -13,6 +13,7 @@ eghil-http = { workspace = true }
 eghil-observability = { workspace = true }
 erp-core-platform = { path = "../../modules/core-platform" }
 erp-product-service = { path = "../../modules/product-service" }
+erp-landing-page = { path = "../../modules/landing-page" }
 axum = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }
