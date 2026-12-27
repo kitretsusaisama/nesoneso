@@ -1,0 +1,1728 @@
+{
+  "tables": {
+    "add_ons": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "for_admin": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "image": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "is_enable": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "monthly_price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "package_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "priority": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "yearly_price": {
+          "data_type": "numeric",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "bank_transfer_payments": {
+      "columns": {
+        "attachment": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "order_id": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "price": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "price_currency": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "request": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "bank_transfer_payments.created_by->users.id:cascade",
+        "bank_transfer_payments.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "bank_transfer_payments:created_by:index",
+        "bank_transfer_payments:order_id:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "cache": {
+      "columns": {
+        "expiration": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "key": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "value": {
+          "data_type": "text",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "key"
+      ]
+    },
+    "cache_locks": {
+      "columns": {
+        "expiration": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "key": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "owner": {
+          "data_type": "character varying",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "key"
+      ]
+    },
+    "coupons": {
+      "columns": {
+        "code": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "discount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "excluded_module": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "expiry_date": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "included_module": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "limit": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "limit_per_user": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "maximum_spend": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "minimum_spend": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "coupons.created_by->users.id:cascade"
+      ],
+      "indexes": [
+        "coupons:code:index",
+        "coupons:code:unique",
+        "coupons:created_by:index",
+        "coupons:status_expiry_date:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "email_template_langs": {
+      "columns": {
+        "content": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "lang": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "module_name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "parent_id": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "subject": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "variables": {
+          "data_type": "jsonb",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "email_templates": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "from": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "module_name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "email_templates.created_by->users.id:cascade",
+        "email_templates.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "email_templates:created_by:index",
+        "email_templates:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "failed_jobs": {
+      "columns": {
+        "connection": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "exception": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "failed_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payload": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "queue": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "uuid": {
+          "data_type": "character varying",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "failed_jobs:uuid:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "job_batches": {
+      "columns": {
+        "cancelled_at": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "failed_job_ids": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "failed_jobs": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "finished_at": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "options": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "pending_jobs": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "total_jobs": {
+          "data_type": "integer",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "jobs": {
+      "columns": {
+        "attempts": {
+          "data_type": "smallint",
+          "nullable": false
+        },
+        "available_at": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "payload": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "queue": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "reserved_at": {
+          "data_type": "integer",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "jobs:queue:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "login_histories": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "date": {
+          "data_type": "date",
+          "nullable": false
+        },
+        "details": {
+          "data_type": "jsonb",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "ip": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "login_histories.created_by->users.id:cascade",
+        "login_histories.user_id->users.id:set_null"
+      ],
+      "indexes": [
+        "login_histories:created_by:index",
+        "login_histories:user_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "media": {
+      "columns": {
+        "collection_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "conversions_disk": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "custom_properties": {
+          "data_type": "jsonb",
+          "nullable": false
+        },
+        "directory_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "disk": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "file_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "generated_conversions": {
+          "data_type": "jsonb",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "manipulations": {
+          "data_type": "jsonb",
+          "nullable": false
+        },
+        "mime_type": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "model_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "model_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "order_column": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "responsive_images": {
+          "data_type": "jsonb",
+          "nullable": false
+        },
+        "size": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "uuid": {
+          "data_type": "uuid",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "media.created_by->users.id:set_null",
+        "media.creator_id->users.id:set_null",
+        "media.directory_id->media_directories.id:set_null"
+      ],
+      "indexes": [
+        "media:created_by:index",
+        "media:creator_id:index",
+        "media:model_type_model_id:index",
+        "media:order_column:index",
+        "media:uuid:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "media_directories": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "parent_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "slug": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "media_directories.created_by->users.id:cascade",
+        "media_directories.creator_id->users.id:cascade",
+        "media_directories.parent_id->media_directories.id:cascade"
+      ],
+      "indexes": [
+        "media_directories:slug:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "model_has_permissions": {
+      "columns": {
+        "model_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "model_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "permission_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "model_has_permissions.permission_id->permissions.id:cascade"
+      ],
+      "indexes": [
+        "model_has_permissions:model_id_model_type:index"
+      ],
+      "primary_key": [
+        "model_id",
+        "model_type",
+        "permission_id"
+      ]
+    },
+    "model_has_roles": {
+      "columns": {
+        "model_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "model_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "role_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "model_has_roles.role_id->roles.id:cascade"
+      ],
+      "indexes": [
+        "model_has_roles:model_id_model_type:index"
+      ],
+      "primary_key": [
+        "model_id",
+        "model_type",
+        "role_id"
+      ]
+    },
+    "notification_template_langs": {
+      "columns": {
+        "content": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "lang": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "parent_id": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "variables": {
+          "data_type": "jsonb",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "notifications": {
+      "columns": {
+        "action": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "permissions": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "status": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "orders": {
+      "columns": {
+        "card_exp_month": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "card_exp_year": {
+          "data_type": "integer",
+          "nullable": true
+        },
+        "card_number": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "currency": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "discount_amount": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "email": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "order_id": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "payment_status": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "payment_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "plan_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "plan_name": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "price": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "receipt": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "txn_id": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "orders.created_by->users.id:cascade",
+        "orders.plan_id->plans.id:set_null"
+      ],
+      "indexes": [
+        "orders:created_by:index",
+        "orders:order_id:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "password_reset_tokens": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "email": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "token": {
+          "data_type": "character varying",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "email"
+      ]
+    },
+    "permissions": {
+      "columns": {
+        "add_on": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "guard_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "label": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "permissions:name_guard_name:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "personal_access_tokens": {
+      "columns": {
+        "abilities": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "expires_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "last_used_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "token": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "tokenable_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "tokenable_type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "personal_access_tokens:expires_at:index",
+        "personal_access_tokens:token:unique",
+        "personal_access_tokens:tokenable_type_tokenable_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "plans": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "free_plan": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "modules": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "number_of_users": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "package_price_monthly": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "package_price_yearly": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "status": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "storage_limit": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "trial": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "trial_days": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "plans.created_by->users.id:cascade"
+      ],
+      "indexes": [
+        "plans:created_by:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "product_service_categories": {
+      "columns": {
+        "color": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "product_service_categories.created_by->users.id:cascade",
+        "product_service_categories.creator_id->users.id:no_action"
+      ],
+      "indexes": [
+        "product_service_categories:created_by:index",
+        "product_service_categories:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "product_service_items": {
+      "columns": {
+        "category_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "image": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "images": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "long_description": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "purchase_price": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "sale_price": {
+          "data_type": "numeric",
+          "nullable": true
+        },
+        "sku": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "tax_ids": {
+          "data_type": "jsonb",
+          "nullable": true
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "unit": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "product_service_items.category_id->product_service_categories.id:set_null",
+        "product_service_items.created_by->users.id:cascade",
+        "product_service_items.creator_id->users.id:no_action"
+      ],
+      "indexes": [
+        "product_service_items:category_id:index",
+        "product_service_items:created_by:index",
+        "product_service_items:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "product_service_taxes": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "rate": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "tax_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "product_service_taxes.created_by->users.id:cascade",
+        "product_service_taxes.creator_id->users.id:no_action"
+      ],
+      "indexes": [
+        "product_service_taxes:created_by:index",
+        "product_service_taxes:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "product_service_units": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "unit_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "product_service_units.created_by->users.id:cascade",
+        "product_service_units.creator_id->users.id:no_action"
+      ],
+      "indexes": [
+        "product_service_units:created_by:index",
+        "product_service_units:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "role_has_permissions": {
+      "columns": {
+        "permission_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "role_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "role_has_permissions.permission_id->permissions.id:cascade",
+        "role_has_permissions.role_id->roles.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "permission_id",
+        "role_id"
+      ]
+    },
+    "roles": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "editable": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "guard_name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "label": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "roles.created_by->users.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "sessions": {
+      "columns": {
+        "id": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "ip_address": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "last_activity": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "payload": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "user_agent": {
+          "data_type": "text",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [],
+      "indexes": [
+        "sessions:last_activity:index",
+        "sessions:user_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "settings": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_public": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "key": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "value": {
+          "data_type": "text",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "settings.created_by->users.id:cascade"
+      ],
+      "indexes": [
+        "settings:created_by:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "user_active_modules": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "module": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "user_active_modules.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "user_active_modules:user_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "user_coupons": {
+      "columns": {
+        "coupon_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "order_id": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "user_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "user_coupons.coupon_id->coupons.id:cascade",
+        "user_coupons.user_id->users.id:cascade"
+      ],
+      "indexes": [
+        "user_coupons:coupon_id_user_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "users": {
+      "columns": {
+        "active_plan": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "active_status": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "avatar": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "email": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "email_verified_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_disable": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "is_enable_login": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "is_trial_done": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "lang": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "last_seen_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "mobile_no": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "password": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "plan_expire_date": {
+          "data_type": "date",
+          "nullable": true
+        },
+        "remember_token": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "slug": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "storage_limit": {
+          "data_type": "double precision",
+          "nullable": false
+        },
+        "total_user": {
+          "data_type": "integer",
+          "nullable": false
+        },
+        "trial_expire_date": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "type": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        }
+      },
+      "foreign_keys": [
+        "users.created_by->users.id:cascade",
+        "users.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "users:created_by:index",
+        "users:creator_id:index",
+        "users:slug:unique"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "warehouse_stocks": {
+      "columns": {
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "product_id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "quantity": {
+          "data_type": "numeric",
+          "nullable": false
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "warehouse_id": {
+          "data_type": "bigint",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "warehouse_stocks.product_id->product_service_items.id:cascade",
+        "warehouse_stocks.warehouse_id->warehouses.id:cascade"
+      ],
+      "indexes": [],
+      "primary_key": [
+        "id"
+      ]
+    },
+    "warehouses": {
+      "columns": {
+        "address": {
+          "data_type": "text",
+          "nullable": false
+        },
+        "city": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "created_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "created_by": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "creator_id": {
+          "data_type": "bigint",
+          "nullable": true
+        },
+        "email": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "id": {
+          "data_type": "bigint",
+          "nullable": false
+        },
+        "is_active": {
+          "data_type": "boolean",
+          "nullable": false
+        },
+        "name": {
+          "data_type": "character varying",
+          "nullable": false
+        },
+        "phone": {
+          "data_type": "character varying",
+          "nullable": true
+        },
+        "updated_at": {
+          "data_type": "timestamp without time zone",
+          "nullable": true
+        },
+        "zip_code": {
+          "data_type": "character varying",
+          "nullable": false
+        }
+      },
+      "foreign_keys": [
+        "warehouses.created_by->users.id:cascade",
+        "warehouses.creator_id->users.id:set_null"
+      ],
+      "indexes": [
+        "warehouses:created_by:index",
+        "warehouses:creator_id:index"
+      ],
+      "primary_key": [
+        "id"
+      ]
+    }
+  }
+}

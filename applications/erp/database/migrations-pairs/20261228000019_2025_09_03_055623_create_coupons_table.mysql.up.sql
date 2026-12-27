@@ -1,0 +1,25 @@
+-- Generated from database/migrations/2025_09_03_055623_create_coupons_table.php
+CREATE TABLE IF NOT EXISTS `coupons` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `name` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `code` VARCHAR(255) NOT NULL,
+    `discount` DECIMAL(10, 2) NOT NULL,
+    `limit` INT NULL,
+    `type` VARCHAR(255) NOT NULL CHECK (type IN ('percentage', 'flat', 'fixed')),
+    `minimum_spend` DECIMAL(10, 2) NULL,
+    `maximum_spend` DECIMAL(10, 2) NULL,
+    `limit_per_user` INT NULL,
+    `expiry_date` TIMESTAMP NULL,
+    `included_module` JSON NULL,
+    `excluded_module` JSON NULL,
+    `status` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `coupons_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    UNIQUE KEY `coupons_code_unique` (`code`),
+    KEY `coupons_created_by_index` (`created_by`),
+    KEY `coupons_status_expiry_date_index` (`status`, `expiry_date`),
+    KEY `coupons_code_index` (`code`)
+);

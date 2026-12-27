@@ -1,0 +1,27 @@
+-- Generated from packages/workdo/ProductService/src/Database/Migrations/2025_09_09_091806_create_product_service_items_table.php
+CREATE TABLE IF NOT EXISTS `product_service_items` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `name` VARCHAR(255) NOT NULL,
+    `sku` VARCHAR(255) NULL,
+    `tax_ids` JSON NULL,
+    `category_id` BIGINT NULL,
+    `description` TEXT NULL,
+    `long_description` TEXT NULL,
+    `sale_price` DECIMAL(10, 2) NULL,
+    `purchase_price` DECIMAL(10, 2) NULL,
+    `unit` VARCHAR(255) NULL,
+    `image` VARCHAR(255) NULL,
+    `images` JSON NULL,
+    `type` VARCHAR(255) NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `product_service_items_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`),
+    CONSTRAINT `product_service_items_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `product_service_items_category_id_foreign` FOREIGN KEY (`category_id`) REFERENCES `product_service_categories`(`id`) ON DELETE SET NULL,
+    KEY `product_service_items_category_id_index` (`category_id`),
+    KEY `product_service_items_creator_id_index` (`creator_id`),
+    KEY `product_service_items_created_by_index` (`created_by`)
+);

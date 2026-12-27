@@ -1,0 +1,26 @@
+-- Generated from database/migrations/2025_09_03_055622_create_orders_table.php
+CREATE TABLE IF NOT EXISTS `orders` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `order_id` VARCHAR(255) NOT NULL,
+    `name` VARCHAR(255) NULL,
+    `email` VARCHAR(255) NULL,
+    `card_number` VARCHAR(255) NULL,
+    `card_exp_month` INT NULL,
+    `card_exp_year` INT NULL,
+    `plan_name` VARCHAR(255) NULL,
+    `plan_id` BIGINT NULL,
+    `price` DECIMAL(10, 2) NOT NULL,
+    `discount_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `currency` VARCHAR(3) NOT NULL DEFAULT 'USD',
+    `txn_id` VARCHAR(255) NULL,
+    `payment_status` VARCHAR(255) NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'succeeded', 'failed', 'refunded')),
+    `payment_type` VARCHAR(255) NOT NULL DEFAULT 'bank_transfer',
+    `receipt` VARCHAR(255) NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `orders_plan_id_foreign` FOREIGN KEY (`plan_id`) REFERENCES `plans`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `orders_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    UNIQUE KEY `orders_order_id_unique` (`order_id`),
+    KEY `orders_created_by_index` (`created_by`)
+);
