@@ -12,6 +12,7 @@ eghil-postgres = { workspace = true }
 eghil-http = { workspace = true }
 eghil-observability = { workspace = true }
 erp-core-platform = { path = "../../modules/core-platform" }
+erp-product-service = { path = "../../modules/product-service" }
 axum = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }

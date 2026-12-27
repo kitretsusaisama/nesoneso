@@ -1,0 +1,164 @@
+[module]
+name = "product-service"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "tenant"
+description = "WorkDo ProductService: items, categories, taxes, units, and warehouse stock"
+
+[capabilities]
+"product-service.items.index" = { profile = "READ", inputs = ["page", "per_page", "name", "type", "category_id", "is_active", "sort", "direction"] }
+"product-service.items.show" = { profile = "READ", inputs = [] }
+"product-service.items.create" = { profile = "COMMAND", inputs = ["name", "sku", "tax_ids", "category_id", "description", "long_description", "sale_price", "purchase_price", "unit", "quantity", "warehouse_id", "image", "images", "type"] }
+"product-service.items.update" = { profile = "COMMAND", inputs = ["name", "sku", "tax_ids", "category_id", "description", "long_description", "sale_price", "purchase_price", "unit", "quantity", "warehouse_id", "image", "images", "type"] }
+"product-service.items.delete" = { profile = "COMMAND", inputs = [] }
+"product-service.stock.index" = { profile = "READ", inputs = ["page", "per_page", "name", "sku"] }
+"product-service.stock.adjust" = { profile = "COMMAND", inputs = ["product_id", "warehouse_id", "quantity"] }
+"product-service.categories.index" = { profile = "READ", inputs = [] }
+"product-service.categories.create" = { profile = "COMMAND", inputs = ["name", "color"] }
+"product-service.categories.update" = { profile = "COMMAND", inputs = ["name", "color"] }
+"product-service.categories.delete" = { profile = "COMMAND", inputs = [] }
+"product-service.taxes.index" = { profile = "READ", inputs = [] }
+"product-service.taxes.create" = { profile = "COMMAND", inputs = ["tax_name", "rate"] }
+"product-service.taxes.update" = { profile = "COMMAND", inputs = ["tax_name", "rate"] }
+"product-service.taxes.delete" = { profile = "COMMAND", inputs = [] }
+"product-service.units.index" = { profile = "READ", inputs = [] }
+"product-service.units.create" = { profile = "COMMAND", inputs = ["unit_name"] }
+"product-service.units.update" = { profile = "COMMAND", inputs = ["unit_name"] }
+"product-service.units.delete" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/items"
+operation = "product-service.items.index"
+capability = "product-service.items.index"
+name = "product-service.items.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/product-service/items"
+operation = "product-service.items.create"
+capability = "product-service.items.create"
+name = "product-service.items.store"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/items/{id}"
+operation = "product-service.items.show"
+capability = "product-service.items.show"
+name = "product-service.items.show"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/product-service/items/{id}"
+operation = "product-service.items.update"
+capability = "product-service.items.update"
+name = "product-service.items.update"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/product-service/items/{id}"
+operation = "product-service.items.delete"
+capability = "product-service.items.delete"
+name = "product-service.items.destroy"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/stock"
+operation = "product-service.stock.index"
+capability = "product-service.stock.index"
+name = "product-service.stock.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/product-service/stock"
+operation = "product-service.stock.adjust"
+capability = "product-service.stock.adjust"
+name = "product-service.stock.store"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/item-categories"
+operation = "product-service.categories.index"
+capability = "product-service.categories.index"
+name = "product-service.categories.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/product-service/item-categories"
+operation = "product-service.categories.create"
+capability = "product-service.categories.create"
+name = "product-service.categories.store"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/product-service/item-categories/{id}"
+operation = "product-service.categories.update"
+capability = "product-service.categories.update"
+name = "product-service.categories.update"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/product-service/item-categories/{id}"
+operation = "product-service.categories.delete"
+capability = "product-service.categories.delete"
+name = "product-service.categories.destroy"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/taxes"
+operation = "product-service.taxes.index"
+capability = "product-service.taxes.index"
+name = "product-service.taxes.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/product-service/taxes"
+operation = "product-service.taxes.create"
+capability = "product-service.taxes.create"
+name = "product-service.taxes.store"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/product-service/taxes/{id}"
+operation = "product-service.taxes.update"
+capability = "product-service.taxes.update"
+name = "product-service.taxes.update"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/product-service/taxes/{id}"
+operation = "product-service.taxes.delete"
+capability = "product-service.taxes.delete"
+name = "product-service.taxes.destroy"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/product-service/units"
+operation = "product-service.units.index"
+capability = "product-service.units.index"
+name = "product-service.units.index"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/product-service/units"
+operation = "product-service.units.create"
+capability = "product-service.units.create"
+name = "product-service.units.store"
+
+[[routes]]
+method = "PUT"
+path = "/api/v1/product-service/units/{id}"
+operation = "product-service.units.update"
+capability = "product-service.units.update"
+name = "product-service.units.update"
+
+[[routes]]
+method = "DELETE"
+path = "/api/v1/product-service/units/{id}"
+operation = "product-service.units.delete"
+capability = "product-service.units.delete"
+name = "product-service.units.destroy"

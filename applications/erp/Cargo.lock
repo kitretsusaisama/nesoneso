@@ -1406,6 +1406,7 @@ dependencies = [
  "eghil-http",
  "eghil-logging",
  "erp-core-platform",
+ "erp-product-service",
  "serde_json",
  "sqlx",
  "tokio",
@@ -1432,6 +1433,20 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "erp-product-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
 ]
 
 [[package]]

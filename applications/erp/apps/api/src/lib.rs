@@ -25,11 +25,12 @@ impl ApiState {
 
 pub fn router(state: ApiState) -> Router {
     let erp_router = erp_core_platform::router(state.erp.clone());
+    let product_router = erp_product_service::router(state.erp.clone());
     let host = Router::new()
         .route("/healthz", get(eghil_http::healthz))
         .route("/readyz", get(readyz))
         .with_state(state);
-    host.merge(erp_router)
+    host.merge(erp_router).merge(product_router)
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {

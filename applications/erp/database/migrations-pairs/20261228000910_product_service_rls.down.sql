@@ -1,0 +1,15 @@
+ALTER TABLE warehouse_stocks NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE warehouse_stocks DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS warehouse_stocks_tenant_isolation ON warehouse_stocks;
+ALTER TABLE product_service_items NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_service_items DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS product_service_items_tenant_isolation ON product_service_items;
+ALTER TABLE product_service_units NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_service_units DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS product_service_units_tenant_isolation ON product_service_units;
+ALTER TABLE product_service_taxes NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_service_taxes DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS product_service_taxes_tenant_isolation ON product_service_taxes;
+ALTER TABLE product_service_categories NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_service_categories DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS product_service_categories_tenant_isolation ON product_service_categories;
