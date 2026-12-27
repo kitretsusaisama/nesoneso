@@ -53,11 +53,25 @@ use std::path::{Path, PathBuf};
 
 use crate::starter::{Profile, StarterSelection};
 
-/// Substitute the application identifiers into a template body.
+/// Replace the application identifiers into a template body.
 fn render(template: &str, app_id: &str, crate_name: &str) -> String {
     template
         .replace("{{app_id}}", app_id)
         .replace("{{crate_name}}", crate_name)
+}
+
+/// TOML-safe path: forward slashes, and no Windows verbatim `\\?\` prefix —
+/// canonicalized paths carry it and Cargo reads `//?/C:/...` as a URL.
+fn toml_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let unverbatimited = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+    unverbatimited.replace('\\', "/")
 }
 
 /// What the caller wants the scaffold to be.
@@ -72,10 +86,14 @@ pub struct ScaffoldOptions<'a> {
     /// The resolved starter, when the caller has one. Recorded in the
     /// generated `README.md` and in `application.toml`'s description.
     pub starter: Option<&'a StarterSelection>,
-    /// Where `framework/eghil` is, relative to the generated project root.
-    /// Overrides [`ScaffoldOptions::destination`]; usually you want the
-    /// destination and let this be computed.
+    /// Where `framework/eghil` (or a fused `eghil` package) is, relative to
+    /// the generated project root. Overrides [`ScaffoldOptions::destination`];
+    /// usually you want the destination and let this be computed.
     pub eghil_path: Option<&'a Path>,
+    /// Pin the generated dependency to an exact published version instead of
+    /// a local path. Set for `eghil new --standalone`; takes precedence over
+    /// [`ScaffoldOptions::eghil_path`].
+    pub eghil_version: Option<&'a str>,
     /// The directory the project is being written to.
     ///
     /// Required for a correct facade path: `path = "../.."` is relative to the
@@ -94,6 +112,7 @@ impl Default for ScaffoldOptions<'_> {
             profile: Profile::Minimal,
             starter: None,
             eghil_path: None,
+            eghil_version: None,
             destination: None,
         }
     }
@@ -106,6 +125,7 @@ impl<'a> ScaffoldOptions<'a> {
             profile,
             starter: None,
             eghil_path: None,
+            eghil_version: None,
             destination: None,
         }
     }
@@ -116,6 +136,7 @@ impl<'a> ScaffoldOptions<'a> {
             profile,
             starter: None,
             eghil_path: None,
+            eghil_version: None,
             destination: Some(destination),
         }
     }
@@ -239,19 +260,24 @@ pub fn application_files_for(
 ) -> Vec<(String, String)> {
     let crate_name = crate_name(app_id);
     let profile = options.profile;
-    let eghil_path = match (options.eghil_path, options.destination) {
-        (Some(explicit), _) => explicit.to_string_lossy().replace('\\', "/"),
-        // The destination is what the relative path is measured FROM, so it is
-        // the only way to get this right. A caller that cannot supply it gets
-        // the in-repo layout documented below.
-        (None, Some(destination)) => relative_framework_path(destination).unwrap_or_else(|| {
-            // A binary built outside a checkout has no facade beside it. The
-            // fallback is the layout `eghil new` produces inside this
-            // repository; the generated README says so, so nobody debugs a
-            // missing dependency that was never reachable.
-            "../../../framework/eghil".to_string()
-        }),
-        (None, None) => "../../../framework/eghil".to_string(),
+    let eghil_dependency = if let Some(version) = options.eghil_version {
+        format!(r#"{{ package = "eghil", version = "={version}" }}"#)
+    } else {
+        let eghil_path = match (options.eghil_path, options.destination) {
+            (Some(explicit), _) => toml_path(explicit),
+            // The destination is what the relative path is measured FROM, so it is
+            // the only way to get this right. A caller that cannot supply it gets
+            // the in-repo layout documented below.
+            (None, Some(destination)) => relative_framework_path(destination).unwrap_or_else(|| {
+                // A binary built outside a checkout has no facade beside it. The
+                // fallback is the layout `eghil new` produces inside this
+                // repository; the generated README says so, so nobody debugs a
+                // missing dependency that was never reachable.
+                "../../../framework/eghil".to_string()
+            }),
+            (None, None) => "../../../framework/eghil".to_string(),
+        };
+        format!(r#"{{ package = "eghil", path = "{eghil_path}" }}"#)
     };
     let starter_line = options
         .starter
@@ -298,13 +324,13 @@ rust-version = "1.92"
 # The facade re-exports axum, tower, tokio, serde, serde_json, time and uuid, so
 # this manifest deliberately declares none of them: a project that names them
 # itself can drift to a different version than the framework was tested against.
-eghil_framework = { package = "eghil", path = "{{eghil_path}}" }
+eghil_framework = {{eghil_dependency}}
 "#,
             app_id,
             &crate_name,
         )
         .replace("{{app_version}}", app_version)
-        .replace("{{eghil_path}}", &eghil_path),
+        .replace("{{eghil_dependency}}", &eghil_dependency),
     )];
 
     // ----------------------------------------------------------------- main
@@ -640,7 +666,7 @@ A EGHIL application, generated by `eghil new`.
 |---|---|
 | Profile | `{{profile}}` |
 | Starter | `{{starter_line}}` |
-| Framework dependency | `eghil_framework` (package `eghil`, path `{{eghil_path}}`) |
+| Framework dependency | `eghil_framework` (package `eghil`, {{eghil_dependency}}) |
 
 ## Run
 
@@ -724,7 +750,7 @@ of them.
         )
         .replace("{{profile}}", profile.as_str())
         .replace("{{starter_line}}", &starter_line)
-        .replace("{{eghil_path}}", &eghil_path),
+        .replace("{{eghil_dependency}}", &eghil_dependency),
     ));
 
     files
@@ -1085,6 +1111,7 @@ mod tests {
             profile: Profile::Minimal,
             starter: Some(&selection),
             eghil_path: Some(Path::new("../../framework/eghil")),
+            eghil_version: None,
             destination: None,
         };
         let files = application_files_for("clinic", "0.1.0", &options);
@@ -1126,6 +1153,7 @@ mod tests {
             profile: Profile::Modular,
             starter: Some(&selection),
             eghil_path: Some(Path::new("x")),
+            eghil_version: None,
             destination: None,
         };
         let files = application_files_for("clinic", "0.1.0", &options);

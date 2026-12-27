@@ -61,10 +61,10 @@ its synopsis, its flags, the exit codes it can return, and its
 Create a new EGHIL application from a starter profile.
 
 ```
-eghil new <name> [--profile <p>] [--starter <s@channel>] [--force] [--dry-run]
+eghil new <name> [--profile <p>] [--starter <s@channel>] [--standalone] [--deps-root <dir>] [--force] [--dry-run]
 ```
 
-- **Flags:** --profile, --starter, --force, --dry-run
+- **Flags:** --profile, --starter, --standalone, --deps-root, --force, --dry-run
 - **`implementation_status`:** `IMPLEMENTED_UNVERIFIED`
 - **Exit codes:** 0, 2, 4, 5
 

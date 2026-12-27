@@ -75,6 +75,11 @@ fuse-verify: fuse
 fuse-verify-all: fuse
     mitts check --all-features --config 'profile.dev.debug=0' --target-dir "{{fuse-target}}" --manifest-path target/fuse/eghil/Cargo.toml
 
+# clean-machine acceptance: generate, build and test a fresh project outside the
+# checkout from the fused package and the built `eghil` binary
+clean-machine:
+    mitts run --manifest-path Cargo.toml -p xtask -- sdk-clean-machine
+
 # validate the single crate without uploading
 fuse-publish-dry: fuse
     mitts publish --dry-run --no-verify --manifest-path target/fuse/eghil/Cargo.toml

@@ -638,6 +638,7 @@ fn the_selected_starter_is_recorded_in_the_generated_project() {
         profile: Profile::Modular,
         starter: Some(&selection),
         eghil_path: Some(Path::new("../../../framework/eghil")),
+        eghil_version: None,
         destination: None,
     };
     let files = scaffold::application_files_for("starter-app", "0.1.0", &options);

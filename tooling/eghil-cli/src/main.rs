@@ -382,6 +382,14 @@ pub struct NewArgs {
     /// Overwrite the destination when it is the same application.
     #[arg(long)]
     pub force: bool,
+    /// Generate a self-contained project pinned to the published framework
+    /// version (works outside a repository checkout).
+    #[arg(long)]
+    pub standalone: bool,
+    /// Explicit local fused `eghil` package (or repository checkout) to link
+    /// in standalone mode; requires --standalone.
+    #[arg(long, requires = "standalone")]
+    pub deps_root: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -539,6 +547,8 @@ fn main() -> ExitCode {
                 starter_ref: args.starter.as_deref().unwrap_or(""),
                 dry_run,
                 force: args.force,
+                standalone: args.standalone,
+                deps_root: args.deps_root.as_deref(),
             };
             emit(cmd_new_with(&cwd, name, options))
         }

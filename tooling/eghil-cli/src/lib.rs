@@ -22,7 +22,7 @@ pub use generator::{
 pub use status::ImplementationStatus;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eghil_composition::{
     business_manifest, enterprise_manifest, resolve, saas_manifest, starter_manifest,
@@ -120,6 +120,12 @@ pub struct NewOptions<'a> {
     /// Overwrite the destination even though it is non-empty. Still refuses a
     /// foreign `Cargo.toml` and still refuses an unsafe name.
     pub force: bool,
+    /// Generate a self-contained project pinned to the published framework
+    /// version instead of a checkout-relative path dependency.
+    pub standalone: bool,
+    /// Explicit local fused `eghil` package or repository checkout to link in
+    /// standalone mode. Only valid together with `standalone`.
+    pub deps_root: Option<&'a str>,
 }
 
 impl Default for NewOptions<'_> {
@@ -129,8 +135,103 @@ impl Default for NewOptions<'_> {
             starter_ref: "",
             dry_run: false,
             force: false,
+            standalone: false,
+            deps_root: None,
         }
     }
+}
+
+struct NewFrameworkDependency {
+    version: Option<String>,
+    path: Option<PathBuf>,
+}
+
+fn resolve_new_dependency(options: &NewOptions<'_>) -> Result<NewFrameworkDependency, CliDiagnostic> {
+    if let Some(raw) = options.deps_root {
+        if !options.standalone {
+            return Err(CliDiagnostic {
+                what: "--deps-root was passed without --standalone".into(),
+                why: "--deps-root selects a local framework package for an out-of-repo project"
+                    .into(),
+                file: None,
+                evidence: "ERR_DEPS_ROOT_REQUIRES_STANDALONE".into(),
+                remedy: "pass --standalone together with --deps-root".into(),
+                safe_remediation_list: vec![format!("eghil new my-app --standalone --deps-root {raw}")],
+            });
+        }
+        let root = fs::canonicalize(raw).map_err(|e| CliDiagnostic {
+            what: format!("cannot resolve --deps-root {raw:?}"),
+            why: e.to_string(),
+            file: Some(raw.to_string()),
+            evidence: "ERR_INVALID_DEPS_ROOT".into(),
+            remedy: "point --deps-root at a fused eghil package or a repository checkout".into(),
+            safe_remediation_list: vec!["--deps-root target/fuse/eghil".into()],
+        })?;
+        let direct = root.join("Cargo.toml");
+        let nested = root.join("framework").join("eghil").join("Cargo.toml");
+        let candidates = [&direct, &nested];
+        let mut existing: Option<PathBuf> = None;
+        let mut last_name: Option<String> = None;
+        for manifest in candidates {
+            if !manifest.is_file() {
+                continue;
+            }
+            let text = fs::read_to_string(manifest)
+                .map_err(|e| io_diag(&manifest.display().to_string(), e))?;
+            let parsed = text.parse::<toml::Value>().map_err(|e| CliDiagnostic {
+                what: format!("{} is not valid TOML", manifest.display()),
+                why: e.to_string(),
+                file: Some(manifest.display().to_string()),
+                evidence: "ERR_INVALID_DEPS_ROOT".into(),
+                remedy: "fix the package manifest or point --deps-root elsewhere".into(),
+                safe_remediation_list: vec![],
+            })?;
+            let name = parsed
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+                .map(str::to_string);
+            if name.as_deref() == Some("eghil") {
+                let package_dir = manifest.parent().unwrap_or(&root).to_path_buf();
+                return Ok(NewFrameworkDependency {
+                    version: None,
+                    path: Some(package_dir),
+                });
+            }
+            if existing.is_none() {
+                existing = Some(manifest.clone());
+                last_name = name;
+            }
+        }
+        let Some(manifest) = existing else {
+            return Err(CliDiagnostic {
+                what: format!("{raw:?} has no Cargo.toml and no framework/eghil/Cargo.toml"),
+                why: "--deps-root must name a fused eghil package or a repository checkout".into(),
+                file: Some(root.display().to_string()),
+                evidence: "ERR_INVALID_DEPS_ROOT".into(),
+                remedy: "point --deps-root at target/fuse/eghil or the repository root".into(),
+                safe_remediation_list: vec!["--deps-root target/fuse/eghil".into()],
+            });
+        };
+        return Err(CliDiagnostic {
+            what: format!("{} is not an eghil package", manifest.display()),
+            why: format!("package name is {last_name:?}, expected \"eghil\""),
+            file: Some(manifest.display().to_string()),
+            evidence: "ERR_INVALID_DEPS_ROOT".into(),
+            remedy: "point --deps-root at a fused eghil package or framework/eghil".into(),
+            safe_remediation_list: vec!["--deps-root target/fuse/eghil".into()],
+        });
+    }
+    if options.standalone {
+        return Ok(NewFrameworkDependency {
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            path: None,
+        });
+    }
+    Ok(NewFrameworkDependency {
+        version: None,
+        path: None,
+    })
 }
 
 /// `eghil new <app>` (RFC §9.2, DX-005, DX-006): in `dry_run`, writes zero
@@ -179,6 +280,8 @@ pub fn cmd_new(
         starter_ref,
         dry_run,
         false,
+        None,
+        None,
     )
 }
 
@@ -195,6 +298,7 @@ pub fn cmd_new_with(
     options: NewOptions<'_>,
 ) -> Result<CliOutput<NewAppSummary>, CliDiagnostic> {
     appname::validate_app_id(app_id)?;
+    let dependency = resolve_new_dependency(&options)?;
     let target = appname::resolve_destination(parent_dir, app_id)?;
     cmd_new_at(
         parent_dir,
@@ -204,6 +308,8 @@ pub fn cmd_new_with(
         options.starter_ref,
         options.dry_run,
         options.force,
+        dependency.version.as_deref(),
+        dependency.path.as_deref(),
     )
 }
 
@@ -216,6 +322,8 @@ fn cmd_new_at(
     starter_ref: &str,
     dry_run: bool,
     force: bool,
+    eghil_version: Option<&str>,
+    eghil_path: Option<&Path>,
 ) -> Result<CliOutput<NewAppSummary>, CliDiagnostic> {
     // The destination must be exactly one directory below the parent, and its
     // last component must be the name that was validated. The name is what the
@@ -332,7 +440,13 @@ fn cmd_new_at(
     let base_files = scaffold::application_files_for(
         app_id,
         "0.1.0",
-        &scaffold::ScaffoldOptions::at(profile, target_dir),
+        &scaffold::ScaffoldOptions {
+            profile,
+            starter: None,
+            eghil_path,
+            eghil_version,
+            destination: Some(target_dir),
+        },
     );
     let digest_source = scaffold::template_digest_source(&base_files);
     let starter_flag = if starter_ref.trim().is_empty() {
@@ -364,7 +478,8 @@ fn cmd_new_at(
         &scaffold::ScaffoldOptions {
             profile,
             starter: Some(&selection),
-            eghil_path: None,
+            eghil_path,
+            eghil_version,
             destination: Some(target_dir),
         },
     );

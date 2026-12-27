@@ -10,6 +10,11 @@ instead of `cargo`. Every `mitts` command takes the same flags as the matching
 
 ## Quick start
 
+See [`docs/getting-started.md`](docs/getting-started.md) for the full first-run
+guide and [`docs/installation.md`](docs/installation.md) for release installers.
+
+### Run the repository host
+
 ```bash
 # 1. Database: dedicated local PostgreSQL 16 + MySQL 8 databases
 #    (docker compose provisions both and runs the bootstrap below)
@@ -23,18 +28,33 @@ EGHIL_CONFIG=config/dev-mysql.toml mitts run -p eghil-cli -- migrate:status
 
 # 2. Start the API host
 mitts run -p eghil-cli -- serve --host 127.0.0.1 --port 8180
+```
 
-# 3. Create and run a new application
+### Create and run a new application
+
+From this checkout, the runnable application scaffold is:
+
+```bash
 mitts run -p eghil-cli -- new my-app
 cd my-app
 mitts test
 mitts run
 ```
 
-The generated application depends on exactly one crate (`eghil`), boots through
-`Eghil::app(..)`, serves `/`, `/health` and the host endpoints (`/healthz`,
-`/readyz`, `/_host/plan`, `/_host/modules`), and carries its own migration set
-(`database/migrations*` and `database/migrations-pairs`).
+The generated application depends on exactly one crate (`eghil`, aliased as
+`eghil_framework`), boots through `Eghil::app(..)`, serves `/`, `/health` and the
+host endpoints (`/healthz`, `/readyz`, `/_host/plan`, `/_host/modules`), and
+carries its own migration set (`database/migrations*` and
+`database/migrations-pairs`).
+
+To generate a self-contained project outside any workspace checkout, use
+`--standalone` (version-pinned to the published framework) or
+`--standalone --deps-root <fused-package-or-checkout>` (local path-pinned):
+
+```bash
+eghil new my-app --standalone
+eghil new my-app --standalone --deps-root /path/to/fused/eghil
+```
 
 ### Database bootstrap
 
@@ -85,7 +105,15 @@ mitts test  --workspace
 mitts clippy --workspace -- -D warnings
 mitts fmt   --all -- --check
 mitts run -p xtask -- dep-rules
+mitts run -p xtask -- sdk-clean-machine    # full clean-machine acceptance
 ```
+
+## Documentation
+
+- [`docs/installation.md`](docs/installation.md) — one-line installers and release verification
+- [`docs/getting-started.md`](docs/getting-started.md) — first application, configuration, migrations, serving and testing
+- [`tooling/eghil-cli/CLI-REFERENCE.md`](tooling/eghil-cli/CLI-REFERENCE.md) — product CLI command reference
+- [`platform/eghil-auth/README.md`](platform/eghil-auth/README.md) — native auth capability matrix
 
 ## Layout
 

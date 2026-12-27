@@ -131,8 +131,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "new",
         summary: "Create a new EGHIL application from a starter profile.",
-        synopsis: "eghil new <name> [--profile <p>] [--starter <s@channel>] [--force] [--dry-run]",
-        flags: "--profile, --starter, --force, --dry-run",
+        synopsis: "eghil new <name> [--profile <p>] [--starter <s@channel>] [--standalone] [--deps-root <dir>] [--force] [--dry-run]",
+        flags: "--profile, --starter, --standalone, --deps-root, --force, --dry-run",
         status: ImplementationStatus::ImplementedUnverified,
     },
     // ---- code generation (real: each writes a file) ------------------------

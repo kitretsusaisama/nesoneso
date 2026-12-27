@@ -777,7 +777,7 @@ fn build_package(ws: &Ws, version: &str, stage: &Path) -> Result<FuseReport, Str
          pub use crate::eghil_framework as framework;\n\
          \n\
          // One-dependency projects name these through the framework root\n\
-         // (`use eghil::serde_json;`), so their manifests stay a single line\n\
+         // (`use eghil_framework::serde_json;`), so their manifests stay a single line\n\
          // pinned to the versions this package was built against.\n\
          pub use serde;\n\
          pub use serde_json;\n\
@@ -795,7 +795,7 @@ fn build_package(ws: &Ws, version: &str, stage: &Path) -> Result<FuseReport, Str
     std::fs::write(
         stage.join("src/bin_eghil.rs"),
         "// The `eghil` CLI: a thin shim over the fused console module.\n\
-         fn main() -> std::process::ExitCode {\n    eghil::eghil_console::main()\n}\n",
+         fn main() -> std::process::ExitCode {\n    eghil_framework::eghil_console::main()\n}\n",
     )
     .map_err(|e| format!("cannot write bin shim: {e}"))?;
 
@@ -1038,7 +1038,11 @@ fn render_manifest(
     // not of wherever the packager happened to run.
     s.push_str("include = [\"src/**\", \"assets/**\", \"README.md\"]\n\n");
     s.push_str("# standalone: detach from any parent workspace discovery\n[workspace]\n\n");
-    s.push_str("[lib]\nname = \"eghil\"\npath = \"src/lib.rs\"\n\n");
+    // Generated applications import the facade as `eghil_framework::` (the
+    // umbrella crate's lib target name). Keep the fused lib target identical so
+    // a generated `eghil = { version = ... }` or path dependency resolves the
+    // same crate name in both distribution shapes.
+    s.push_str("[lib]\nname = \"eghil_framework\"\npath = \"src/lib.rs\"\n\n");
     s.push_str("[[bin]]\nname = \"eghil\"\npath = \"src/bin_eghil.rs\"\n\n");
     s.push_str("[dependencies]\n");
     for (pkg, d) in ext {
@@ -2948,6 +2952,16 @@ mod tests {
         );
         assert!(stage.join("Cargo.toml").is_file());
         assert!(stage.join("src/lib.rs").is_file());
+        let manifest = std::fs::read_to_string(stage.join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("[lib]\nname = \"eghil_framework\""),
+            "the fused lib target must match the generated app's import name:\n{manifest}"
+        );
+        let bin = std::fs::read_to_string(stage.join("src/bin_eghil.rs")).unwrap();
+        assert!(
+            bin.contains("eghil_framework::eghil_console::main()"),
+            "the bin shim must import the fused lib target by its crate name:\n{bin}"
+        );
         let lib = std::fs::read_to_string(stage.join("src/lib.rs")).unwrap();
         assert!(lib.contains("pub mod eghil_foundation;"));
         // every module path is relative to the package (no absolute paths, no
