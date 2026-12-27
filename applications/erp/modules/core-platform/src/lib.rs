@@ -1,5 +1,9 @@
+#![allow(clippy::result_large_err)]
+
 pub mod auth;
 pub mod compat_pool;
+pub mod module_registry;
+pub mod openapi;
 pub mod tenant;
 
 use eghil_framework::ModuleManifest;

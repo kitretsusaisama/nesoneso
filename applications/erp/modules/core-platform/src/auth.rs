@@ -57,7 +57,6 @@ pub struct PasswordOutcome {
     pub needs_upgrade: bool,
 }
 
-#[allow(clippy::result_large_err)]
 pub fn verify_laravel_password(password: &str, encoded: &str) -> Result<PasswordOutcome, AppError> {
     if encoded.starts_with("$2a$") || encoded.starts_with("$2b$") || encoded.starts_with("$2y$") {
         let valid = bcrypt::verify(password, encoded)

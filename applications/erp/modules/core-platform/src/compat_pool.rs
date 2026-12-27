@@ -42,7 +42,6 @@ impl ErpTenantPool {
         &self.pool
     }
 
-    #[allow(clippy::result_large_err)]
     pub fn lazy(url: &str) -> Result<Self, AppError> {
         PgPoolOptions::new()
             .max_connections(1)
