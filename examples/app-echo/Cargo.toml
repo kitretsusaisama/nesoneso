@@ -22,7 +22,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/kitretsusaisama/eghil"
+repository = "https://github.com/kitretsusaisama/nesoneso"
 publish = false
 description = "Echo module: returns input unchanged (Phase 5 third-party module proof)"
 

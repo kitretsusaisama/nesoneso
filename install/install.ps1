@@ -11,7 +11,7 @@
 # Environment:
 #   EGHIL_RELEASE_BASE  release download root (default: newest GitHub Release)
 #   EGHIL_INSTALL_DIR   install directory (default: %USERPROFILE%\.eghil\bin)
-#   EGHIL_REPOSITORY    owner/repo override (default: kitretsusaisama/eghil)
+#   EGHIL_REPOSITORY    owner/repo override (default: kitretsusaisama/nesoneso)
 #   EGHIL_RELEASE_TRUST_DIR  out-of-band directory of <key-id>.pem release-role keys
 #   EGHIL_REQUIRE_PROVENANCE  defaults to required; explicitly set 0/false/no
 #                        only for non-HTTPS staging (refused for HTTPS origins)
@@ -33,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Repo = if ($env:EGHIL_REPOSITORY) { $env:EGHIL_REPOSITORY } else { 'kitretsusaisama/eghil' }
+$Repo = if ($env:EGHIL_REPOSITORY) { $env:EGHIL_REPOSITORY } else { 'kitretsusaisama/nesoneso' }
 $DefaultBase = "https://github.com/$Repo/releases/latest/download"
 $RequireProvenance = $true
 if ($env:EGHIL_REQUIRE_PROVENANCE) {

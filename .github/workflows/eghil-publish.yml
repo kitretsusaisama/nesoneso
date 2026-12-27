@@ -1,0 +1,249 @@
+name: EGHIL Release Publish
+
+on:
+  push:
+    tags:
+      - 'eghil/platform-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (X.Y.Z)'
+        required: true
+        default: '0.1.0'
+      publish_registry:
+        description: 'Publish the fused eghil crate to crates.io'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eghil-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build fused binary (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            cross: false
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+            cross: false
+            apt: musl-tools
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            cross: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            archive: tar.gz
+            cross: true
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            cross: false
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            cross: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            cross: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#eghil/platform-v}"
+          else
+            VERSION="${{ inputs.version }}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=eghil/platform-v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl toolchain
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install cross
+        if: matrix.cross == true
+        run: cargo install cross --locked
+
+      - name: Stage fused package
+        run: cargo run --locked -p xtask -- fuse
+
+      - name: Build fused release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release --manifest-path target/fuse/eghil/Cargo.toml \
+              --target "${{ matrix.target }}" --target-dir target/dist-build
+          else
+            cargo build --release --manifest-path target/fuse/eghil/Cargo.toml \
+              --target "${{ matrix.target }}" --target-dir target/dist-build
+          fi
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/dist-build/${{ matrix.target }}/release/eghil" dist/eghil
+          chmod +x dist/eghil
+          tar -czf "dist/eghil-${VERSION}-${{ matrix.target }}.tar.gz" -C dist eghil
+          rm dist/eghil
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/dist-build/${{ matrix.target }}/release/eghil.exe" "dist/eghil.exe"
+          Compress-Archive -Path "dist/eghil.exe" `
+            -DestinationPath "dist/eghil-$env:VERSION-${{ matrix.target }}.zip" -Force
+          Remove-Item "dist/eghil.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eghil-${{ matrix.target }}
+          path: dist/eghil-${{ steps.meta.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Assemble evidence and publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release identity
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#eghil/platform-v}"
+          else
+            VERSION="${{ inputs.version }}"
+          fi
+          TAG="eghil/platform-v$VERSION"
+          BASE_URL="https://github.com/kitretsusaisama/nesoneso/releases/download/eghil%2Fplatform-v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "base_url=$BASE_URL" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SBOM and install manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BASE_URL: ${{ steps.meta.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          CARGO_TARGET_DIR=target cargo run --locked -p xtask -- fuse
+          cargo generate-lockfile --manifest-path target/fuse/eghil/Cargo.toml
+          CARGO_TARGET_DIR=target cargo run --locked -p xtask -- sbom \
+            --lock target/fuse/eghil/Cargo.lock --version "$VERSION" \
+            --out "dist/eghil-$VERSION.cdx.json"
+          CARGO_TARGET_DIR=target cargo run --locked -p xtask -- dist-manifest \
+            --dist dist --base-url "$BASE_URL" --version "$VERSION" --tag "$TAG" \
+            --sbom "eghil-$VERSION.cdx.json" --out dist/install-manifest.json
+
+      - name: Sign provenance and install manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SIGN_KEY_B64: ${{ secrets.EGHIL_RELEASE_SIGN_KEY }}
+          KEY_ID: ${{ secrets.EGHIL_RELEASE_KEY_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGN_KEY_B64" ] || [ -z "$KEY_ID" ]; then
+            echo "::error::EGHIL_RELEASE_SIGN_KEY and EGHIL_RELEASE_KEY_ID secrets are required"
+            exit 1
+          fi
+          printf '%s' "$SIGN_KEY_B64" | base64 -d > "$RUNNER_TEMP/eghil-release-signing.der"
+          CARGO_TARGET_DIR=target cargo run --locked -p xtask -- provenance \
+            --manifest dist/install-manifest.json --sbom "dist/eghil-$VERSION.cdx.json" \
+            --dist dist --out "dist/eghil-$VERSION.intoto.json" \
+            --sign-key "$RUNNER_TEMP/eghil-release-signing.der" --key-id "$KEY_ID"
+          CARGO_TARGET_DIR=target cargo run --locked -p xtask -- provenance \
+            --manifest dist/install-manifest.json --sbom "dist/eghil-$VERSION.cdx.json" \
+            --dist dist --out "dist/eghil-$VERSION.intoto.json" --verify
+          rm -f "$RUNNER_TEMP/eghil-release-signing.der"
+
+      - name: Publish GitHub release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            gh release create "$TAG" dist/* \
+              --title "EGHIL $VERSION" \
+              --notes "Signed EGHIL $VERSION release with per-target archives, SBOM, provenance, and install manifest." \
+              --verify-tag
+          else
+            gh release create "$TAG" dist/* \
+              --title "EGHIL $VERSION" \
+              --notes "Signed EGHIL $VERSION release with per-target archives, SBOM, provenance, and install manifest." \
+              --target "${GITHUB_SHA}"
+          fi
+
+  publish-crate:
+    name: Publish fused eghil crate
+    needs: release
+    if: github.ref_type == 'tag' || inputs.publish_registry == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Publish fused crate to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is required to publish eghil"
+            exit 1
+          fi
+          cargo run --locked -p xtask -- publish

@@ -429,6 +429,7 @@ fn run_steps(
             "new",
             "ai-fixture",
             "--standalone",
+            "--modular",
             "--deps-root",
             &package_arg,
             "--description",

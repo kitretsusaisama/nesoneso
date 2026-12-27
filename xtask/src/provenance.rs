@@ -45,8 +45,8 @@ const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 const BUILD_TYPE: &str = "https://eghil.dev/buildtypes/fused-release/v1";
 const DEFAULT_BUILDER: &str =
-    "https://github.com/kitretsusaisama/eghil/.github/workflows/eghil-publish.yml";
-const DEFAULT_SOURCE: &str = "https://github.com/kitretsusaisama/eghil";
+    "https://github.com/kitretsusaisama/nesoneso/.github/workflows/eghil-publish.yml";
+const DEFAULT_SOURCE: &str = "https://github.com/kitretsusaisama/nesoneso";
 
 #[derive(Debug)]
 struct Evidence {

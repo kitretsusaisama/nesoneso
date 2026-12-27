@@ -19,7 +19,7 @@ checksum or signature mismatch.
 ### Linux / macOS
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/kitretsusaisama/eghil/main/install/install.sh
+curl -fsSLO https://raw.githubusercontent.com/kitretsusaisama/nesoneso/main/install/install.sh
 bash install.sh --dry-run
 bash install.sh
 ```
@@ -36,7 +36,7 @@ bash install.sh --base-url https://github.com/OWNER/REPO/releases/latest/downloa
 
 ```powershell
 Invoke-WebRequest `
-  https://raw.githubusercontent.com/kitretsusaisama/eghil/main/install/install.ps1 `
+  https://raw.githubusercontent.com/kitretsusaisama/nesoneso/main/install/install.ps1 `
   -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -72,6 +72,24 @@ release-role keys. Disabling provenance with `EGHIL_REQUIRE_PROVENANCE=0` is
 intended only for non-HTTPS staging and is refused for HTTPS origins.
 
 Use `EGHIL_REPOSITORY=owner/repo` when installing from a fork or staging release.
+
+## Publishing a release
+
+The `EGHIL Release Publish` workflow (`.github/workflows/eghil-publish.yml`)
+runs on tags matching `eghil/platform-v*` or manually via `workflow_dispatch`.
+It builds the fused `eghil` binary for all seven supported targets, creates the
+release archives, generates the CycloneDX SBOM and install manifest, signs the
+provenance statement and manifest, and uploads them to the GitHub release. Tag
+pushes (or a manual run with `publish_registry` enabled) also publish the fused
+crate with `xtask publish`.
+
+Configure these repository secrets before publishing:
+
+- `EGHIL_RELEASE_SIGN_KEY` — base64-encoded PKCS#8 DER release signing key
+- `EGHIL_RELEASE_KEY_ID` — matching trust-root key id
+- `CARGO_REGISTRY_TOKEN` — crates.io token for the `eghil` crate
+
+Bump the fused package version and create the matching tag before pushing.
 
 ## If no release is published yet
 

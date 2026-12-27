@@ -244,7 +244,6 @@ fn run_steps(
         &[
             "new",
             &opts.project_name,
-            "--with-starter",
             "--standalone",
             "--deps-root",
             package_dir
@@ -261,7 +260,7 @@ fn run_steps(
     log.pass(
         "eghil new",
         &format!(
-            "`eghil new {} --with-starter --standalone --deps-root <fused>` ({})",
+            "`eghil new {} --standalone --deps-root <fused>` ({})",
             opts.project_name,
             new_output.lines().count()
         ),
@@ -288,18 +287,31 @@ fn run_steps(
         .get("dependencies")
         .and_then(toml::Value::as_table)
         .ok_or("the generated manifest has no [dependencies]")?;
-    if deps.len() != 1 || !deps.contains_key("eghil") {
+    let dep = deps.get("eghil_framework").or_else(|| deps.get("eghil"));
+    if deps.len() != 1 || dep.is_none() {
         log.fail(
             "one door",
             &format!(
-                "the generated manifest carries {} dependencies ({:?}), expected exactly eghil",
+                "the generated manifest carries {} dependencies ({:?}), expected exactly the eghil facade",
                 deps.len(),
                 deps.keys().collect::<Vec<_>>()
             ),
         );
         return Err("the generated project does not carry exactly one eghil dependency".into());
     }
-    let dep_path = deps["eghil"]
+    let dep = dep.expect("checked above");
+    let package_name = dep
+        .get("package")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("eghil");
+    if package_name != "eghil" {
+        log.fail(
+            "one door",
+            &format!("the facade dependency names package {package_name:?}, expected eghil"),
+        );
+        return Err("the generated dependency does not point at package eghil".into());
+    }
+    let dep_path = dep
         .get("path")
         .and_then(toml::Value::as_str)
         .ok_or("the generated eghil dependency is not path-pinned")?;

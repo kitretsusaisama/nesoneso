@@ -258,6 +258,10 @@ enum Cmd {
         /// read-audit block that ships on by default.
         #[arg(long)]
         bare: bool,
+        /// Force the modular project template (`module.toml` + library target)
+        /// instead of the runnable minimal application scaffold.
+        #[arg(long)]
+        modular: bool,
         /// Create a SELF-CONTAINED project outside any cargo workspace: its
         /// own `[workspace]` table and exactly one `eghil` dependency, so it
         /// builds on a machine that has never seen this checkout. Outside a
@@ -293,11 +297,21 @@ enum Cmd {
         #[arg(long)]
         no_host: bool,
     },
-    /// Run the local app loop: eghil-demo (+ optional worker) in one command (S7 B-08).
+    /// Run the local app loop: a generated standalone app, or eghil-demo
+    /// (+ optional worker) in the framework workspace (S7 B-08).
     Serve {
-        /// Also start eghil-worker alongside eghil-demo.
+        /// Also start eghil-worker alongside eghil-demo (workspace mode only).
         #[arg(long)]
         worker: bool,
+        /// Bind address for a generated standalone application.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Port for a generated standalone application.
+        #[arg(long, default_value_t = 8000)]
+        port: u16,
+        /// Print the serve plan without starting a process.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Interactive platform console (v1.1 B-29): a Tinker-class REPL over the
     /// booted engine that dispatches under the principal you log in as.
@@ -1016,11 +1030,20 @@ fn run() -> ExitCode {
         } => ai_spec::run(requirement.as_deref(), from_json.as_deref(), Some(&out), print, json),
         Cmd::SdkOpenapi { output } => sdk_openapi(output),
         Cmd::Diagnose => rt(diagnose()),
-        Cmd::Migrate => rt(migrate()),
-        Cmd::MigrateStatus => rt(migrate_status()),
+        Cmd::Migrate => match standalone_project_dir() {
+            Some(dir) => print_cli_result(eghil_cli::cmd_migrate(&dir, false)),
+            None => rt(migrate()),
+        },
+        Cmd::MigrateStatus => match standalone_project_dir() {
+            Some(dir) => print_cli_result(eghil_cli::cmd_migrate_status(&dir)),
+            None => rt(migrate_status()),
+        },
         Cmd::MigratePlan => rt(migrate_plan()),
         Cmd::MigrateFresh => rt(migrate_fresh()),
-        Cmd::MigrateRollback { step } => rt(migrate_rollback(step)),
+        Cmd::MigrateRollback { step } => match standalone_project_dir() {
+            Some(dir) => print_cli_result(eghil_cli::cmd_migrate_rollback(&dir, step, false)),
+            None => rt(migrate_rollback(step)),
+        },
         Cmd::MigrateReset => rt(migrate_reset()),
         Cmd::MigrateRefresh { step } => rt(migrate_refresh(step)),
         Cmd::MigrateInstall => rt(migrate_install()),
@@ -1079,6 +1102,7 @@ fn run() -> ExitCode {
             db,
             realtime,
             bare,
+            modular,
             standalone,
             deps_root,
         } => new_project_cmd(
@@ -1090,6 +1114,7 @@ fn run() -> ExitCode {
                 db: &db,
                 realtime,
                 bare,
+                modular,
                 standalone,
                 deps_root: deps_root.as_deref(),
             },
@@ -1115,7 +1140,12 @@ fn run() -> ExitCode {
             status_url,
             no_host,
         }),
-        Cmd::Serve { worker } => serve(worker),
+        Cmd::Serve {
+            worker,
+            host,
+            port,
+            dry_run,
+        } => serve(worker, &host, port, dry_run),
         Cmd::Shell => shell_console(),
         Cmd::ModelPrune { chunk, tenant } => model_prune(chunk, tenant),
         Cmd::Release {
@@ -5970,7 +6000,9 @@ fn render_manifest(
         ProjectLayout::Standalone { dep } => dep.clone(),
     };
     let mut out = raw.replace(EGHIL_DEP_MARKER, &eghil_dep_line(&dep, features));
-    if matches!(layout, ProjectLayout::Standalone { .. }) {
+    if matches!(layout, ProjectLayout::Standalone { .. })
+        && !out.lines().any(|line| line.trim() == "[workspace]")
+    {
         out = out.replacen("[dependencies]", "[workspace]\n\n[dependencies]", 1);
     }
     verify_manifest(&out, layout)?;
@@ -6099,8 +6131,47 @@ struct NewProjectOptions<'a> {
     db: &'a str,
     realtime: bool,
     bare: bool,
+    modular: bool,
     standalone: bool,
     deps_root: Option<&'a str>,
+}
+
+/// `eghil new` in a standalone location defaults to the runnable minimal
+/// application scaffold (the product CLI's Artisan-like `new`/`serve` pair).
+/// The modular project template remains available with `--modular` or
+/// `--with-starter`, and inside the framework workspace.
+fn new_runnable_project(
+    name: &str,
+    options: &NewProjectOptions<'_>,
+) -> anyhow::Result<ExitCode> {
+    let cwd = std::env::current_dir()?;
+    let target = cwd.join(name);
+    if target.exists() {
+        anyhow::bail!("{} already exists", target.display());
+    }
+    let new_options = eghil_cli::NewOptions {
+        profile: "starter",
+        starter_ref: "",
+        dry_run: false,
+        force: false,
+        standalone: true,
+        deps_root: options.deps_root,
+    };
+    let out = eghil_cli::cmd_new_with(&cwd, name, new_options).map_err(|diag| {
+        anyhow::anyhow!("{}: {} ({})", diag.what, diag.why, diag.evidence)
+    })?;
+    for rel in &out.data.files_written {
+        println!("  + {rel}");
+    }
+    println!(
+        "project {name} created at ./{name} (one dependency: eghil; runnable application scaffold)."
+    );
+    println!("next (4):");
+    println!("  1. cd {name}");
+    println!("  2. eghil serve     # default http://127.0.0.1:8000");
+    println!("  3. eghil migrate   # after configuring a database");
+    println!("  4. mitts test");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// eghil new: materialize the template into `applications/<name>` inside a
@@ -6127,6 +6198,15 @@ fn new_project(name: &str, options: &NewProjectOptions<'_>) -> anyhow::Result<Ex
     } else {
         workspace.as_ref()
     };
+    let modular_shape = options.with_starter
+        || options.modular
+        || options.bare
+        || options.realtime
+        || options.db != "postgres"
+        || options.plane != "tenant";
+    if host_workspace.is_none() && !modular_shape {
+        return new_runnable_project(name, options);
+    }
     let target_root;
     let layout;
     if let Some(root) = host_workspace {
@@ -9401,12 +9481,73 @@ fn demo_run_args() -> Vec<&'static str> {
     vec!["run", "--quiet", "-p", "eghil-host-demo"]
 }
 
-/// eghil serve (S7 B-08): one-command local loop. Spawns `cargo run -p
-/// eghil-host-demo` (and optionally `eghil-host-worker`) with the workspace
-/// config and streams their output. Ctrl+C reaches the children through the
-/// console; if the API exits first we tear the worker down with it.
-fn serve(worker: bool) -> anyhow::Result<ExitCode> {
+/// True when the current directory is a generated runnable application (its
+/// Cargo.toml declares a package and it carries the scaffold's config).
+fn is_standalone_application(dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+        return false;
+    };
+    let Ok(parsed) = raw.parse::<toml::Value>() else {
+        return false;
+    };
+    parsed.get("package").is_some()
+        && (dir.join("application.toml").is_file() || dir.join("config/app.toml").is_file())
+}
+
+fn standalone_project_dir() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    is_standalone_application(&cwd).then_some(cwd)
+}
+
+fn print_cli_result<T: serde::Serialize>(
+    result: Result<eghil_cli::CliOutput<T>, eghil_cli::CliDiagnostic>,
+) -> anyhow::Result<ExitCode> {
+    match result {
+        Ok(out) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(diag) => Err(anyhow::anyhow!(
+            "{}: {} ({})",
+            diag.what,
+            diag.why,
+            diag.evidence
+        )),
+    }
+}
+
+/// eghil serve (S7 B-08): one-command local loop.
+///
+/// For a generated standalone application this delegates to the product CLI's
+/// `serve_command`: it starts the application binary via `mitts run`, waits for
+/// the listener and stays attached. In the framework workspace it spawns
+/// `mitts run -p eghil-host-demo` (and optionally `eghil-host-worker`).
+fn serve(
+    worker: bool,
+    host: &str,
+    port: u16,
+    dry_run: bool,
+) -> anyhow::Result<ExitCode> {
+    let cwd = std::env::current_dir()?;
+    if is_standalone_application(&cwd) {
+        return match eghil_cli::runtime::serve_command(&cwd, host, port, dry_run) {
+            Ok(code) => Ok(code),
+            Err(diag) => Err(anyhow::anyhow!(
+                "{}: {} ({})",
+                diag.what,
+                diag.why,
+                diag.evidence
+            )),
+        };
+    }
     let root = workspace_root()?;
+    if dry_run {
+        println!("eghil serve (dry run): mitts run --quiet -p eghil-host-demo");
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = config_path(&root);
     println!(
         "eghil serve: eghil-demo{} (config: {})",
@@ -9634,6 +9775,84 @@ fn model_prune(chunk: u32, tenant: Option<String>) -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_serve_detection_recognises_a_generated_application() {
+        let dir = std::env::temp_dir().join(format!(
+            "eghil-console-standalone-serve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        assert!(
+            !is_standalone_application(&dir),
+            "a bare Rust package without the scaffold config is not a generated app"
+        );
+        std::fs::write(dir.join("application.toml"), "schema = \"eghil.application/v1\"\n").unwrap();
+        assert!(
+            is_standalone_application(&dir),
+            "a generated package with application.toml is served as a standalone app"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unified_new_and_serve_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "eghil",
+            "new",
+            "demo",
+            "--standalone",
+            "--modular",
+            "--deps-root",
+            "target/fuse/eghil",
+        ])
+        .expect("new flags parse");
+        match cli.cmd {
+            Cmd::New {
+                name,
+                standalone,
+                modular,
+                deps_root,
+                ..
+            } => {
+                assert_eq!(name.as_deref(), Some("demo"));
+                assert!(standalone);
+                assert!(modular);
+                assert_eq!(deps_root.as_deref(), Some("target/fuse/eghil"));
+            }
+            _ => panic!("expected new"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "eghil",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8000",
+            "--dry-run",
+        ])
+        .expect("serve flags parse");
+        match cli.cmd {
+            Cmd::Serve {
+                host,
+                port,
+                dry_run,
+                ..
+            } => {
+                assert_eq!(host, "127.0.0.1");
+                assert_eq!(port, 8000);
+                assert!(dry_run);
+            }
+            _ => panic!("expected serve"),
+        }
+    }
 
     /// **LF-081**: the **destructive** commands refuse outside dev/test — the
     /// schema-dropping migrations and the queue purge, each naming itself in

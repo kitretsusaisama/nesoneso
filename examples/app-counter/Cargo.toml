@@ -21,7 +21,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/kitretsusaisama/eghil"
+repository = "https://github.com/kitretsusaisama/nesoneso"
 publish = false
 description = "Counter module: increment, decrement, get with storage and notifications (Phase 5 complex module proof)"
 

@@ -12,7 +12,7 @@
 #   EGHIL_RELEASE_BASE  release download root (default: newest GitHub Release)
 #   EGHIL_INSTALL_DIR   install directory (default: ~/.eghil/bin)
 #   EGHIL_TARGET        override the detected Rust target (see below)
-#   EGHIL_REPOSITORY    owner/repo override (default: kitretsusaisama/eghil)
+#   EGHIL_REPOSITORY    owner/repo override (default: kitretsusaisama/nesoneso)
 #   EGHIL_RELEASE_TRUST_DIR  out-of-band directory of <key-id>.pem release-role keys
 #   EGHIL_REQUIRE_PROVENANCE  defaults to required; 0/false/no is staging-only
 #                        and is refused for HTTPS release origins
@@ -24,7 +24,7 @@
 set -euo pipefail
 
 INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO="${EGHIL_REPOSITORY:-kitretsusaisama/eghil}"
+REPO="${EGHIL_REPOSITORY:-kitretsusaisama/nesoneso}"
 DEFAULT_BASE="https://github.com/${REPO}/releases/latest/download"
 INSTALL_DIR="${EGHIL_INSTALL_DIR:-${HOME}/.eghil/bin}"
 VERSION=""

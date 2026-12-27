@@ -29,7 +29,7 @@ pub const INSTALL_MANIFEST_FILE: &str = "install-manifest.json";
 /// `latest` resolves to the newest published GitHub Release, so unpinned
 /// installs and `self-update --check` never guess a tag.
 pub const DEFAULT_RELEASE_BASE: &str =
-    "https://github.com/kitretsusaisama/eghil/releases/latest/download";
+    "https://github.com/kitretsusaisama/nesoneso/releases/latest/download";
 
 /// One archive format the installers can unpack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -423,13 +423,24 @@ fn execute(opts: &Options, root: &Path, journal: &mut Journal) -> Result<(), Str
         .get("dependencies")
         .and_then(toml::Value::as_table)
         .ok_or("the generated manifest has no [dependencies]")?;
-    let dep = deps
-        .get("eghil")
+    let (dep_key, dep) = deps
+        .get("eghil_framework")
+        .map(|d| ("eghil_framework", d))
+        .or_else(|| deps.get("eghil").map(|d| ("eghil", d)))
         .ok_or("the generated manifest carries no eghil dependency")?;
     if deps.len() != 1 {
         return Err(format!(
             "the generated manifest carries {} dependencies; the one-door contract allows 1",
             deps.len()
+        ));
+    }
+    let package_name = dep
+        .get("package")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(dep_key);
+    if package_name != "eghil" {
+        return Err(format!(
+            "the generated dependency {dep_key} names package {package_name:?}, expected eghil"
         ));
     }
     let dep_path = dep

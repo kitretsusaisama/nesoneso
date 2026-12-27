@@ -155,7 +155,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/kitretsusaisama/eghil"
+repository = "https://github.com/kitretsusaisama/nesoneso"
 readme = "README.md"
 keywords = ["eghil", "framework"]
 
@@ -277,6 +277,7 @@ eghil-testkit = { package = "eghil-testkit", version = "0.1.0", path = "tooling/
 # --- internal (TOOLS) ---
 eghil-analyzer = { package = "eghil-analyzer", version = "0.1.0", path = "automation/eghil-analyzer" }
 eghil-codegen = { package = "eghil-codegen", version = "0.1.0", path = "automation/eghil-codegen" }
+eghil-cli = { package = "eghil-cli", version = "0.1.0", path = "tooling/eghil-cli" }
 eghil-templates = { package = "eghil-templates", version = "0.1.0", path = "tooling/eghil-templates" }
 # --- adapters (collapsed into crates/adapters) ---
 eghil-persistence-postgres = { package = "adapters", version = "0.1.0", path = "crates/adapters", features = ["postgres"] }

@@ -18,6 +18,7 @@ path = "src/main.rs"
 eghil-foundation = { workspace = true }
 eghil-analyzer = { workspace = true }
 eghil-codegen = { workspace = true }
+eghil-cli = { workspace = true }
 eghil-templates = { workspace = true }
 eghil-registry = { workspace = true }
 eghil-ai-tools = { workspace = true }

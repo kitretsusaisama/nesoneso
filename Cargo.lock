@@ -1118,6 +1118,7 @@ dependencies = [
  "anyhow",
  "clap",
  "eghil-analyzer",
+ "eghil-cli",
  "eghil-codegen",
  "eghil-configuration",
  "eghil-context",

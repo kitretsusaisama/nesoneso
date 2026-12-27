@@ -269,7 +269,7 @@ class = "tools"
 # reqwest: `eghil new --fetch` pulls the reviewed archive named by an install
 # manifest (D18); the client is only constructed on that explicit path.
 externals = ["anyhow", "clap", "reqwest", "serde", "serde_json", "sqlx", "time", "tokio", "toml", "uuid"]
-platform = ["adapters", "eghil-ai-mcp", "eghil-ai-tools", "eghil-analyzer", "eghil-codegen", "eghil-config", "eghil-context", "eghil-contracts", "eghil-deployment", "eghil-event", "eghil-execution", "eghil-feature-flags", "eghil-foundation", "eghil-http", "eghil-identity", "eghil-integrity", "eghil-jobs", "eghil-observability", "eghil-policy", "eghil-registry", "eghil-runtime-control", "eghil-runtime-data-plane", "eghil-scheduling", "eghil-templates", "eghil-views"]
+platform = ["adapters", "eghil-ai-mcp", "eghil-ai-tools", "eghil-analyzer", "eghil-cli", "eghil-codegen", "eghil-config", "eghil-context", "eghil-contracts", "eghil-deployment", "eghil-event", "eghil-execution", "eghil-feature-flags", "eghil-foundation", "eghil-http", "eghil-identity", "eghil-integrity", "eghil-jobs", "eghil-observability", "eghil-policy", "eghil-registry", "eghil-runtime-control", "eghil-runtime-data-plane", "eghil-scheduling", "eghil-templates", "eghil-views"]
 
 [allow."eghil-context"]
 member = "platform/eghil-context"

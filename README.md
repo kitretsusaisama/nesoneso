@@ -32,13 +32,24 @@ mitts run -p eghil-cli -- serve --host 127.0.0.1 --port 8180
 
 ### Create and run a new application
 
-From this checkout, the runnable application scaffold is:
+From an installed `eghil` binary:
+
+```bash
+eghil new my-app
+cd my-app
+eghil serve          # http://127.0.0.1:8000
+```
+
+From this checkout, the same runnable scaffold is available through either CLI:
 
 ```bash
 mitts run -p eghil-cli -- new my-app
+# or through the fused binary's runnable scaffold:
+mitts run -p eghil-console -- new my-app --standalone --deps-root .
 cd my-app
 mitts test
-mitts run
+mitts run          # http://127.0.0.1:8080
+# or, with the installed CLI: eghil serve  (http://127.0.0.1:8000)
 ```
 
 The generated application depends on exactly one crate (`eghil`, aliased as
@@ -47,14 +58,16 @@ host endpoints (`/healthz`, `/readyz`, `/_host/plan`, `/_host/modules`), and
 carries its own migration set (`database/migrations*` and
 `database/migrations-pairs`).
 
-To generate a self-contained project outside any workspace checkout, use
-`--standalone` (version-pinned to the published framework) or
-`--standalone --deps-root <fused-package-or-checkout>` (local path-pinned):
+To generate a self-contained project outside any workspace checkout:
 
 ```bash
 eghil new my-app --standalone
 eghil new my-app --standalone --deps-root /path/to/fused/eghil
 ```
+
+Use `--modular` (or `--with-starter`) for the modular `module.toml` project
+template; inside the framework repository, `eghil new` continues to create
+`applications/<name>` workspace members by default.
 
 ### Database bootstrap
 
