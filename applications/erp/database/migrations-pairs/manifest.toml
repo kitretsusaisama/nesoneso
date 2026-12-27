@@ -6,6 +6,13 @@ migrations = [
 ]
 
 [[migration]]
+name = "20261228000900_erp_compatibility_schema"
+up = "20261228000900_erp_compatibility_schema.up.sql"
+down = "20261228000900_erp_compatibility_schema.down.sql"
+mysql_up = "20261228000900_erp_compatibility_schema.mysql.up.sql"
+mysql_down = "20261228000900_erp_compatibility_schema.mysql.down.sql"
+
+[[migration]]
 name = "20261228000001_0001_01_01_000000_create_users_table"
 up = "20261228000001_0001_01_01_000000_create_users_table.up.sql"
 down = "20261228000001_0001_01_01_000000_create_users_table.down.sql"

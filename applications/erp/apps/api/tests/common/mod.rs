@@ -102,16 +102,36 @@ pub async fn create_test_database() -> Result<TestDatabase, Box<dyn std::error::
 }
 
 /// Create a non-superuser, NOBYPASSRLS role for testing RLS through a pool
-/// that otherwise connects as the migration superuser. Callers must drop the
-/// role with `DROP OWNED BY` / `DROP ROLE` after `cleanup`.
+/// that otherwise connects as the migration superuser. When the local dev
+/// role lacks CREATEROLE, fall back to an existing non-bypass role the
+/// session can SET ROLE into (`eghil_platform` preferred). Callers drop
+/// `erp_rls_*` roles with `DROP OWNED BY` / `DROP ROLE` after `cleanup`.
 #[allow(dead_code)]
 pub async fn create_rls_role(pool: &PgPool) -> String {
-    let role = format!("erp_rls_{}", Uuid::new_v4().simple());
     let mut conn = pool.acquire().await.unwrap();
-    sqlx::query(&format!("CREATE ROLE \"{role}\" NOLOGIN NOBYPASSRLS"))
+    let candidate = format!("erp_rls_{}", Uuid::new_v4().simple());
+    let role = match sqlx::query(&format!("CREATE ROLE \"{candidate}\" NOLOGIN NOBYPASSRLS"))
         .execute(&mut *conn)
         .await
-        .unwrap();
+    {
+        Ok(_) => candidate,
+        Err(error) if is_permission_denied(&error) => {
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT r.rolname \
+                 FROM pg_roles r \
+                 JOIN pg_auth_members am ON am.roleid = r.oid \
+                 WHERE am.member = (SELECT oid FROM pg_roles WHERE rolname = current_user) \
+                   AND NOT r.rolsuper AND NOT r.rolbypassrls AND r.rolname <> current_user \
+                 ORDER BY (r.rolname = 'eghil_platform') DESC, r.rolname \
+                 LIMIT 1",
+            )
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap();
+            existing.expect("an existing NOBYPASSRLS role assignable to the test connection")
+        }
+        Err(error) => panic!("create RLS role: {error}"),
+    };
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *conn)
         .await
@@ -136,6 +156,7 @@ pub async fn create_rls_role(pool: &PgPool) -> String {
 }
 
 impl TestDatabase {
+    #[allow(dead_code)]
     pub fn schema(&self) -> &str {
         &self.schema
     }

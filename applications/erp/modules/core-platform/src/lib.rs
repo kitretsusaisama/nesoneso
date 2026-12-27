@@ -1,3 +1,6 @@
+pub mod compat_pool;
+pub mod tenant;
+
 use eghil_framework::ModuleManifest;
 
 pub const MODULE_NAME: &str = "core-platform";
