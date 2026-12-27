@@ -7,6 +7,7 @@ name = "adapters"
 version = "0.1.0"
 dependencies = [
  "eghil-adapter-kit",
+ "eghil-auth-contract",
  "eghil-cache",
  "eghil-context",
  "eghil-contracts",
@@ -850,6 +851,8 @@ dependencies = [
  "axum",
  "eghil-agents",
  "eghil-application-host",
+ "eghil-auth",
+ "eghil-auth-contract",
  "eghil-cache",
  "eghil-client",
  "eghil-configuration",
@@ -960,6 +963,43 @@ dependencies = [
  "eghil-core",
  "eghil-telemetry",
  "serde",
+ "serde_json",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "eghil-auth"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "eghil-auth-contract",
+ "eghil-core",
+ "eghil-http",
+ "eghil-identity",
+ "eghil-lifecycle",
+ "eghil-policies",
+ "eghil-sessions",
+ "eghil-tokens",
+ "rand 0.8.8",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "eghil-auth-contract"
+version = "0.1.0"
+dependencies = [
+ "eghil-core",
  "serde_json",
  "time",
  "uuid",
@@ -1270,6 +1310,7 @@ dependencies = [
  "adapters",
  "axum",
  "eghil-application-host",
+ "eghil-auth",
  "eghil-cache",
  "eghil-command",
  "eghil-configuration",

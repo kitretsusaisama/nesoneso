@@ -38,6 +38,8 @@ members = [
   "platform/eghil-agents",
   "platform/eghil-application-host",
   "platform/eghil-audit",
+  "platform/eghil-auth",
+  "platform/eghil-auth-contract",
   "platform/eghil-buffer",
   "platform/eghil-cache",
   "platform/eghil-client",
@@ -265,6 +267,8 @@ eghil-telemetry = { package = "eghil-telemetry", version = "0.1.0", path = "plat
 eghil-tracing = { package = "eghil-tracing", version = "0.1.0", path = "platform/eghil-tracing" }
 eghil-metrics = { package = "eghil-metrics", version = "0.1.0", path = "platform/eghil-metrics" }
 eghil-audit = { package = "eghil-audit", version = "0.1.0", path = "platform/eghil-audit" }
+eghil-auth = { package = "eghil-auth", version = "0.1.0", path = "platform/eghil-auth" }
+eghil-auth-contract = { package = "eghil-auth-contract", version = "0.1.0", path = "platform/eghil-auth-contract" }
 eghil-pipeline = { package = "eghil-pipeline", version = "0.1.0", path = "platform/eghil-pipeline" }
 eghil-buffer = { package = "eghil-buffer", version = "0.1.0", path = "platform/eghil-buffer" }
 eghil-export = { package = "eghil-export", version = "0.1.0", path = "platform/eghil-export" }

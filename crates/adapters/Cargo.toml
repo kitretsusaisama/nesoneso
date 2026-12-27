@@ -34,6 +34,7 @@ postgres = [
     "dep:eghil-notifications",
     "dep:eghil-caching",
     "dep:eghil-storage",
+    "dep:eghil-auth-contract",
 ]
 mysql = [
     "dep:sqlx",
@@ -53,6 +54,7 @@ mysql = [
     "dep:eghil-notifications",
     "dep:eghil-caching",
     "dep:eghil-storage",
+    "dep:eghil-auth-contract",
 ]
 redis = ["dep:redis"]
 # KF23 encrypted-artifact key-agent persistence adapters. The stable persistence
@@ -93,6 +95,7 @@ eghil-integrity = { workspace = true, optional = true }
 eghil-notifications = { workspace = true, optional = true }
 eghil-caching = { workspace = true, optional = true, features = ["tenant-ports"] }
 eghil-storage = { workspace = true, optional = true, features = ["tenant-ports"] }
+eghil-auth-contract = { workspace = true, optional = true }
 
 # Four integration suites in `tests/` link these crates directly. They were
 # declared as optional *features* only, so `cargo check --all-targets` (and

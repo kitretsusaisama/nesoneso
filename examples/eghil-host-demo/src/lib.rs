@@ -1089,6 +1089,48 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         || std::env::var("EGHIL_ALLOW_REGISTER")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+    // Native eghil-auth: persistent AuthStore on the selected database,
+    // in-memory on a dev/test degraded boot. Wired over the same identity,
+    // token, session, policy and throttle seams the legacy routes use.
+    let auth_store: Arc<dyn eghil_auth::AuthStore> = match pool.as_ref() {
+        Some(adapters::database::mysql::DbPool::Postgres(pg)) => {
+            Arc::new(adapters::database::postgres::PgAuthStore::new(pg.clone()))
+        }
+        Some(adapters::database::mysql::DbPool::MySql(mysql)) => Arc::new(
+            adapters::database::mysql::MySqlAuthStore::new(mysql.clone()),
+        ),
+        None => eghil_auth::InMemoryAuthStore::shared(),
+    };
+    let mail_port = crate::mail::port_from(cfg.mail()).map_err(|error| error.public_message)?;
+    let auth_base_override = std::env::var("EGHIL_AUTH_BASE_URL").ok();
+    let native_auth = Some(
+        crate::auth_routes::build_native_auth(
+            crate::auth_routes::native_auth_config(
+                cfg.auth(),
+                &cfg.app().key,
+                crate::auth_routes::native_auth_base_url(
+                    &listen,
+                    &env,
+                    auth_base_override.as_deref(),
+                ),
+                registration_open,
+                &env,
+            ),
+            auth_store,
+            principals.clone(),
+            credentials.clone(),
+            memberships.clone(),
+            tokens.clone(),
+            sessions_mw.clone(),
+            Some(throttle_store.clone()),
+            policy.clone(),
+            granted_capabilities.clone(),
+            default_tenant_id,
+            mail_port.clone(),
+        )
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?,
+    );
+
     // MNC-043/D24: resolve the ops-plane hatches once, here. Reading the
     // environment per request made the posture unobservable at boot and let
     // any later env mutation change authorization mid-flight.
@@ -1271,7 +1313,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         storage,
         disks,
         notifications: notification_store,
-        mail: crate::mail::port_from(cfg.mail()).map_err(|error| error.public_message)?,
+        mail: mail_port,
         uploads: crate::upload_routes::UploadPolicy::from_config(cfg.files()),
         // Row 20: identity + generation + digest for `/__runtime/status`.
         runtime: crate::runtime_status::boot_status(&root, &platform_cfg)
@@ -1319,6 +1361,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         dummy_hash: Arc::new(std::sync::OnceLock::new()),
         password_policy: password_policy_from(&cfg.auth().password_policy),
         csrf: csrf_guard_from(cfg.security()),
+        native_auth,
     };
 
     // B-29: `eghil shell` — interactive console over the booted graph. Same
@@ -2763,6 +2806,36 @@ fn build_app_state_inner(
     // next to the producer hub at the top of this harness (one instance
     // shared by the dispatch and the feed).
 
+    let default_tenant_id = Some(TenantId::from_uuid(
+        uuid::Uuid::parse_str(host::DEV_TENANT_UUID).expect("static uuid"),
+    ));
+    let throttle_store: Arc<dyn eghil_http::RateLimitStore> = Arc::new(
+        eghil_http::InMemoryRateLimitStore::new(eghil_http::RateLimitConfig::default()),
+    );
+    let native_auth = Some(
+        crate::auth_routes::build_native_auth(
+            crate::auth_routes::native_auth_config(
+                &eghil_config::AuthConfig::default(),
+                "",
+                "http://localhost:8180".into(),
+                registration_open,
+                &Environment::Test,
+            ),
+            eghil_auth::InMemoryAuthStore::shared(),
+            principals.clone(),
+            credentials.clone(),
+            memberships.clone(),
+            tokens.clone(),
+            sessions.clone(),
+            Some(throttle_store.clone()),
+            policy.clone(),
+            granted_capabilities.clone(),
+            default_tenant_id,
+            None,
+        )
+        .expect("native auth harness builds"),
+    );
+
     let state = routes::AppState {
         bus: Arc::new(routes::DispatchBus::new(
             Arc::new(bus),
@@ -2790,9 +2863,7 @@ fn build_app_state_inner(
         policy,
         authorization_hydrator: None,
         granted_capabilities,
-        default_tenant_id: Some(TenantId::from_uuid(
-            uuid::Uuid::parse_str(host::DEV_TENANT_UUID).expect("static uuid"),
-        )),
+        default_tenant_id,
         registration_open,
         // Harness boot resolves the same inputs as production, so a suite can
         // pin the env -> posture seam instead of hand-setting the fields.
@@ -2832,9 +2903,7 @@ fn build_app_state_inner(
         middleware_catalog: eghil_http::MiddlewareCatalog::builtin(),
         route_bindings,
         probes,
-        throttle_store: Arc::new(eghil_http::InMemoryRateLimitStore::new(
-            eghil_http::RateLimitConfig::default(),
-        )),
+        throttle_store,
         route_plans: Arc::new(std::sync::RwLock::new(None)),
         metrics: Arc::new(eghil_metrics::MetricsRegistry::new(4096)),
         booted_at: std::time::Instant::now(),
@@ -2886,6 +2955,7 @@ fn build_app_state_inner(
         // Harness default: the P7 posture — always-on for web-plane routes
         // with no skip paths; tests inject a bypass to prove it.
         csrf: eghil_http::CsrfGuard::default(),
+        native_auth,
     };
     (state, graph, appt_store)
 }

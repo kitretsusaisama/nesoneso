@@ -200,6 +200,61 @@ impl PrincipalStore for PgPrincipalStore {
         })
     }
 
+    fn by_phone(&self, phone: &str) -> Result<Option<Principal>, AppError> {
+        let phone = phone.to_string();
+        let pool = self.pool.clone();
+        block_on(async move {
+            let row: Option<sqlx::postgres::PgRow> =
+                sqlx::query("SELECT * FROM principals WHERE phone = $1")
+                    .bind(&phone)
+                    .fetch_optional(&pool)
+                    .await
+                    .map_err(pg)?;
+            row.map(principal_from_row).transpose()
+        })
+    }
+
+    fn list_all(&self) -> Result<Vec<Principal>, AppError> {
+        let pool = self.pool.clone();
+        block_on(async move {
+            let rows: Vec<sqlx::postgres::PgRow> =
+                sqlx::query("SELECT * FROM principals ORDER BY created_at, id")
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(pg)?;
+            rows.into_iter().map(principal_from_row).collect()
+        })
+    }
+
+    fn update_contact(
+        &self,
+        id: PrincipalId,
+        email: Option<&str>,
+        phone: Option<&str>,
+    ) -> Result<(), AppError> {
+        let email = email.map(str::to_string);
+        let phone = phone.map(str::to_string);
+        let pool = self.pool.clone();
+        block_on(async move {
+            let result = sqlx::query(
+                "UPDATE principals SET email = COALESCE($2, email), phone = COALESCE($3, phone) WHERE id = $1",
+            )
+            .bind(*id.as_uuid())
+            .bind(&email)
+            .bind(&phone)
+            .execute(&pool)
+            .await;
+            match result {
+                Ok(done) if done.rows_affected() > 0 => Ok(()),
+                Ok(_) => Err(AppError::not_found(format!("principal {id}"))),
+                Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
+                    Err(AppError::conflict("principal contact already exists"))
+                }
+                Err(error) => Err(pg(error)),
+            }
+        })
+    }
+
     fn first_active(&self) -> Result<Option<Principal>, AppError> {
         let pool = self.pool.clone();
         block_on(async move {

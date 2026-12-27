@@ -232,6 +232,20 @@ introduced = "0.1"
 surface = "facade"
 
 [[api]]
+id = "FACADE-API-0036"
+api = "eghil::eghil_auth"
+stability = "experimental"
+introduced = "0.1"
+surface = "facade"
+
+[[api]]
+id = "FACADE-API-0037"
+api = "eghil::eghil_auth_contract"
+stability = "experimental"
+introduced = "0.1"
+surface = "facade"
+
+[[api]]
 id = "FACADE-API-0002"
 api = "eghil::eghil_caching"
 stability = "experimental"

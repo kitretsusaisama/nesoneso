@@ -1,0 +1,45 @@
+[package]
+name = "eghil-auth"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+description = "Eghil native authentication: accounts, MFA/WebAuthn, OIDC/OAuth2, SAML, SCIM, sessions and admin."
+
+[lib]
+name = "eghil_auth"
+
+[dependencies]
+eghil-foundation = { workspace = true }
+eghil-auth-contract = { workspace = true }
+eghil-identity = { workspace = true }
+eghil-tokens = { workspace = true }
+eghil-session = { workspace = true }
+eghil-policy = { workspace = true }
+eghil-http = { workspace = true }
+eghil-lifecycle = { workspace = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+rand = { workspace = true }
+ring = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

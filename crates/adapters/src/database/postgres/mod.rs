@@ -13,6 +13,7 @@
 pub mod hpke_key_agent;
 
 pub mod authorizationstore;
+pub mod authstore;
 pub mod batchledger;
 pub mod bind;
 pub mod bridge;
@@ -50,6 +51,7 @@ pub mod upgrade;
 pub mod workflow_storage;
 
 pub use authorizationstore::PgAuthorizationGrantStore;
+pub use authstore::PgAuthStore;
 pub use batchledger::PgBatchLedger;
 pub use context_replay::PgContextReplayGuard;
 pub use delegationstore::PgDelegationGrantStore;

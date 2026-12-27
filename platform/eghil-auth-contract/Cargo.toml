@@ -1,0 +1,26 @@
+[package]
+name = "eghil-auth-contract"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+description = "Eghil native auth persistence contract (AuthStore/AuthRecord)."
+
+[lib]
+name = "eghil_auth_contract"
+
+[dependencies]
+eghil-foundation = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

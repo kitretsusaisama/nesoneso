@@ -27,6 +27,8 @@
 
 // ------------------------------------------------------------- the ports
 pub use eghil_application_host;
+pub use eghil_auth;
+pub use eghil_auth_contract;
 pub use eghil_caching;
 pub use eghil_config;
 pub use eghil_consents;
@@ -204,6 +206,15 @@ mod tests {
         // lifecycle host the primitive provides.
         let _builder = crate::ApplicationHost::builder();
         fn _booted_hosts_deref_to_the_lifecycle_host(_: Option<crate::Host>) {}
+    }
+
+    #[test]
+    fn the_facade_exposes_the_native_auth_surface() {
+        let config = crate::eghil_auth::AuthConfig::default();
+        assert!(!config.issuer.is_empty());
+        fn _provider_is_a_lifecycle_provider<P: crate::eghil_lifecycle::Provider>() {}
+        _provider_is_a_lifecycle_provider::<crate::eghil_auth::AuthProvider>();
+        let _store = crate::eghil_auth_contract::InMemoryAuthStore::new();
     }
 
     #[test]

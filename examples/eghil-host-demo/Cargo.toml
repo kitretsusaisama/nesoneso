@@ -41,6 +41,7 @@ eghil-registry = { workspace = true }
 eghil-command = { workspace = true }
 eghil-query = { workspace = true }
 eghil-http = { workspace = true }
+eghil-auth = { workspace = true }
 eghil-validation = { workspace = true }
 eghil-config = { workspace = true }
 eghil-caching = { workspace = true }

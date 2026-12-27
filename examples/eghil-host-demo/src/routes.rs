@@ -261,6 +261,9 @@ pub struct AppState {
     /// drain ceiling the activation edge waits under. Empty in harnesses that
     /// install their handlers directly on the boot bus.
     pub wasm: Arc<crate::wasm_runtime::WasmRuntime>,
+    /// Native `eghil-auth` service wired over the host's identity, token,
+    /// session, policy, throttle and notification seams. Mounted under `/v1`.
+    pub native_auth: Option<eghil_auth::AuthService>,
 }
 
 impl AppState {

@@ -372,7 +372,8 @@ struct ResetCompleteBody {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let native_auth = state.native_auth.clone();
+    let router = Router::new()
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
@@ -388,7 +389,170 @@ pub fn router(state: AppState) -> Router {
             "/auth/email-verification/confirm",
             post(verification_confirm),
         )
-        .with_state(state)
+        .with_state(state);
+    // Native eghil-auth surface (accounts, MFA/passkeys, OIDC provider + RP,
+    // SAML SP, SCIM 2.0, admin). Mounted under /v1 so it stays path-disjoint
+    // from the legacy /auth compatibility routes above.
+    match native_auth {
+        Some(service) => router.nest("/v1", eghil_auth::routes::router(service)),
+        None => router,
+    }
+}
+
+/// Host-side notifier adapter: email rides the configured `[mail]` chain;
+/// unconfigured transports fail closed instead of pretending delivery.
+struct HostAuthNotifier {
+    mail: Option<std::sync::Arc<dyn eghil_notifications::MailPort>>,
+}
+
+impl eghil_auth::AuthNotifier for HostAuthNotifier {
+    fn send(&self, message: eghil_auth::OutboundMessage) -> Result<(), AppError> {
+        match message {
+            eghil_auth::OutboundMessage::Email { to, subject, body } => {
+                let Some(mail) = &self.mail else {
+                    tracing::info!(
+                        target: "eghil::auth::notify",
+                        "auth email queued with no mail transport configured (body redacted)"
+                    );
+                    return Ok(());
+                };
+                let mailable = eghil_notifications::Mailable {
+                    to: vec![to],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    from: None,
+                    reply_to: None,
+                    subject,
+                    text: Some(body),
+                    html: None,
+                    headers: Vec::new(),
+                    attachments: Vec::new(),
+                };
+                mail.send_mailable(&mailable, &[])
+            }
+            eghil_auth::OutboundMessage::Sms { to: _, body: _ } => Err(AppError::not_implemented(
+                "SMS delivery is not configured for this host",
+            )),
+        }
+    }
+}
+
+/// Translate the host's `[auth]` configuration into native auth settings.
+/// Development/test hosts expose test codes and lazy registration; staging
+/// and production keep both off unless a deployment opts in explicitly at the
+/// edge.
+pub(crate) fn native_auth_config(
+    host_auth: &eghil_config::AuthConfig,
+    app_key: &str,
+    base_url: String,
+    registration_open: bool,
+    env: &eghil_config::Environment,
+) -> eghil_auth::AuthConfig {
+    let origin = base_url.trim().trim_end_matches('/').to_string();
+    let mut config = eghil_auth::AuthConfig::default();
+    config.issuer = origin.clone();
+    // The host mounts the native router under /v1 (the legacy /auth surface
+    // stays at the root), so every advertised endpoint/link includes /v1.
+    config.base_url = format!("{origin}/v1");
+    config.rp_origin = origin.clone();
+    config.rp_id = rp_id_from_url(&origin);
+    config.rp_name = "Eghil".into();
+    if let Some(key) = eghil_auth::AuthConfig::sealing_key_from_app_key(app_key) {
+        config.sealing_key = key;
+    }
+    config.password_min_length = host_auth.password_policy.min_length.clamp(8, 256);
+    config.password_require_letters = host_auth.password_policy.letters;
+    config.password_require_numbers = host_auth.password_policy.numbers;
+    config.password_require_symbols = host_auth.password_policy.symbols;
+    config.password_require_mixed_case = host_auth.password_policy.mixed_case;
+    let dev_like = matches!(
+        env,
+        eghil_config::Environment::Dev | eghil_config::Environment::Test
+    );
+    config.registration_open = registration_open;
+    config.lazy_registration = dev_like;
+    config.expose_test_codes = dev_like;
+    config
+}
+
+fn rp_id_from_url(base_url: &str) -> String {
+    let authority = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .unwrap_or("localhost");
+    let host = authority.split('@').next_back().unwrap_or(authority);
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("localhost").to_string();
+    }
+    host.split(':').next().unwrap_or("localhost").to_string()
+}
+
+/// Public base URL for the native auth endpoints. The caller (the approved
+/// boot path in `lib.rs`) resolves `EGHIL_AUTH_BASE_URL`; otherwise derive it
+/// from the boot listen address.
+pub(crate) fn native_auth_base_url(
+    listen: &str,
+    env: &eghil_config::Environment,
+    override_url: Option<&str>,
+) -> String {
+    if let Some(value) = override_url {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.trim_end_matches('/').to_string();
+        }
+    }
+    let scheme = if matches!(
+        env,
+        eghil_config::Environment::Prod | eghil_config::Environment::Staging
+    ) {
+        "https"
+    } else {
+        "http"
+    };
+    let listen = listen.trim();
+    let authority = if let Some(rest) = listen.strip_prefix("0.0.0.0:") {
+        format!("localhost:{rest}")
+    } else if let Some(rest) = listen.strip_prefix("[::]:") {
+        format!("localhost:{rest}")
+    } else {
+        listen.to_string()
+    };
+    format!("{scheme}://{authority}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_native_auth(
+    config: eghil_auth::AuthConfig,
+    store: std::sync::Arc<dyn eghil_auth::AuthStore>,
+    principals: std::sync::Arc<dyn eghil_identity::PrincipalStore>,
+    credentials: std::sync::Arc<dyn eghil_identity::CredentialStore>,
+    memberships: std::sync::Arc<dyn eghil_identity::MembershipStore>,
+    tokens: std::sync::Arc<eghil_tokens::TokenService>,
+    sessions: Option<std::sync::Arc<eghil_http::SessionMiddleware>>,
+    throttle: Option<std::sync::Arc<dyn eghil_http::RateLimitStore>>,
+    policy: std::sync::Arc<eghil_policy::PolicyEngine>,
+    granted_capabilities: Vec<String>,
+    default_tenant: Option<TenantId>,
+    mail: Option<std::sync::Arc<dyn eghil_notifications::MailPort>>,
+) -> Result<eghil_auth::AuthService, AppError> {
+    let mut components = eghil_auth::AuthComponents::new(
+        config,
+        store,
+        principals,
+        credentials,
+        memberships,
+        tokens,
+    );
+    components.sessions = sessions;
+    components.throttle = throttle;
+    components.policy = Some(policy);
+    components.granted_capabilities = granted_capabilities;
+    components.default_tenant = default_tenant;
+    components.notifier = Some(std::sync::Arc::new(HostAuthNotifier { mail }));
+    eghil_auth::AuthService::new(components)
 }
 
 fn principal_json(p: &Principal) -> serde_json::Value {

@@ -43,6 +43,8 @@ eghil-config = { workspace = true }
 eghil-execution = { workspace = true }
 eghil-registry = { workspace = true }
 eghil-http = { workspace = true }
+eghil-auth = { workspace = true }
+eghil-auth-contract = { workspace = true }
 eghil-http-client = { workspace = true }
 eghil-jobs = { workspace = true }
 eghil-event = { workspace = true }

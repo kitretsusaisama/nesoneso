@@ -105,6 +105,7 @@ platform = [
     "eghil-elevation",
     "platform-services",
     "eghil-adapter-kit",
+    "eghil-auth-contract",
     "eghil-caching",
     "eghil-context",
     "eghil-contracts",
@@ -177,7 +178,7 @@ externals = ["axum", "serde", "serde_json", "time", "tokio", "tower", "uuid"]
 # quartet is reachable only under the experimental-ai feature (ADR 0048 §4).
 # `adapters` is deliberately NOT here and was removed from the facade manifest: it
 # is the persistence engine, and ADR 0031 §2 keeps engines off the app-facing door.
-platform = ["eghil-ai", "eghil-ai-agents", "eghil-ai-mcp", "eghil-ai-tools", "kernel", "eghil-application-host", "eghil-caching", "eghil-config", "eghil-consents", "eghil-context", "eghil-deployment", "eghil-elevation", "eghil-event", "eghil-execution", "eghil-feature-flags", "eghil-foundation", "eghil-http", "eghil-http-client", "eghil-identity", "eghil-jobs", "eghil-lifecycle", "eghil-models", "eghil-notifications", "eghil-ownership", "eghil-policy", "eghil-realtime", "eghil-registry", "eghil-scheduling", "eghil-scope", "eghil-search", "eghil-session", "eghil-storage", "eghil-tenancy", "eghil-tokens", "eghil-views", "eghil-wasm"]
+platform = ["eghil-ai", "eghil-ai-agents", "eghil-ai-mcp", "eghil-ai-tools", "kernel", "eghil-application-host", "eghil-auth", "eghil-auth-contract", "eghil-caching", "eghil-config", "eghil-consents", "eghil-context", "eghil-deployment", "eghil-elevation", "eghil-event", "eghil-execution", "eghil-feature-flags", "eghil-foundation", "eghil-http", "eghil-http-client", "eghil-identity", "eghil-jobs", "eghil-lifecycle", "eghil-models", "eghil-notifications", "eghil-ownership", "eghil-policy", "eghil-realtime", "eghil-registry", "eghil-scheduling", "eghil-scope", "eghil-search", "eghil-session", "eghil-storage", "eghil-tenancy", "eghil-tokens", "eghil-views", "eghil-wasm"]
 
 [allow."eghil-adapter-kit"]
 member = "platform/eghil-adapter-kit"
@@ -349,6 +350,33 @@ member = "platform/eghil-feature-flags"
 class = "enterprise"
 externals = ["serde", "serde_json", "sha2", "time", "uuid"]
 platform = ["eghil-context", "eghil-foundation"]
+
+[allow."eghil-auth"]
+member = "platform/eghil-auth"
+class = "enterprise"
+# Native authentication subsystem (accounts, MFA/WebAuthn, OIDC/OAuth2, SAML,
+# SCIM). It composes the existing security, web and configuration primitives;
+# no new external dependency enters the workspace closure (ring/base64/reqwest
+# were already reviewed).
+externals = ["axum", "base64", "rand", "reqwest", "ring", "serde", "serde_json", "sha2", "time", "tokio", "tracing", "uuid"]
+platform = [
+    "eghil-auth-contract",
+    "eghil-foundation",
+    "eghil-http",
+    "eghil-identity",
+    "eghil-lifecycle",
+    "eghil-policy",
+    "eghil-session",
+    "eghil-tokens",
+]
+
+[allow."eghil-auth-contract"]
+member = "platform/eghil-auth-contract"
+class = "security"
+# Auth persistence contract (records + store port), consumed by the
+# enterprise auth crate and implemented by the security adapters.
+externals = ["serde_json", "time", "uuid"]
+platform = ["eghil-foundation"]
 
 [allow."eghil-http"]
 member = "platform/eghil-http"
@@ -662,6 +690,7 @@ platform = [
   "adapters",
   "eghil-application-host",
   "eghil-appointments-contract",
+  "eghil-auth",
   "eghil-caching",
   "eghil-command",
   "eghil-config",

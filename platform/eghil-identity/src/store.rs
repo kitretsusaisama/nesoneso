@@ -24,7 +24,28 @@ pub trait PrincipalStore: Send + Sync {
     fn create(&self, principal: Principal) -> Result<Principal, AppError>;
     fn by_id(&self, id: PrincipalId) -> Result<Option<Principal>, AppError>;
     fn by_email(&self, email: &str) -> Result<Option<Principal>, AppError>;
+    /// Phone lookup for multi-channel login. Default implementations that do
+    /// not index phone numbers return `None`; SQL adapters and the in-memory
+    /// store implement the real lookup.
+    fn by_phone(&self, _phone: &str) -> Result<Option<Principal>, AppError> {
+        Ok(None)
+    }
     fn update_status(&self, id: PrincipalId, status: PrincipalStatus) -> Result<(), AppError>;
+    /// List every principal (SCIM provisioning/administration enumerates them).
+    fn list_all(&self) -> Result<Vec<Principal>, AppError> {
+        Ok(Vec::new())
+    }
+    /// Update mutable contact identifiers (SCIM `userName`/email changes).
+    fn update_contact(
+        &self,
+        _id: PrincipalId,
+        _email: Option<&str>,
+        _phone: Option<&str>,
+    ) -> Result<(), AppError> {
+        Err(AppError::not_implemented(
+            "principal contact update is not supported by this store",
+        ))
+    }
     /// Record contact proof (B-23): set the email verification timestamp.
     fn mark_email_verified(&self, id: PrincipalId) -> Result<(), AppError>;
     /// Wave 5 (`eghil call`): the first ACTIVE principal in stable creation
@@ -140,12 +161,61 @@ impl PrincipalStore for InMemoryPrincipalStore {
             .cloned())
     }
 
+    fn by_phone(&self, phone: &str) -> Result<Option<Principal>, AppError> {
+        Ok(self
+            .inner
+            .read()
+            .unwrap()
+            .iter()
+            .find(|p| p.phone.as_deref() == Some(phone))
+            .cloned())
+    }
+
     fn update_status(&self, id: PrincipalId, status: PrincipalStatus) -> Result<(), AppError> {
         let mut rows = self.inner.write().unwrap();
         let Some(row) = rows.iter_mut().find(|p| p.id == id) else {
             return Err(AppError::not_found(format!("principal {id}")));
         };
         row.status = status;
+        Ok(())
+    }
+
+    fn list_all(&self) -> Result<Vec<Principal>, AppError> {
+        Ok(self.inner.read().unwrap().clone())
+    }
+
+    fn update_contact(
+        &self,
+        id: PrincipalId,
+        email: Option<&str>,
+        phone: Option<&str>,
+    ) -> Result<(), AppError> {
+        let mut rows = self.inner.write().unwrap();
+        if let Some(email) = email {
+            if rows
+                .iter()
+                .any(|p| p.id != id && p.email.as_deref() == Some(email))
+            {
+                return Err(AppError::conflict("principal contact already exists"));
+            }
+        }
+        if let Some(phone) = phone {
+            if rows
+                .iter()
+                .any(|p| p.id != id && p.phone.as_deref() == Some(phone))
+            {
+                return Err(AppError::conflict("principal contact already exists"));
+            }
+        }
+        let Some(row) = rows.iter_mut().find(|p| p.id == id) else {
+            return Err(AppError::not_found(format!("principal {id}")));
+        };
+        if let Some(email) = email {
+            row.email = Some(email.to_string());
+        }
+        if let Some(phone) = phone {
+            row.phone = Some(phone.to_string());
+        }
         Ok(())
     }
 
