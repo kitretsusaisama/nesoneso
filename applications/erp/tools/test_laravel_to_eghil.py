@@ -72,5 +72,13 @@ class ConverterTests(unittest.TestCase):
         tables = MOD.parse_php("Schema::create('flags', function (Blueprint $table) {\n    $table->string('done')->default(0);\n});\n")
         self.assertEqual(tables["flags"]["columns"]["done"]["default"], "'0'")
 
+    def test_keeps_timestamp_use_current_expression(self):
+        tables = MOD.parse_php("Schema::create('events', function (Blueprint $table) {\n    $table->timestamp('happened_at')->useCurrent();\n});\n")
+        self.assertEqual(tables["events"]["columns"]["happened_at"]["default"], "CURRENT_TIMESTAMP")
+
+    def test_quotes_postgres_reserved_column_names(self):
+        tables = MOD.parse_php("Schema::create('emails', function (Blueprint $table) {\n    $table->string('from');\n});\n")
+        self.assertIn('"from" VARCHAR(255) NOT NULL', MOD.table_sql(tables["emails"]))
+
 if __name__ == "__main__":
     unittest.main()

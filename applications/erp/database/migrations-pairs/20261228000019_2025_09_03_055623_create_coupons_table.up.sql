@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS coupons (
     description TEXT,
     code VARCHAR(255) NOT NULL,
     discount NUMERIC(10, 2) NOT NULL,
-    limit INTEGER,
+    "limit" INTEGER,
     type VARCHAR(255) NOT NULL CHECK (type IN ('percentage', 'flat', 'fixed')),
     minimum_spend NUMERIC(10, 2),
     maximum_spend NUMERIC(10, 2),

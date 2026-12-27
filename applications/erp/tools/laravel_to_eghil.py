@@ -65,6 +65,22 @@ PG_DATA_TYPE = {
     "UUID": "uuid",
 }
 
+PG_RESERVED = {
+    "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "asymmetric",
+    "both", "case", "cast", "check", "collate", "column", "constraint", "create",
+    "current_catalog", "current_date", "current_role", "current_time",
+    "current_timestamp", "current_user", "default", "deferrable", "desc", "distinct",
+    "do", "else", "end", "except", "false", "fetch", "for", "foreign", "from", "grant",
+    "group", "having", "in", "initially", "intersect", "into", "lateral", "leading",
+    "limit", "localtime", "localtimestamp", "not", "null", "offset", "on", "only", "or",
+    "order", "placing", "primary", "references", "returning", "select", "session_user",
+    "some", "symmetric", "system_user", "table", "then", "to", "trailing", "true",
+    "union", "unique", "user", "using", "variadic", "when", "where", "window", "with",
+}
+
+def _pg_ident(name: str) -> str:
+    return f'"{name}"' if name.lower() in PG_RESERVED else name
+
 def _strip_teams_blocks(text: str) -> str:
     out, i = [], 0
     pattern = re.compile(r"if\s*\([^)]*(?:\$teams|config\('permission\.testing'\))[^)]*\)\s*\{")
@@ -290,7 +306,7 @@ def _parse_blueprint_body(table: dict, body: str):
         elif sql_type.startswith(("VARCHAR", "TEXT", "UUID", "DATE", "TIMESTAMP")) and col_def["default"] is not None:
             # Laravel/MySQL coerces numeric defaults into string/date columns; PostgreSQL needs matching SQL types.
             default = col_def["default"]
-            if not default.startswith("'"):
+            if not default.startswith("'") and default not in ("CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "NOW()"):
                 col_def["default"] = "'" + default.replace("'", "''") + "'"
         if "reference" in col_def and col_def["reference"].get("ref_table"):
             ref = {"column": col, "ref_table": col_def["reference"]["ref_table"], "ref_col": col_def["reference"].get("ref_col", "id"), "on_delete": col_def["reference"].get("on_delete")}
@@ -325,7 +341,7 @@ def parse_php(text: str) -> dict:
     return tables
 
 def _column_sql(col: str, spec: dict, primary_key: list[str]) -> str:
-    parts = [col, spec["sql"]]
+    parts = [_pg_ident(col), spec["sql"]]
     if spec.get("primary") and len(primary_key) == 1:
         parts.append("PRIMARY KEY")
     elif not spec["nullable"]:
@@ -338,17 +354,19 @@ def _column_sql(col: str, spec: dict, primary_key: list[str]) -> str:
 
 def table_sql(table: dict) -> str:
     if table.get("alter"):
+        name = _pg_ident(table["name"])
         return "".join(
-            f"ALTER TABLE {table['name']} ADD COLUMN IF NOT EXISTS {_column_sql(col, spec, table['primary_key'])};\n"
+            f"ALTER TABLE {name} ADD COLUMN IF NOT EXISTS {_column_sql(col, spec, table['primary_key'])};\n"
             for col, spec in table["columns"].items()
         )
+    name = _pg_ident(table["name"])
     lines = []
     for col, spec in table["columns"].items():
         lines.append("    " + _column_sql(col, spec, table["primary_key"]))
     if len(table["primary_key"]) > 1:
-        lines.append("    PRIMARY KEY (" + ", ".join(table["primary_key"]) + ")")
+        lines.append("    PRIMARY KEY (" + ", ".join(_pg_ident(c) for c in table["primary_key"]) + ")")
     for ref in table["foreign_keys"]:
-        clause = f"    CONSTRAINT {table['name']}_{ref['column']}_foreign FOREIGN KEY ({ref['column']}) REFERENCES {ref['ref_table']}({ref['ref_col']})"
+        clause = f"    CONSTRAINT {table['name']}_{ref['column']}_foreign FOREIGN KEY ({_pg_ident(ref['column'])}) REFERENCES {_pg_ident(ref['ref_table'])}({_pg_ident(ref['ref_col'])})"
         if ref.get("on_delete"):
             clause += " ON DELETE " + ref["on_delete"].upper()
         lines.append(clause)
@@ -356,11 +374,11 @@ def table_sql(table: dict) -> str:
     extra = []
     for idx in table["indexes"]:
         cols = "_".join(idx["columns"])
-        extra.append(f"CREATE INDEX IF NOT EXISTS {table['name']}_{cols}_index ON {table['name']} ({', '.join(idx['columns'])});")
+        extra.append(f"CREATE INDEX IF NOT EXISTS {table['name']}_{cols}_index ON {name} ({', '.join(_pg_ident(c) for c in idx['columns'])});")
     for idx in table["uniques"]:
         cols = "_".join(idx["columns"])
-        extra.append(f"CREATE UNIQUE INDEX IF NOT EXISTS {table['name']}_{cols}_unique ON {table['name']} ({', '.join(idx['columns'])});")
-    return f"CREATE TABLE IF NOT EXISTS {table['name']} (\n{body}\n);\n" + ("\n".join(extra) + "\n" if extra else "")
+        extra.append(f"CREATE UNIQUE INDEX IF NOT EXISTS {table['name']}_{cols}_unique ON {name} ({', '.join(_pg_ident(c) for c in idx['columns'])});")
+    return f"CREATE TABLE IF NOT EXISTS {name} (\n{body}\n);\n" + ("\n".join(extra) + "\n" if extra else "")
 
 def down_sql(tables: dict) -> str:
     out = []
@@ -368,11 +386,11 @@ def down_sql(tables: dict) -> str:
         table = tables[name]
         if table.get("alter"):
             out.extend(
-                f"ALTER TABLE {name} DROP COLUMN IF EXISTS {col};\n"
+                f"ALTER TABLE {_pg_ident(name)} DROP COLUMN IF EXISTS {_pg_ident(col)};\n"
                 for col in table["columns"]
             )
         else:
-            out.append(f"DROP TABLE IF EXISTS {name};\n")
+            out.append(f"DROP TABLE IF EXISTS {_pg_ident(name)};\n")
     return "".join(out)
 
 def _mysql_type(sql_type: str) -> str:

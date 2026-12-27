@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS email_templates (
     id BIGSERIAL PRIMARY KEY,
     name VARCHAR(255),
-    from VARCHAR(255),
+    "from" VARCHAR(255),
     module_name VARCHAR(255),
     creator_id BIGINT,
     created_by BIGINT,

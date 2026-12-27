@@ -28,6 +28,6 @@ CREATE TABLE IF NOT EXISTS `failed_jobs` (
     `queue` TEXT NOT NULL,
     `payload` TEXT NOT NULL,
     `exception` TEXT NOT NULL,
-    `failed_at` TIMESTAMP NOT NULL DEFAULT 'CURRENT_TIMESTAMP',
+    `failed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY `failed_jobs_uuid_unique` (`uuid`)
 );
