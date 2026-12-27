@@ -117,10 +117,16 @@ def validate_install_manifest_bytes(manifest_bytes: bytes) -> dict[str, Any]:
         value = manifest.get(field)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"installer manifest {field} must be a non-empty string")
-    for field in ("version", "tag"):
-        value = manifest[field]
-        if not re.fullmatch(r"[0-9A-Za-z.+_-]+", value):
-            raise ValueError(f"installer manifest {field} contains invalid characters")
+    if not re.fullmatch(r"[0-9A-Za-z.+_-]+", manifest["version"]):
+        raise ValueError("installer manifest version contains invalid characters")
+    tag = manifest["tag"]
+    if (
+        not re.fullmatch(r"[0-9A-Za-z.+_/-]+", tag)
+        or tag.startswith("/")
+        or tag.endswith("/")
+        or "//" in tag
+    ):
+        raise ValueError("installer manifest tag contains invalid characters")
     features = manifest.get("features", [])
     if not isinstance(features, list) or any(not isinstance(v, str) or not v.strip() for v in features) or len(set(features)) != len(features):
         raise ValueError("installer manifest features must be unique non-empty strings")
