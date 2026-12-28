@@ -1,0 +1,247 @@
+[module]
+name = "account"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Account: masters, chart of accounts, banking, revenue/expense, payments, notes, and reports"
+
+[capabilities]
+"account.masters.read" = { profile = "READ", inputs = ["page", "per_page", "search", "sort", "direction"] }
+"account.masters.write" = { profile = "COMMAND", inputs = [] }
+"account.ledger.write" = { profile = "COMMAND", inputs = ["journal_date", "description", "entry_type"] }
+"account.reports.read" = { profile = "READ", inputs = [] }
+
+[dependencies]
+contracts = []
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/vendors"
+operation = "account.vendors.list"
+capability = "manage-vendors"
+name = "account.vendors.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/vendors"
+operation = "account.vendors.create"
+capability = "create-vendors"
+name = "account.vendors.create"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/customers"
+operation = "account.customers.list"
+capability = "manage-customers"
+name = "account.customers.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/customers"
+operation = "account.customers.create"
+capability = "create-customers"
+name = "account.customers.create"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/bank-accounts"
+operation = "account.bank-accounts.list"
+capability = "manage-bank-accounts"
+name = "account.bank-accounts.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/bank-accounts"
+operation = "account.bank-accounts.create"
+capability = "create-bank-accounts"
+name = "account.bank-accounts.create"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/chart-of-accounts"
+operation = "account.chart-of-accounts.list"
+capability = "manage-chart-of-accounts"
+name = "account.chart-of-accounts.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/chart-of-accounts"
+operation = "account.chart-of-accounts.create"
+capability = "create-chart-of-accounts"
+name = "account.chart-of-accounts.create"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/revenues"
+operation = "account.revenues.list"
+capability = "manage-revenues"
+name = "account.revenues.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/revenues"
+operation = "account.revenues.create"
+capability = "create-revenues"
+name = "account.revenues.create"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/revenues/{id}/approve"
+operation = "account.revenues.approve"
+capability = "approve-revenues"
+name = "account.revenues.approve"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/revenues/{id}/post"
+operation = "account.revenues.post"
+capability = "post-revenues"
+name = "account.revenues.post"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/expenses"
+operation = "account.expenses.list"
+capability = "manage-expenses"
+name = "account.expenses.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/expenses"
+operation = "account.expenses.create"
+capability = "create-expenses"
+name = "account.expenses.create"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/expenses/{id}/approve"
+operation = "account.expenses.approve"
+capability = "approve-expenses"
+name = "account.expenses.approve"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/expenses/{id}/post"
+operation = "account.expenses.post"
+capability = "post-expenses"
+name = "account.expenses.post"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/bank-transfers"
+operation = "account.bank-transfers.list"
+capability = "manage-bank-transfers"
+name = "account.bank-transfers.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/bank-transfers"
+operation = "account.bank-transfers.create"
+capability = "create-bank-transfers"
+name = "account.bank-transfers.create"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/bank-transfers/{id}/process"
+operation = "account.bank-transfers.process"
+capability = "process-bank-transfers"
+name = "account.bank-transfers.process"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/vendor-payments"
+operation = "account.vendor-payments.list"
+capability = "manage-vendor-payments"
+name = "account.vendor-payments.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/vendor-payments"
+operation = "account.vendor-payments.create"
+capability = "create-vendor-payments"
+name = "account.vendor-payments.create"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/vendor-payments/{id}/update-status"
+operation = "account.vendor-payments.update-status"
+capability = "cleared-vendor-payments"
+name = "account.vendor-payments.update-status"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/customer-payments"
+operation = "account.customer-payments.list"
+capability = "manage-customer-payments"
+name = "account.customer-payments.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/customer-payments"
+operation = "account.customer-payments.create"
+capability = "create-customer-payments"
+name = "account.customer-payments.create"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/debit-notes"
+operation = "account.debit-notes.list"
+capability = "manage-debit-notes"
+name = "account.debit-notes.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/debit-notes/{id}/approve"
+operation = "account.debit-notes.approve"
+capability = "approve-debit-notes"
+name = "account.debit-notes.approve"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/credit-notes"
+operation = "account.credit-notes.list"
+capability = "manage-credit-notes"
+name = "account.credit-notes.list"
+
+[[routes]]
+method = "POST"
+path = "/api/v1/account/credit-notes/{id}/approve"
+operation = "account.credit-notes.approve"
+capability = "approve-credit-notes"
+name = "account.credit-notes.approve"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/reports/invoice-aging"
+operation = "account.reports.invoice-aging"
+capability = "view-invoice-aging"
+name = "account.reports.invoice-aging"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/reports/bill-aging"
+operation = "account.reports.bill-aging"
+capability = "view-bill-aging"
+name = "account.reports.bill-aging"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/reports/tax-summary"
+operation = "account.reports.tax-summary"
+capability = "view-tax-summary"
+name = "account.reports.tax-summary"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/reports/customer-balance"
+operation = "account.reports.customer-balance"
+capability = "view-customer-balance"
+name = "account.reports.customer-balance"
+
+[[routes]]
+method = "GET"
+path = "/api/v1/account/reports/vendor-balance"
+operation = "account.reports.vendor-balance"
+capability = "view-vendor-balance"
+name = "account.reports.vendor-balance"

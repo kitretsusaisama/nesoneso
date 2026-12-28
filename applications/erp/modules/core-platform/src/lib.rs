@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod auth_http;
 pub mod compat_pool;
+pub mod crud;
 pub mod error;
 pub mod module_registry;
 pub mod openapi;
