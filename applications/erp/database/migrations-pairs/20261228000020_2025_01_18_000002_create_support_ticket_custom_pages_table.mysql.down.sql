@@ -1,0 +1,2 @@
+-- Reverse of 20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table
+DROP TABLE IF EXISTS `support_ticket_custom_pages`;

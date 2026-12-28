@@ -1,0 +1,28 @@
+-- Generated from packages/workdo/SupportTicket/src/Database/Migrations/2025_11_12_000001_create_support_tickets_table.php
+CREATE TABLE IF NOT EXISTS `tickets` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `ticket_id` VARCHAR(100) NOT NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `email` VARCHAR(255) NOT NULL,
+    `user_id` BIGINT NULL,
+    `account_type` VARCHAR(255) NOT NULL,
+    `category` BIGINT NULL,
+    `subject` VARCHAR(255) NOT NULL,
+    `status` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `attachments` TEXT NULL,
+    `note` TEXT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `tickets_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `tickets_category_foreign` FOREIGN KEY (`category`) REFERENCES `ticket_categories`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `tickets_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `tickets_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    UNIQUE KEY `tickets_ticket_id_unique` (`ticket_id`),
+    KEY `tickets_user_id_index` (`user_id`),
+    KEY `tickets_category_index` (`category`),
+    KEY `tickets_creator_id_index` (`creator_id`),
+    KEY `tickets_created_by_index` (`created_by`)
+);

@@ -1,0 +1,26 @@
+-- Generated from packages/workdo/Hrm/src/Database/Migrations/2025_10_16_071333_create_leave_applications_table.php
+CREATE TABLE IF NOT EXISTS `leave_applications` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `employee_id` BIGINT NOT NULL,
+    `leave_type_id` BIGINT NULL,
+    `start_date` DATE NULL,
+    `end_date` DATE NULL,
+    `total_days` INT NULL,
+    `reason` TEXT NOT NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    `attachment` VARCHAR(255) NULL,
+    `approver_comment` TEXT NULL,
+    `approved_by` BIGINT NULL,
+    `approved_at` TIMESTAMP NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `leave_applications_employee_id_foreign` FOREIGN KEY (`employee_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `leave_applications_leave_type_id_foreign` FOREIGN KEY (`leave_type_id`) REFERENCES `leave_types`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `leave_applications_approved_by_foreign` FOREIGN KEY (`approved_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `leave_applications_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `leave_applications_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `leave_applications_creator_id_index` (`creator_id`),
+    KEY `leave_applications_created_by_index` (`created_by`)
+);

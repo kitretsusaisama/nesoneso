@@ -1,0 +1,16 @@
+-- Generated from packages/workdo/Contract/src/Database/Migrations/2025_09_25_033517_create_contract_notes_table.php
+CREATE TABLE IF NOT EXISTS contract_notes (
+    id BIGSERIAL PRIMARY KEY,
+    contract_id BIGINT NOT NULL,
+    note TEXT NOT NULL,
+    user_id BIGINT NOT NULL,
+    is_edited BOOLEAN NOT NULL DEFAULT FALSE,
+    creator_id BIGINT,
+    created_by BIGINT,
+    created_at TIMESTAMP(0) WITHOUT TIME ZONE,
+    updated_at TIMESTAMP(0) WITHOUT TIME ZONE,
+    CONSTRAINT contract_notes_contract_id_foreign FOREIGN KEY (contract_id) REFERENCES contracts(id) ON DELETE CASCADE,
+    CONSTRAINT contract_notes_user_id_foreign FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT contract_notes_creator_id_foreign FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT contract_notes_created_by_foreign FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+);

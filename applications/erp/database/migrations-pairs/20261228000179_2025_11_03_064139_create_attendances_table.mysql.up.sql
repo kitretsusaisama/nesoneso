@@ -1,0 +1,25 @@
+-- Generated from packages/workdo/Hrm/src/Database/Migrations/2025_11_03_064139_create_attendances_table.php
+CREATE TABLE IF NOT EXISTS `attendances` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `employee_id` BIGINT NOT NULL,
+    `shift_id` BIGINT NOT NULL,
+    `date` DATE NOT NULL,
+    `clock_in` TIMESTAMP NOT NULL,
+    `clock_out` TIMESTAMP NULL,
+    `break_hour` DECIMAL(8, 2) NULL DEFAULT 0,
+    `total_hour` DECIMAL(8, 2) NULL DEFAULT 0,
+    `overtime_hours` DECIMAL(8, 2) NULL DEFAULT 0,
+    `overtime_amount` DECIMAL(10, 2) NULL DEFAULT 0,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'present' CHECK (status IN ('present', 'half day', 'absent')),
+    `notes` TEXT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `attendances_shift_id_foreign` FOREIGN KEY (`shift_id`) REFERENCES `shifts`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `attendances_employee_id_foreign` FOREIGN KEY (`employee_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `attendances_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `attendances_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `attendances_creator_id_index` (`creator_id`),
+    KEY `attendances_created_by_index` (`created_by`)
+);

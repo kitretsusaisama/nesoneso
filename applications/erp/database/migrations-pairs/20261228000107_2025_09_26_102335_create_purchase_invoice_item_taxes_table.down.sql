@@ -1,0 +1,2 @@
+-- Reverse of 20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table
+DROP TABLE IF EXISTS purchase_invoice_item_taxes;

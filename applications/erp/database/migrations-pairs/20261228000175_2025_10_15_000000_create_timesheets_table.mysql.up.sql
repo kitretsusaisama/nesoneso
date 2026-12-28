@@ -1,0 +1,28 @@
+-- Generated from packages/workdo/Timesheet/src/Database/Migrations/2025_10_15_000000_create_timesheets_table.php
+CREATE TABLE IF NOT EXISTS `timesheets` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `user_id` BIGINT NOT NULL,
+    `project_id` BIGINT NULL,
+    `task_id` BIGINT NULL,
+    `date` DATE NOT NULL,
+    `hours` INT NOT NULL DEFAULT 0,
+    `minutes` INT NOT NULL DEFAULT 0,
+    `notes` TEXT NULL,
+    `type` VARCHAR(255) NOT NULL DEFAULT 'manual' CHECK (type IN ('clock_in_out', 'project', 'manual')),
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `timesheets_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `timesheets_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `timesheets_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `timesheets_project_id_foreign` FOREIGN KEY (`project_id`) REFERENCES `projects`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `timesheets_task_id_foreign` FOREIGN KEY (`task_id`) REFERENCES `project_tasks`(`id`) ON DELETE SET NULL,
+    KEY `timesheets_user_id_index` (`user_id`),
+    KEY `timesheets_project_id_index` (`project_id`),
+    KEY `timesheets_task_id_index` (`task_id`),
+    KEY `timesheets_creator_id_index` (`creator_id`),
+    KEY `timesheets_created_by_index` (`created_by`),
+    KEY `timesheets_user_id_date_index` (`user_id`, `date`),
+    KEY `timesheets_project_id_task_id_index` (`project_id`, `task_id`)
+);

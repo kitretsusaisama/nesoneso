@@ -1,0 +1,16 @@
+-- Generated from packages/workdo/Lead/src/Database/Migrations/2025_09_24_100216_create_deal_discussions_table.php
+CREATE TABLE IF NOT EXISTS `deal_discussions` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `deal_id` BIGINT NOT NULL,
+    `comment` TEXT NOT NULL,
+    `creator_id` BIGINT NOT NULL,
+    `created_by` BIGINT NOT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `deal_discussions_deal_id_foreign` FOREIGN KEY (`deal_id`) REFERENCES `deals`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `deal_discussions_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `deal_discussions_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `deal_discussions_deal_id_index` (`deal_id`),
+    KEY `deal_discussions_creator_id_index` (`creator_id`),
+    KEY `deal_discussions_created_by_index` (`created_by`)
+);

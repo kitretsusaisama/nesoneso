@@ -1,0 +1,1 @@
+-- Generated from packages/workdo/Lead/src/Database/Migrations/2026_02_09_065226_update_pipeline_id_in_lead_stages_table.php

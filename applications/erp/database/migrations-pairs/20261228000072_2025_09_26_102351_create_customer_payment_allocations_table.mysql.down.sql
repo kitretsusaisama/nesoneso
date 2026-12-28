@@ -1,2 +1,0 @@
--- Reverse of 20261228000072_2025_09_26_102351_create_customer_payment_allocations_table
-DROP TABLE IF EXISTS `customer_payment_allocations`;

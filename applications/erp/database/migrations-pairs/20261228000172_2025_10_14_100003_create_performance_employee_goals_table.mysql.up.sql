@@ -1,0 +1,25 @@
+-- Generated from packages/workdo/Performance/src/Database/Migrations/2025_10_14_100003_create_performance_employee_goals_table.php
+CREATE TABLE IF NOT EXISTS `performance_employee_goals` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `employee_id` BIGINT NULL,
+    `goal_type_id` BIGINT NULL,
+    `title` VARCHAR(255) NOT NULL,
+    `description` TEXT NOT NULL,
+    `start_date` DATE NOT NULL,
+    `end_date` DATE NOT NULL,
+    `target` VARCHAR(50) NOT NULL,
+    `progress` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'not_started' CHECK (status IN ('not_started', 'in_progress', 'completed', 'overdue')),
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `performance_employee_goals_employee_id_foreign` FOREIGN KEY (`employee_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `performance_employee_goals_goal_type_id_foreign` FOREIGN KEY (`goal_type_id`) REFERENCES `performance_goal_types`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `performance_employee_goals_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `performance_employee_goals_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `performance_employee_goals_employee_id_index` (`employee_id`),
+    KEY `performance_employee_goals_goal_type_id_index` (`goal_type_id`),
+    KEY `performance_employee_goals_creator_id_index` (`creator_id`),
+    KEY `performance_employee_goals_created_by_index` (`created_by`)
+);

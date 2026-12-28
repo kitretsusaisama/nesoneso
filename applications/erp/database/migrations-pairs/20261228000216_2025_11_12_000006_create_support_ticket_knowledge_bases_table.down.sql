@@ -1,0 +1,2 @@
+-- Reverse of 20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table
+DROP TABLE IF EXISTS support_ticket_knowledge_bases;

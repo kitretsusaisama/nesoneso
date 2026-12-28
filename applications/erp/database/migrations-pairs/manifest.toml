@@ -34,536 +34,1635 @@ mysql_up = "20261228000004_0001_01_01_000003_create_personal_access_tokens_table
 mysql_down = "20261228000004_0001_01_01_000003_create_personal_access_tokens_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000005_2024_01_15_000000_create_notifications_table"
-up = "20261228000005_2024_01_15_000000_create_notifications_table.up.sql"
-down = "20261228000005_2024_01_15_000000_create_notifications_table.down.sql"
-mysql_up = "20261228000005_2024_01_15_000000_create_notifications_table.mysql.up.sql"
-mysql_down = "20261228000005_2024_01_15_000000_create_notifications_table.mysql.down.sql"
+name = "20261228000005_2024_01_01_000001_create_ai_prompts_table"
+up = "20261228000005_2024_01_01_000001_create_ai_prompts_table.up.sql"
+down = "20261228000005_2024_01_01_000001_create_ai_prompts_table.down.sql"
+mysql_up = "20261228000005_2024_01_01_000001_create_ai_prompts_table.mysql.up.sql"
+mysql_down = "20261228000005_2024_01_01_000001_create_ai_prompts_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000006_2024_02_12_034023_create_notification_template_langs_table"
-up = "20261228000006_2024_02_12_034023_create_notification_template_langs_table.up.sql"
-down = "20261228000006_2024_02_12_034023_create_notification_template_langs_table.down.sql"
-mysql_up = "20261228000006_2024_02_12_034023_create_notification_template_langs_table.mysql.up.sql"
-mysql_down = "20261228000006_2024_02_12_034023_create_notification_template_langs_table.mysql.down.sql"
+name = "20261228000006_2024_01_15_000000_create_notifications_table"
+up = "20261228000006_2024_01_15_000000_create_notifications_table.up.sql"
+down = "20261228000006_2024_01_15_000000_create_notifications_table.down.sql"
+mysql_up = "20261228000006_2024_01_15_000000_create_notifications_table.mysql.up.sql"
+mysql_down = "20261228000006_2024_01_15_000000_create_notifications_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000007_2025_01_15_120000_create_helpdesk_categories_table"
-up = "20261228000007_2025_01_15_120000_create_helpdesk_categories_table.up.sql"
-down = "20261228000007_2025_01_15_120000_create_helpdesk_categories_table.down.sql"
-mysql_up = "20261228000007_2025_01_15_120000_create_helpdesk_categories_table.mysql.up.sql"
-mysql_down = "20261228000007_2025_01_15_120000_create_helpdesk_categories_table.mysql.down.sql"
+name = "20261228000007_2024_02_12_034023_create_notification_template_langs_table"
+up = "20261228000007_2024_02_12_034023_create_notification_template_langs_table.up.sql"
+down = "20261228000007_2024_02_12_034023_create_notification_template_langs_table.down.sql"
+mysql_up = "20261228000007_2024_02_12_034023_create_notification_template_langs_table.mysql.up.sql"
+mysql_down = "20261228000007_2024_02_12_034023_create_notification_template_langs_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000008_2025_01_15_120001_create_helpdesk_tickets_table"
-up = "20261228000008_2025_01_15_120001_create_helpdesk_tickets_table.up.sql"
-down = "20261228000008_2025_01_15_120001_create_helpdesk_tickets_table.down.sql"
-mysql_up = "20261228000008_2025_01_15_120001_create_helpdesk_tickets_table.mysql.up.sql"
-mysql_down = "20261228000008_2025_01_15_120001_create_helpdesk_tickets_table.mysql.down.sql"
+name = "20261228000008_2025_01_15_000000_create_projects_table"
+up = "20261228000008_2025_01_15_000000_create_projects_table.up.sql"
+down = "20261228000008_2025_01_15_000000_create_projects_table.down.sql"
+mysql_up = "20261228000008_2025_01_15_000000_create_projects_table.mysql.up.sql"
+mysql_down = "20261228000008_2025_01_15_000000_create_projects_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000009_2025_01_15_120002_create_helpdesk_replies_table"
-up = "20261228000009_2025_01_15_120002_create_helpdesk_replies_table.up.sql"
-down = "20261228000009_2025_01_15_120002_create_helpdesk_replies_table.down.sql"
-mysql_up = "20261228000009_2025_01_15_120002_create_helpdesk_replies_table.mysql.up.sql"
-mysql_down = "20261228000009_2025_01_15_120002_create_helpdesk_replies_table.mysql.down.sql"
+name = "20261228000009_2025_01_15_000001_create_formbuilder_forms_table"
+up = "20261228000009_2025_01_15_000001_create_formbuilder_forms_table.up.sql"
+down = "20261228000009_2025_01_15_000001_create_formbuilder_forms_table.down.sql"
+mysql_up = "20261228000009_2025_01_15_000001_create_formbuilder_forms_table.mysql.up.sql"
+mysql_down = "20261228000009_2025_01_15_000001_create_formbuilder_forms_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000010_2025_01_20_000004_create_newsletter_subscribers_table"
-up = "20261228000010_2025_01_20_000004_create_newsletter_subscribers_table.up.sql"
-down = "20261228000010_2025_01_20_000004_create_newsletter_subscribers_table.down.sql"
-mysql_up = "20261228000010_2025_01_20_000004_create_newsletter_subscribers_table.mysql.up.sql"
-mysql_down = "20261228000010_2025_01_20_000004_create_newsletter_subscribers_table.mysql.down.sql"
+name = "20261228000010_2025_01_15_000002_create_formbuilder_form_fields_table"
+up = "20261228000010_2025_01_15_000002_create_formbuilder_form_fields_table.up.sql"
+down = "20261228000010_2025_01_15_000002_create_formbuilder_form_fields_table.down.sql"
+mysql_up = "20261228000010_2025_01_15_000002_create_formbuilder_form_fields_table.mysql.up.sql"
+mysql_down = "20261228000010_2025_01_15_000002_create_formbuilder_form_fields_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000011_2025_08_12_105132_create_permission_tables"
-up = "20261228000011_2025_08_12_105132_create_permission_tables.up.sql"
-down = "20261228000011_2025_08_12_105132_create_permission_tables.down.sql"
-mysql_up = "20261228000011_2025_08_12_105132_create_permission_tables.mysql.up.sql"
-mysql_down = "20261228000011_2025_08_12_105132_create_permission_tables.mysql.down.sql"
+name = "20261228000011_2025_01_15_000003_create_formbuilder_form_responses_table"
+up = "20261228000011_2025_01_15_000003_create_formbuilder_form_responses_table.up.sql"
+down = "20261228000011_2025_01_15_000003_create_formbuilder_form_responses_table.down.sql"
+mysql_up = "20261228000011_2025_01_15_000003_create_formbuilder_form_responses_table.mysql.up.sql"
+mysql_down = "20261228000011_2025_01_15_000003_create_formbuilder_form_responses_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000012_2025_08_12_105136_create_warehouses_table"
-up = "20261228000012_2025_08_12_105136_create_warehouses_table.up.sql"
-down = "20261228000012_2025_08_12_105136_create_warehouses_table.down.sql"
-mysql_up = "20261228000012_2025_08_12_105136_create_warehouses_table.mysql.up.sql"
-mysql_down = "20261228000012_2025_08_12_105136_create_warehouses_table.mysql.down.sql"
+name = "20261228000012_2025_01_15_000004_create_formbuilder_form_conversions_table"
+up = "20261228000012_2025_01_15_000004_create_formbuilder_form_conversions_table.up.sql"
+down = "20261228000012_2025_01_15_000004_create_formbuilder_form_conversions_table.down.sql"
+mysql_up = "20261228000012_2025_01_15_000004_create_formbuilder_form_conversions_table.mysql.up.sql"
+mysql_down = "20261228000012_2025_01_15_000004_create_formbuilder_form_conversions_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000013_2025_08_18_104001_create_settings_table"
-up = "20261228000013_2025_08_18_104001_create_settings_table.up.sql"
-down = "20261228000013_2025_08_18_104001_create_settings_table.down.sql"
-mysql_up = "20261228000013_2025_08_18_104001_create_settings_table.mysql.up.sql"
-mysql_down = "20261228000013_2025_08_18_104001_create_settings_table.mysql.down.sql"
+name = "20261228000013_2025_01_15_120000_create_helpdesk_categories_table"
+up = "20261228000013_2025_01_15_120000_create_helpdesk_categories_table.up.sql"
+down = "20261228000013_2025_01_15_120000_create_helpdesk_categories_table.down.sql"
+mysql_up = "20261228000013_2025_01_15_120000_create_helpdesk_categories_table.mysql.up.sql"
+mysql_down = "20261228000013_2025_01_15_120000_create_helpdesk_categories_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000014_2025_08_25_032702_create_media_directories_table"
-up = "20261228000014_2025_08_25_032702_create_media_directories_table.up.sql"
-down = "20261228000014_2025_08_25_032702_create_media_directories_table.down.sql"
-mysql_up = "20261228000014_2025_08_25_032702_create_media_directories_table.mysql.up.sql"
-mysql_down = "20261228000014_2025_08_25_032702_create_media_directories_table.mysql.down.sql"
+name = "20261228000014_2025_01_15_120001_create_helpdesk_tickets_table"
+up = "20261228000014_2025_01_15_120001_create_helpdesk_tickets_table.up.sql"
+down = "20261228000014_2025_01_15_120001_create_helpdesk_tickets_table.down.sql"
+mysql_up = "20261228000014_2025_01_15_120001_create_helpdesk_tickets_table.mysql.up.sql"
+mysql_down = "20261228000014_2025_01_15_120001_create_helpdesk_tickets_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000015_2025_08_25_032809_create_media_table"
-up = "20261228000015_2025_08_25_032809_create_media_table.up.sql"
-down = "20261228000015_2025_08_25_032809_create_media_table.down.sql"
-mysql_up = "20261228000015_2025_08_25_032809_create_media_table.mysql.up.sql"
-mysql_down = "20261228000015_2025_08_25_032809_create_media_table.mysql.down.sql"
+name = "20261228000015_2025_01_15_120002_create_helpdesk_replies_table"
+up = "20261228000015_2025_01_15_120002_create_helpdesk_replies_table.up.sql"
+down = "20261228000015_2025_01_15_120002_create_helpdesk_replies_table.down.sql"
+mysql_up = "20261228000015_2025_01_15_120002_create_helpdesk_replies_table.mysql.up.sql"
+mysql_down = "20261228000015_2025_01_15_120002_create_helpdesk_replies_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000016_2025_08_28_083657_create_add_ons_table"
-up = "20261228000016_2025_08_28_083657_create_add_ons_table.up.sql"
-down = "20261228000016_2025_08_28_083657_create_add_ons_table.down.sql"
-mysql_up = "20261228000016_2025_08_28_083657_create_add_ons_table.mysql.up.sql"
-mysql_down = "20261228000016_2025_08_28_083657_create_add_ons_table.mysql.down.sql"
+name = "20261228000016_2025_01_16_000000_create_project_users_table"
+up = "20261228000016_2025_01_16_000000_create_project_users_table.up.sql"
+down = "20261228000016_2025_01_16_000000_create_project_users_table.down.sql"
+mysql_up = "20261228000016_2025_01_16_000000_create_project_users_table.mysql.up.sql"
+mysql_down = "20261228000016_2025_01_16_000000_create_project_users_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000017_2025_08_28_083708_create_user_active_modules_table"
-up = "20261228000017_2025_08_28_083708_create_user_active_modules_table.up.sql"
-down = "20261228000017_2025_08_28_083708_create_user_active_modules_table.down.sql"
-mysql_up = "20261228000017_2025_08_28_083708_create_user_active_modules_table.mysql.up.sql"
-mysql_down = "20261228000017_2025_08_28_083708_create_user_active_modules_table.mysql.down.sql"
+name = "20261228000017_2025_01_17_000000_create_project_clients_table"
+up = "20261228000017_2025_01_17_000000_create_project_clients_table.up.sql"
+down = "20261228000017_2025_01_17_000000_create_project_clients_table.down.sql"
+mysql_up = "20261228000017_2025_01_17_000000_create_project_clients_table.mysql.up.sql"
+mysql_down = "20261228000017_2025_01_17_000000_create_project_clients_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000018_2025_09_01_000001_create_plans_table"
-up = "20261228000018_2025_09_01_000001_create_plans_table.up.sql"
-down = "20261228000018_2025_09_01_000001_create_plans_table.down.sql"
-mysql_up = "20261228000018_2025_09_01_000001_create_plans_table.mysql.up.sql"
-mysql_down = "20261228000018_2025_09_01_000001_create_plans_table.mysql.down.sql"
+name = "20261228000018_2025_01_18_000000_create_project_milestones_table"
+up = "20261228000018_2025_01_18_000000_create_project_milestones_table.up.sql"
+down = "20261228000018_2025_01_18_000000_create_project_milestones_table.down.sql"
+mysql_up = "20261228000018_2025_01_18_000000_create_project_milestones_table.mysql.up.sql"
+mysql_down = "20261228000018_2025_01_18_000000_create_project_milestones_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000019_2025_09_02_043140_create_email_templates_table"
-up = "20261228000019_2025_09_02_043140_create_email_templates_table.up.sql"
-down = "20261228000019_2025_09_02_043140_create_email_templates_table.down.sql"
-mysql_up = "20261228000019_2025_09_02_043140_create_email_templates_table.mysql.up.sql"
-mysql_down = "20261228000019_2025_09_02_043140_create_email_templates_table.mysql.down.sql"
+name = "20261228000019_2025_01_18_000001_create_support_ticket_settings_table"
+up = "20261228000019_2025_01_18_000001_create_support_ticket_settings_table.up.sql"
+down = "20261228000019_2025_01_18_000001_create_support_ticket_settings_table.down.sql"
+mysql_up = "20261228000019_2025_01_18_000001_create_support_ticket_settings_table.mysql.up.sql"
+mysql_down = "20261228000019_2025_01_18_000001_create_support_ticket_settings_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000020_2025_09_02_043357_create_email_template_langs_table"
-up = "20261228000020_2025_09_02_043357_create_email_template_langs_table.up.sql"
-down = "20261228000020_2025_09_02_043357_create_email_template_langs_table.down.sql"
-mysql_up = "20261228000020_2025_09_02_043357_create_email_template_langs_table.mysql.up.sql"
-mysql_down = "20261228000020_2025_09_02_043357_create_email_template_langs_table.mysql.down.sql"
+name = "20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table"
+up = "20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table.up.sql"
+down = "20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table.down.sql"
+mysql_up = "20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table.mysql.up.sql"
+mysql_down = "20261228000020_2025_01_18_000002_create_support_ticket_custom_pages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000021_2025_09_02_120820_create_bank_transfer_payments_table"
-up = "20261228000021_2025_09_02_120820_create_bank_transfer_payments_table.up.sql"
-down = "20261228000021_2025_09_02_120820_create_bank_transfer_payments_table.down.sql"
-mysql_up = "20261228000021_2025_09_02_120820_create_bank_transfer_payments_table.mysql.up.sql"
-mysql_down = "20261228000021_2025_09_02_120820_create_bank_transfer_payments_table.mysql.down.sql"
+name = "20261228000021_2025_01_18_000003_create_support_ticket_quick_links_table"
+up = "20261228000021_2025_01_18_000003_create_support_ticket_quick_links_table.up.sql"
+down = "20261228000021_2025_01_18_000003_create_support_ticket_quick_links_table.down.sql"
+mysql_up = "20261228000021_2025_01_18_000003_create_support_ticket_quick_links_table.mysql.up.sql"
+mysql_down = "20261228000021_2025_01_18_000003_create_support_ticket_quick_links_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000022_2025_09_03_055622_create_orders_table"
-up = "20261228000022_2025_09_03_055622_create_orders_table.up.sql"
-down = "20261228000022_2025_09_03_055622_create_orders_table.down.sql"
-mysql_up = "20261228000022_2025_09_03_055622_create_orders_table.mysql.up.sql"
-mysql_down = "20261228000022_2025_09_03_055622_create_orders_table.mysql.down.sql"
+name = "20261228000022_2025_01_19_000000_create_task_stages_table"
+up = "20261228000022_2025_01_19_000000_create_task_stages_table.up.sql"
+down = "20261228000022_2025_01_19_000000_create_task_stages_table.down.sql"
+mysql_up = "20261228000022_2025_01_19_000000_create_task_stages_table.mysql.up.sql"
+mysql_down = "20261228000022_2025_01_19_000000_create_task_stages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000023_2025_09_03_055623_create_coupons_table"
-up = "20261228000023_2025_09_03_055623_create_coupons_table.up.sql"
-down = "20261228000023_2025_09_03_055623_create_coupons_table.down.sql"
-mysql_up = "20261228000023_2025_09_03_055623_create_coupons_table.mysql.up.sql"
-mysql_down = "20261228000023_2025_09_03_055623_create_coupons_table.mysql.down.sql"
+name = "20261228000023_2025_01_20_000000_create_bug_stages_table"
+up = "20261228000023_2025_01_20_000000_create_bug_stages_table.up.sql"
+down = "20261228000023_2025_01_20_000000_create_bug_stages_table.down.sql"
+mysql_up = "20261228000023_2025_01_20_000000_create_bug_stages_table.mysql.up.sql"
+mysql_down = "20261228000023_2025_01_20_000000_create_bug_stages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000024_2025_09_03_055624_create_user_coupons_table"
-up = "20261228000024_2025_09_03_055624_create_user_coupons_table.up.sql"
-down = "20261228000024_2025_09_03_055624_create_user_coupons_table.down.sql"
-mysql_up = "20261228000024_2025_09_03_055624_create_user_coupons_table.mysql.up.sql"
-mysql_down = "20261228000024_2025_09_03_055624_create_user_coupons_table.mysql.down.sql"
+name = "20261228000024_2025_01_20_000004_create_newsletter_subscribers_table"
+up = "20261228000024_2025_01_20_000004_create_newsletter_subscribers_table.up.sql"
+down = "20261228000024_2025_01_20_000004_create_newsletter_subscribers_table.down.sql"
+mysql_up = "20261228000024_2025_01_20_000004_create_newsletter_subscribers_table.mysql.up.sql"
+mysql_down = "20261228000024_2025_01_20_000004_create_newsletter_subscribers_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000025_2025_09_09_000002_create_landing_page_settings_table"
-up = "20261228000025_2025_09_09_000002_create_landing_page_settings_table.up.sql"
-down = "20261228000025_2025_09_09_000002_create_landing_page_settings_table.down.sql"
-mysql_up = "20261228000025_2025_09_09_000002_create_landing_page_settings_table.mysql.up.sql"
-mysql_down = "20261228000025_2025_09_09_000002_create_landing_page_settings_table.mysql.down.sql"
+name = "20261228000025_2025_01_21_000000_create_project_tasks_table"
+up = "20261228000025_2025_01_21_000000_create_project_tasks_table.up.sql"
+down = "20261228000025_2025_01_21_000000_create_project_tasks_table.down.sql"
+mysql_up = "20261228000025_2025_01_21_000000_create_project_tasks_table.mysql.up.sql"
+mysql_down = "20261228000025_2025_01_21_000000_create_project_tasks_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000026_2025_09_09_000002_create_marketplace_settings_table"
-up = "20261228000026_2025_09_09_000002_create_marketplace_settings_table.up.sql"
-down = "20261228000026_2025_09_09_000002_create_marketplace_settings_table.down.sql"
-mysql_up = "20261228000026_2025_09_09_000002_create_marketplace_settings_table.mysql.up.sql"
-mysql_down = "20261228000026_2025_09_09_000002_create_marketplace_settings_table.mysql.down.sql"
+name = "20261228000026_2025_01_22_000000_create_task_comments_table"
+up = "20261228000026_2025_01_22_000000_create_task_comments_table.up.sql"
+down = "20261228000026_2025_01_22_000000_create_task_comments_table.down.sql"
+mysql_up = "20261228000026_2025_01_22_000000_create_task_comments_table.mysql.up.sql"
+mysql_down = "20261228000026_2025_01_22_000000_create_task_comments_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000027_2025_09_09_072036_create_login_histories_table"
-up = "20261228000027_2025_09_09_072036_create_login_histories_table.up.sql"
-down = "20261228000027_2025_09_09_072036_create_login_histories_table.down.sql"
-mysql_up = "20261228000027_2025_09_09_072036_create_login_histories_table.mysql.up.sql"
-mysql_down = "20261228000027_2025_09_09_072036_create_login_histories_table.mysql.down.sql"
+name = "20261228000027_2025_01_22_000001_create_task_subtasks_table"
+up = "20261228000027_2025_01_22_000001_create_task_subtasks_table.up.sql"
+down = "20261228000027_2025_01_22_000001_create_task_subtasks_table.down.sql"
+mysql_up = "20261228000027_2025_01_22_000001_create_task_subtasks_table.mysql.up.sql"
+mysql_down = "20261228000027_2025_01_22_000001_create_task_subtasks_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000028_2025_09_09_091805_create_product_service_categories_table"
-up = "20261228000028_2025_09_09_091805_create_product_service_categories_table.up.sql"
-down = "20261228000028_2025_09_09_091805_create_product_service_categories_table.down.sql"
-mysql_up = "20261228000028_2025_09_09_091805_create_product_service_categories_table.mysql.up.sql"
-mysql_down = "20261228000028_2025_09_09_091805_create_product_service_categories_table.mysql.down.sql"
+name = "20261228000028_2025_01_23_035121_create_project_bugs_table"
+up = "20261228000028_2025_01_23_035121_create_project_bugs_table.up.sql"
+down = "20261228000028_2025_01_23_035121_create_project_bugs_table.down.sql"
+mysql_up = "20261228000028_2025_01_23_035121_create_project_bugs_table.mysql.up.sql"
+mysql_down = "20261228000028_2025_01_23_035121_create_project_bugs_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000029_2025_09_09_091806_create_product_service_items_table"
-up = "20261228000029_2025_09_09_091806_create_product_service_items_table.up.sql"
-down = "20261228000029_2025_09_09_091806_create_product_service_items_table.down.sql"
-mysql_up = "20261228000029_2025_09_09_091806_create_product_service_items_table.mysql.up.sql"
-mysql_down = "20261228000029_2025_09_09_091806_create_product_service_items_table.mysql.down.sql"
+name = "20261228000029_2025_01_23_035122_create_bug_comments_table"
+up = "20261228000029_2025_01_23_035122_create_bug_comments_table.up.sql"
+down = "20261228000029_2025_01_23_035122_create_bug_comments_table.down.sql"
+mysql_up = "20261228000029_2025_01_23_035122_create_bug_comments_table.mysql.up.sql"
+mysql_down = "20261228000029_2025_01_23_035122_create_bug_comments_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000030_2025_09_10_000003_create_custom_pages_table"
-up = "20261228000030_2025_09_10_000003_create_custom_pages_table.up.sql"
-down = "20261228000030_2025_09_10_000003_create_custom_pages_table.down.sql"
-mysql_up = "20261228000030_2025_09_10_000003_create_custom_pages_table.mysql.up.sql"
-mysql_down = "20261228000030_2025_09_10_000003_create_custom_pages_table.mysql.down.sql"
+name = "20261228000030_2025_01_24_000000_create_project_files_table"
+up = "20261228000030_2025_01_24_000000_create_project_files_table.up.sql"
+down = "20261228000030_2025_01_24_000000_create_project_files_table.down.sql"
+mysql_up = "20261228000030_2025_01_24_000000_create_project_files_table.mysql.up.sql"
+mysql_down = "20261228000030_2025_01_24_000000_create_project_files_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000031_2025_09_11_000000_create_product_service_taxes_table"
-up = "20261228000031_2025_09_11_000000_create_product_service_taxes_table.up.sql"
-down = "20261228000031_2025_09_11_000000_create_product_service_taxes_table.down.sql"
-mysql_up = "20261228000031_2025_09_11_000000_create_product_service_taxes_table.mysql.up.sql"
-mysql_down = "20261228000031_2025_09_11_000000_create_product_service_taxes_table.mysql.down.sql"
+name = "20261228000031_2025_08_12_105132_create_permission_tables"
+up = "20261228000031_2025_08_12_105132_create_permission_tables.up.sql"
+down = "20261228000031_2025_08_12_105132_create_permission_tables.down.sql"
+mysql_up = "20261228000031_2025_08_12_105132_create_permission_tables.mysql.up.sql"
+mysql_down = "20261228000031_2025_08_12_105132_create_permission_tables.mysql.down.sql"
 
 [[migration]]
-name = "20261228000032_2025_09_12_000000_create_product_service_units_table"
-up = "20261228000032_2025_09_12_000000_create_product_service_units_table.up.sql"
-down = "20261228000032_2025_09_12_000000_create_product_service_units_table.down.sql"
-mysql_up = "20261228000032_2025_09_12_000000_create_product_service_units_table.mysql.up.sql"
-mysql_down = "20261228000032_2025_09_12_000000_create_product_service_units_table.mysql.down.sql"
+name = "20261228000032_2025_08_12_105136_create_warehouses_table"
+up = "20261228000032_2025_08_12_105136_create_warehouses_table.up.sql"
+down = "20261228000032_2025_08_12_105136_create_warehouses_table.down.sql"
+mysql_up = "20261228000032_2025_08_12_105136_create_warehouses_table.mysql.up.sql"
+mysql_down = "20261228000032_2025_08_12_105136_create_warehouses_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000033_2025_09_13_000000_create_warehouse_stocks_table"
-up = "20261228000033_2025_09_13_000000_create_warehouse_stocks_table.up.sql"
-down = "20261228000033_2025_09_13_000000_create_warehouse_stocks_table.down.sql"
-mysql_up = "20261228000033_2025_09_13_000000_create_warehouse_stocks_table.mysql.up.sql"
-mysql_down = "20261228000033_2025_09_13_000000_create_warehouse_stocks_table.mysql.down.sql"
+name = "20261228000033_2025_08_18_104001_create_settings_table"
+up = "20261228000033_2025_08_18_104001_create_settings_table.up.sql"
+down = "20261228000033_2025_08_18_104001_create_settings_table.down.sql"
+mysql_up = "20261228000033_2025_08_18_104001_create_settings_table.mysql.up.sql"
+mysql_down = "20261228000033_2025_08_18_104001_create_settings_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000034_2025_09_13_000002_create_transfers_table"
-up = "20261228000034_2025_09_13_000002_create_transfers_table.up.sql"
-down = "20261228000034_2025_09_13_000002_create_transfers_table.down.sql"
-mysql_up = "20261228000034_2025_09_13_000002_create_transfers_table.mysql.up.sql"
-mysql_down = "20261228000034_2025_09_13_000002_create_transfers_table.mysql.down.sql"
+name = "20261228000034_2025_08_25_032702_create_media_directories_table"
+up = "20261228000034_2025_08_25_032702_create_media_directories_table.up.sql"
+down = "20261228000034_2025_08_25_032702_create_media_directories_table.down.sql"
+mysql_up = "20261228000034_2025_08_25_032702_create_media_directories_table.mysql.up.sql"
+mysql_down = "20261228000034_2025_08_25_032702_create_media_directories_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000035_2025_09_16_112923_create_ch_messages_table"
-up = "20261228000035_2025_09_16_112923_create_ch_messages_table.up.sql"
-down = "20261228000035_2025_09_16_112923_create_ch_messages_table.down.sql"
-mysql_up = "20261228000035_2025_09_16_112923_create_ch_messages_table.mysql.up.sql"
-mysql_down = "20261228000035_2025_09_16_112923_create_ch_messages_table.mysql.down.sql"
+name = "20261228000035_2025_08_25_032809_create_media_table"
+up = "20261228000035_2025_08_25_032809_create_media_table.up.sql"
+down = "20261228000035_2025_08_25_032809_create_media_table.down.sql"
+mysql_up = "20261228000035_2025_08_25_032809_create_media_table.mysql.up.sql"
+mysql_down = "20261228000035_2025_08_25_032809_create_media_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000036_2025_09_16_112929_create_ch_favorites_table"
-up = "20261228000036_2025_09_16_112929_create_ch_favorites_table.up.sql"
-down = "20261228000036_2025_09_16_112929_create_ch_favorites_table.down.sql"
-mysql_up = "20261228000036_2025_09_16_112929_create_ch_favorites_table.mysql.up.sql"
-mysql_down = "20261228000036_2025_09_16_112929_create_ch_favorites_table.mysql.down.sql"
+name = "20261228000036_2025_08_28_083657_create_add_ons_table"
+up = "20261228000036_2025_08_28_083657_create_add_ons_table.up.sql"
+down = "20261228000036_2025_08_28_083657_create_add_ons_table.down.sql"
+mysql_up = "20261228000036_2025_08_28_083657_create_add_ons_table.mysql.up.sql"
+mysql_down = "20261228000036_2025_08_28_083657_create_add_ons_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000037_2025_09_16_999999_add_active_status_to_users"
-up = "20261228000037_2025_09_16_999999_add_active_status_to_users.up.sql"
-down = "20261228000037_2025_09_16_999999_add_active_status_to_users.down.sql"
-mysql_up = "20261228000037_2025_09_16_999999_add_active_status_to_users.mysql.up.sql"
-mysql_down = "20261228000037_2025_09_16_999999_add_active_status_to_users.mysql.down.sql"
+name = "20261228000037_2025_08_28_083708_create_user_active_modules_table"
+up = "20261228000037_2025_08_28_083708_create_user_active_modules_table.up.sql"
+down = "20261228000037_2025_08_28_083708_create_user_active_modules_table.down.sql"
+mysql_up = "20261228000037_2025_08_28_083708_create_user_active_modules_table.mysql.up.sql"
+mysql_down = "20261228000037_2025_08_28_083708_create_user_active_modules_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000038_2025_09_17_999999_create_ch_pinned_table"
-up = "20261228000038_2025_09_17_999999_create_ch_pinned_table.up.sql"
-down = "20261228000038_2025_09_17_999999_create_ch_pinned_table.down.sql"
-mysql_up = "20261228000038_2025_09_17_999999_create_ch_pinned_table.mysql.up.sql"
-mysql_down = "20261228000038_2025_09_17_999999_create_ch_pinned_table.mysql.down.sql"
+name = "20261228000038_2025_09_01_000001_create_plans_table"
+up = "20261228000038_2025_09_01_000001_create_plans_table.up.sql"
+down = "20261228000038_2025_09_01_000001_create_plans_table.down.sql"
+mysql_up = "20261228000038_2025_09_01_000001_create_plans_table.mysql.up.sql"
+mysql_down = "20261228000038_2025_09_01_000001_create_plans_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000039_2025_09_19_054403_create_vendors_table"
-up = "20261228000039_2025_09_19_054403_create_vendors_table.up.sql"
-down = "20261228000039_2025_09_19_054403_create_vendors_table.down.sql"
-mysql_up = "20261228000039_2025_09_19_054403_create_vendors_table.mysql.up.sql"
-mysql_down = "20261228000039_2025_09_19_054403_create_vendors_table.mysql.down.sql"
+name = "20261228000039_2025_09_02_043140_create_email_templates_table"
+up = "20261228000039_2025_09_02_043140_create_email_templates_table.up.sql"
+down = "20261228000039_2025_09_02_043140_create_email_templates_table.down.sql"
+mysql_up = "20261228000039_2025_09_02_043140_create_email_templates_table.mysql.up.sql"
+mysql_down = "20261228000039_2025_09_02_043140_create_email_templates_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000040_2025_09_19_054404_create_customers_table"
-up = "20261228000040_2025_09_19_054404_create_customers_table.up.sql"
-down = "20261228000040_2025_09_19_054404_create_customers_table.down.sql"
-mysql_up = "20261228000040_2025_09_19_054404_create_customers_table.mysql.up.sql"
-mysql_down = "20261228000040_2025_09_19_054404_create_customers_table.mysql.down.sql"
+name = "20261228000040_2025_09_02_043357_create_email_template_langs_table"
+up = "20261228000040_2025_09_02_043357_create_email_template_langs_table.up.sql"
+down = "20261228000040_2025_09_02_043357_create_email_template_langs_table.down.sql"
+mysql_up = "20261228000040_2025_09_02_043357_create_email_template_langs_table.mysql.up.sql"
+mysql_down = "20261228000040_2025_09_02_043357_create_email_template_langs_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000041_2025_09_19_113901_create_account_categories_table"
-up = "20261228000041_2025_09_19_113901_create_account_categories_table.up.sql"
-down = "20261228000041_2025_09_19_113901_create_account_categories_table.down.sql"
-mysql_up = "20261228000041_2025_09_19_113901_create_account_categories_table.mysql.up.sql"
-mysql_down = "20261228000041_2025_09_19_113901_create_account_categories_table.mysql.down.sql"
+name = "20261228000041_2025_09_02_120820_create_bank_transfer_payments_table"
+up = "20261228000041_2025_09_02_120820_create_bank_transfer_payments_table.up.sql"
+down = "20261228000041_2025_09_02_120820_create_bank_transfer_payments_table.down.sql"
+mysql_up = "20261228000041_2025_09_02_120820_create_bank_transfer_payments_table.mysql.up.sql"
+mysql_down = "20261228000041_2025_09_02_120820_create_bank_transfer_payments_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000042_2025_09_19_113908_create_account_types_table"
-up = "20261228000042_2025_09_19_113908_create_account_types_table.up.sql"
-down = "20261228000042_2025_09_19_113908_create_account_types_table.down.sql"
-mysql_up = "20261228000042_2025_09_19_113908_create_account_types_table.mysql.up.sql"
-mysql_down = "20261228000042_2025_09_19_113908_create_account_types_table.mysql.down.sql"
+name = "20261228000042_2025_09_03_055622_create_orders_table"
+up = "20261228000042_2025_09_03_055622_create_orders_table.up.sql"
+down = "20261228000042_2025_09_03_055622_create_orders_table.down.sql"
+mysql_up = "20261228000042_2025_09_03_055622_create_orders_table.mysql.up.sql"
+mysql_down = "20261228000042_2025_09_03_055622_create_orders_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000043_2025_09_22_101716_create_chart_of_accounts_table"
-up = "20261228000043_2025_09_22_101716_create_chart_of_accounts_table.up.sql"
-down = "20261228000043_2025_09_22_101716_create_chart_of_accounts_table.down.sql"
-mysql_up = "20261228000043_2025_09_22_101716_create_chart_of_accounts_table.mysql.up.sql"
-mysql_down = "20261228000043_2025_09_22_101716_create_chart_of_accounts_table.mysql.down.sql"
+name = "20261228000043_2025_09_03_055623_create_coupons_table"
+up = "20261228000043_2025_09_03_055623_create_coupons_table.up.sql"
+down = "20261228000043_2025_09_03_055623_create_coupons_table.down.sql"
+mysql_up = "20261228000043_2025_09_03_055623_create_coupons_table.mysql.up.sql"
+mysql_down = "20261228000043_2025_09_03_055623_create_coupons_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000044_2025_09_22_102616_create_opening_balances_table"
-up = "20261228000044_2025_09_22_102616_create_opening_balances_table.up.sql"
-down = "20261228000044_2025_09_22_102616_create_opening_balances_table.down.sql"
-mysql_up = "20261228000044_2025_09_22_102616_create_opening_balances_table.mysql.up.sql"
-mysql_down = "20261228000044_2025_09_22_102616_create_opening_balances_table.mysql.down.sql"
+name = "20261228000044_2025_09_03_055624_create_user_coupons_table"
+up = "20261228000044_2025_09_03_055624_create_user_coupons_table.up.sql"
+down = "20261228000044_2025_09_03_055624_create_user_coupons_table.down.sql"
+mysql_up = "20261228000044_2025_09_03_055624_create_user_coupons_table.mysql.up.sql"
+mysql_down = "20261228000044_2025_09_03_055624_create_user_coupons_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000045_2025_09_25_100915_create_bank_accounts_table"
-up = "20261228000045_2025_09_25_100915_create_bank_accounts_table.up.sql"
-down = "20261228000045_2025_09_25_100915_create_bank_accounts_table.down.sql"
-mysql_up = "20261228000045_2025_09_25_100915_create_bank_accounts_table.mysql.up.sql"
-mysql_down = "20261228000045_2025_09_25_100915_create_bank_accounts_table.mysql.down.sql"
+name = "20261228000045_2025_09_09_000002_create_landing_page_settings_table"
+up = "20261228000045_2025_09_09_000002_create_landing_page_settings_table.up.sql"
+down = "20261228000045_2025_09_09_000002_create_landing_page_settings_table.down.sql"
+mysql_up = "20261228000045_2025_09_09_000002_create_landing_page_settings_table.mysql.up.sql"
+mysql_down = "20261228000045_2025_09_09_000002_create_landing_page_settings_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000046_2025_09_25_100916_create_journal_entries_table"
-up = "20261228000046_2025_09_25_100916_create_journal_entries_table.up.sql"
-down = "20261228000046_2025_09_25_100916_create_journal_entries_table.down.sql"
-mysql_up = "20261228000046_2025_09_25_100916_create_journal_entries_table.mysql.up.sql"
-mysql_down = "20261228000046_2025_09_25_100916_create_journal_entries_table.mysql.down.sql"
+name = "20261228000046_2025_09_09_000002_create_marketplace_settings_table"
+up = "20261228000046_2025_09_09_000002_create_marketplace_settings_table.up.sql"
+down = "20261228000046_2025_09_09_000002_create_marketplace_settings_table.down.sql"
+mysql_up = "20261228000046_2025_09_09_000002_create_marketplace_settings_table.mysql.up.sql"
+mysql_down = "20261228000046_2025_09_09_000002_create_marketplace_settings_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000047_2025_09_25_100917_create_journal_entry_items_table"
-up = "20261228000047_2025_09_25_100917_create_journal_entry_items_table.up.sql"
-down = "20261228000047_2025_09_25_100917_create_journal_entry_items_table.down.sql"
-mysql_up = "20261228000047_2025_09_25_100917_create_journal_entry_items_table.mysql.up.sql"
-mysql_down = "20261228000047_2025_09_25_100917_create_journal_entry_items_table.mysql.down.sql"
+name = "20261228000047_2025_09_09_072036_create_login_histories_table"
+up = "20261228000047_2025_09_09_072036_create_login_histories_table.up.sql"
+down = "20261228000047_2025_09_09_072036_create_login_histories_table.down.sql"
+mysql_up = "20261228000047_2025_09_09_072036_create_login_histories_table.mysql.up.sql"
+mysql_down = "20261228000047_2025_09_09_072036_create_login_histories_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000048_2025_09_25_100920_create_bank_transactions_table"
-up = "20261228000048_2025_09_25_100920_create_bank_transactions_table.up.sql"
-down = "20261228000048_2025_09_25_100920_create_bank_transactions_table.down.sql"
-mysql_up = "20261228000048_2025_09_25_100920_create_bank_transactions_table.mysql.up.sql"
-mysql_down = "20261228000048_2025_09_25_100920_create_bank_transactions_table.mysql.down.sql"
+name = "20261228000048_2025_09_09_091805_create_product_service_categories_table"
+up = "20261228000048_2025_09_09_091805_create_product_service_categories_table.up.sql"
+down = "20261228000048_2025_09_09_091805_create_product_service_categories_table.down.sql"
+mysql_up = "20261228000048_2025_09_09_091805_create_product_service_categories_table.mysql.up.sql"
+mysql_down = "20261228000048_2025_09_09_091805_create_product_service_categories_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000049_2025_09_25_100925_create_bank_transfers_table"
-up = "20261228000049_2025_09_25_100925_create_bank_transfers_table.up.sql"
-down = "20261228000049_2025_09_25_100925_create_bank_transfers_table.down.sql"
-mysql_up = "20261228000049_2025_09_25_100925_create_bank_transfers_table.mysql.up.sql"
-mysql_down = "20261228000049_2025_09_25_100925_create_bank_transfers_table.mysql.down.sql"
+name = "20261228000049_2025_09_09_091806_create_product_service_items_table"
+up = "20261228000049_2025_09_09_091806_create_product_service_items_table.up.sql"
+down = "20261228000049_2025_09_09_091806_create_product_service_items_table.down.sql"
+mysql_up = "20261228000049_2025_09_09_091806_create_product_service_items_table.mysql.up.sql"
+mysql_down = "20261228000049_2025_09_09_091806_create_product_service_items_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000050_2025_09_26_102328_create_purchase_invoices_table"
-up = "20261228000050_2025_09_26_102328_create_purchase_invoices_table.up.sql"
-down = "20261228000050_2025_09_26_102328_create_purchase_invoices_table.down.sql"
-mysql_up = "20261228000050_2025_09_26_102328_create_purchase_invoices_table.mysql.up.sql"
-mysql_down = "20261228000050_2025_09_26_102328_create_purchase_invoices_table.mysql.down.sql"
+name = "20261228000050_2025_09_10_000003_create_custom_pages_table"
+up = "20261228000050_2025_09_10_000003_create_custom_pages_table.up.sql"
+down = "20261228000050_2025_09_10_000003_create_custom_pages_table.down.sql"
+mysql_up = "20261228000050_2025_09_10_000003_create_custom_pages_table.mysql.up.sql"
+mysql_down = "20261228000050_2025_09_10_000003_create_custom_pages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000051_2025_09_26_102329_create_purchase_returns_table"
-up = "20261228000051_2025_09_26_102329_create_purchase_returns_table.up.sql"
-down = "20261228000051_2025_09_26_102329_create_purchase_returns_table.down.sql"
-mysql_up = "20261228000051_2025_09_26_102329_create_purchase_returns_table.mysql.up.sql"
-mysql_down = "20261228000051_2025_09_26_102329_create_purchase_returns_table.mysql.down.sql"
+name = "20261228000051_2025_09_11_000000_create_product_service_taxes_table"
+up = "20261228000051_2025_09_11_000000_create_product_service_taxes_table.up.sql"
+down = "20261228000051_2025_09_11_000000_create_product_service_taxes_table.down.sql"
+mysql_up = "20261228000051_2025_09_11_000000_create_product_service_taxes_table.mysql.up.sql"
+mysql_down = "20261228000051_2025_09_11_000000_create_product_service_taxes_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000052_2025_09_26_102334_create_purchase_invoice_items_table"
-up = "20261228000052_2025_09_26_102334_create_purchase_invoice_items_table.up.sql"
-down = "20261228000052_2025_09_26_102334_create_purchase_invoice_items_table.down.sql"
-mysql_up = "20261228000052_2025_09_26_102334_create_purchase_invoice_items_table.mysql.up.sql"
-mysql_down = "20261228000052_2025_09_26_102334_create_purchase_invoice_items_table.mysql.down.sql"
+name = "20261228000052_2025_09_12_000000_create_product_service_units_table"
+up = "20261228000052_2025_09_12_000000_create_product_service_units_table.up.sql"
+down = "20261228000052_2025_09_12_000000_create_product_service_units_table.down.sql"
+mysql_up = "20261228000052_2025_09_12_000000_create_product_service_units_table.mysql.up.sql"
+mysql_down = "20261228000052_2025_09_12_000000_create_product_service_units_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000053_2025_09_26_102335_create_purchase_invoice_item_taxes_table"
-up = "20261228000053_2025_09_26_102335_create_purchase_invoice_item_taxes_table.up.sql"
-down = "20261228000053_2025_09_26_102335_create_purchase_invoice_item_taxes_table.down.sql"
-mysql_up = "20261228000053_2025_09_26_102335_create_purchase_invoice_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000053_2025_09_26_102335_create_purchase_invoice_item_taxes_table.mysql.down.sql"
+name = "20261228000053_2025_09_13_000000_create_warehouse_stocks_table"
+up = "20261228000053_2025_09_13_000000_create_warehouse_stocks_table.up.sql"
+down = "20261228000053_2025_09_13_000000_create_warehouse_stocks_table.down.sql"
+mysql_up = "20261228000053_2025_09_13_000000_create_warehouse_stocks_table.mysql.up.sql"
+mysql_down = "20261228000053_2025_09_13_000000_create_warehouse_stocks_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000054_2025_09_26_102335_create_vendor_payments_table"
-up = "20261228000054_2025_09_26_102335_create_vendor_payments_table.up.sql"
-down = "20261228000054_2025_09_26_102335_create_vendor_payments_table.down.sql"
-mysql_up = "20261228000054_2025_09_26_102335_create_vendor_payments_table.mysql.up.sql"
-mysql_down = "20261228000054_2025_09_26_102335_create_vendor_payments_table.mysql.down.sql"
+name = "20261228000054_2025_09_13_000002_create_transfers_table"
+up = "20261228000054_2025_09_13_000002_create_transfers_table.up.sql"
+down = "20261228000054_2025_09_13_000002_create_transfers_table.down.sql"
+mysql_up = "20261228000054_2025_09_13_000002_create_transfers_table.mysql.up.sql"
+mysql_down = "20261228000054_2025_09_13_000002_create_transfers_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000055_2025_09_26_102336_create_purchase_return_items_table"
-up = "20261228000055_2025_09_26_102336_create_purchase_return_items_table.up.sql"
-down = "20261228000055_2025_09_26_102336_create_purchase_return_items_table.down.sql"
-mysql_up = "20261228000055_2025_09_26_102336_create_purchase_return_items_table.mysql.up.sql"
-mysql_down = "20261228000055_2025_09_26_102336_create_purchase_return_items_table.mysql.down.sql"
+name = "20261228000055_2025_09_16_112923_create_ch_messages_table"
+up = "20261228000055_2025_09_16_112923_create_ch_messages_table.up.sql"
+down = "20261228000055_2025_09_16_112923_create_ch_messages_table.down.sql"
+mysql_up = "20261228000055_2025_09_16_112923_create_ch_messages_table.mysql.up.sql"
+mysql_down = "20261228000055_2025_09_16_112923_create_ch_messages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000056_2025_09_26_102337_create_purchase_return_item_taxes_table"
-up = "20261228000056_2025_09_26_102337_create_purchase_return_item_taxes_table.up.sql"
-down = "20261228000056_2025_09_26_102337_create_purchase_return_item_taxes_table.down.sql"
-mysql_up = "20261228000056_2025_09_26_102337_create_purchase_return_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000056_2025_09_26_102337_create_purchase_return_item_taxes_table.mysql.down.sql"
+name = "20261228000056_2025_09_16_112929_create_ch_favorites_table"
+up = "20261228000056_2025_09_16_112929_create_ch_favorites_table.up.sql"
+down = "20261228000056_2025_09_16_112929_create_ch_favorites_table.down.sql"
+mysql_up = "20261228000056_2025_09_16_112929_create_ch_favorites_table.mysql.up.sql"
+mysql_down = "20261228000056_2025_09_16_112929_create_ch_favorites_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000057_2025_09_26_102338_create_debit_notes_table"
-up = "20261228000057_2025_09_26_102338_create_debit_notes_table.up.sql"
-down = "20261228000057_2025_09_26_102338_create_debit_notes_table.down.sql"
-mysql_up = "20261228000057_2025_09_26_102338_create_debit_notes_table.mysql.up.sql"
-mysql_down = "20261228000057_2025_09_26_102338_create_debit_notes_table.mysql.down.sql"
+name = "20261228000057_2025_09_16_999999_add_active_status_to_users"
+up = "20261228000057_2025_09_16_999999_add_active_status_to_users.up.sql"
+down = "20261228000057_2025_09_16_999999_add_active_status_to_users.down.sql"
+mysql_up = "20261228000057_2025_09_16_999999_add_active_status_to_users.mysql.up.sql"
+mysql_down = "20261228000057_2025_09_16_999999_add_active_status_to_users.mysql.down.sql"
 
 [[migration]]
-name = "20261228000058_2025_09_26_102339_create_debit_note_items_table"
-up = "20261228000058_2025_09_26_102339_create_debit_note_items_table.up.sql"
-down = "20261228000058_2025_09_26_102339_create_debit_note_items_table.down.sql"
-mysql_up = "20261228000058_2025_09_26_102339_create_debit_note_items_table.mysql.up.sql"
-mysql_down = "20261228000058_2025_09_26_102339_create_debit_note_items_table.mysql.down.sql"
+name = "20261228000058_2025_09_17_999999_create_ch_pinned_table"
+up = "20261228000058_2025_09_17_999999_create_ch_pinned_table.up.sql"
+down = "20261228000058_2025_09_17_999999_create_ch_pinned_table.down.sql"
+mysql_up = "20261228000058_2025_09_17_999999_create_ch_pinned_table.mysql.up.sql"
+mysql_down = "20261228000058_2025_09_17_999999_create_ch_pinned_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000059_2025_09_26_102340_create_debit_note_item_taxes_table"
-up = "20261228000059_2025_09_26_102340_create_debit_note_item_taxes_table.up.sql"
-down = "20261228000059_2025_09_26_102340_create_debit_note_item_taxes_table.down.sql"
-mysql_up = "20261228000059_2025_09_26_102340_create_debit_note_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000059_2025_09_26_102340_create_debit_note_item_taxes_table.mysql.down.sql"
+name = "20261228000059_2025_09_19_000001_create_webhook_modules_table"
+up = "20261228000059_2025_09_19_000001_create_webhook_modules_table.up.sql"
+down = "20261228000059_2025_09_19_000001_create_webhook_modules_table.down.sql"
+mysql_up = "20261228000059_2025_09_19_000001_create_webhook_modules_table.mysql.up.sql"
+mysql_down = "20261228000059_2025_09_19_000001_create_webhook_modules_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000060_2025_09_26_102340_create_sales_invoices_table"
-up = "20261228000060_2025_09_26_102340_create_sales_invoices_table.up.sql"
-down = "20261228000060_2025_09_26_102340_create_sales_invoices_table.down.sql"
-mysql_up = "20261228000060_2025_09_26_102340_create_sales_invoices_table.mysql.up.sql"
-mysql_down = "20261228000060_2025_09_26_102340_create_sales_invoices_table.mysql.down.sql"
+name = "20261228000060_2025_09_19_000002_create_webhooks_table"
+up = "20261228000060_2025_09_19_000002_create_webhooks_table.up.sql"
+down = "20261228000060_2025_09_19_000002_create_webhooks_table.down.sql"
+mysql_up = "20261228000060_2025_09_19_000002_create_webhooks_table.mysql.up.sql"
+mysql_down = "20261228000060_2025_09_19_000002_create_webhooks_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000061_2025_09_26_102341_create_debit_note_applications_table"
-up = "20261228000061_2025_09_26_102341_create_debit_note_applications_table.up.sql"
-down = "20261228000061_2025_09_26_102341_create_debit_note_applications_table.down.sql"
-mysql_up = "20261228000061_2025_09_26_102341_create_debit_note_applications_table.mysql.up.sql"
-mysql_down = "20261228000061_2025_09_26_102341_create_debit_note_applications_table.mysql.down.sql"
+name = "20261228000061_2025_09_19_051742_create_pipelines_table"
+up = "20261228000061_2025_09_19_051742_create_pipelines_table.up.sql"
+down = "20261228000061_2025_09_19_051742_create_pipelines_table.down.sql"
+mysql_up = "20261228000061_2025_09_19_051742_create_pipelines_table.mysql.up.sql"
+mysql_down = "20261228000061_2025_09_19_051742_create_pipelines_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000062_2025_09_26_102341_create_sales_invoice_items_table"
-up = "20261228000062_2025_09_26_102341_create_sales_invoice_items_table.up.sql"
-down = "20261228000062_2025_09_26_102341_create_sales_invoice_items_table.down.sql"
-mysql_up = "20261228000062_2025_09_26_102341_create_sales_invoice_items_table.mysql.up.sql"
-mysql_down = "20261228000062_2025_09_26_102341_create_sales_invoice_items_table.mysql.down.sql"
+name = "20261228000062_2025_09_19_051751_create_lead_stages_table"
+up = "20261228000062_2025_09_19_051751_create_lead_stages_table.up.sql"
+down = "20261228000062_2025_09_19_051751_create_lead_stages_table.down.sql"
+mysql_up = "20261228000062_2025_09_19_051751_create_lead_stages_table.mysql.up.sql"
+mysql_down = "20261228000062_2025_09_19_051751_create_lead_stages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000063_2025_09_26_102342_create_sales_invoice_item_taxes_table"
-up = "20261228000063_2025_09_26_102342_create_sales_invoice_item_taxes_table.up.sql"
-down = "20261228000063_2025_09_26_102342_create_sales_invoice_item_taxes_table.down.sql"
-mysql_up = "20261228000063_2025_09_26_102342_create_sales_invoice_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000063_2025_09_26_102342_create_sales_invoice_item_taxes_table.mysql.down.sql"
+name = "20261228000063_2025_09_19_051756_create_deal_stages_table"
+up = "20261228000063_2025_09_19_051756_create_deal_stages_table.up.sql"
+down = "20261228000063_2025_09_19_051756_create_deal_stages_table.down.sql"
+mysql_up = "20261228000063_2025_09_19_051756_create_deal_stages_table.mysql.up.sql"
+mysql_down = "20261228000063_2025_09_19_051756_create_deal_stages_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000064_2025_09_26_102342_create_vendor_payment_allocations_table"
-up = "20261228000064_2025_09_26_102342_create_vendor_payment_allocations_table.up.sql"
-down = "20261228000064_2025_09_26_102342_create_vendor_payment_allocations_table.down.sql"
-mysql_up = "20261228000064_2025_09_26_102342_create_vendor_payment_allocations_table.mysql.up.sql"
-mysql_down = "20261228000064_2025_09_26_102342_create_vendor_payment_allocations_table.mysql.down.sql"
+name = "20261228000064_2025_09_19_051759_create_labels_table"
+up = "20261228000064_2025_09_19_051759_create_labels_table.up.sql"
+down = "20261228000064_2025_09_19_051759_create_labels_table.down.sql"
+mysql_up = "20261228000064_2025_09_19_051759_create_labels_table.mysql.up.sql"
+mysql_down = "20261228000064_2025_09_19_051759_create_labels_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000065_2025_09_26_102344_create_sales_invoice_returns_table"
-up = "20261228000065_2025_09_26_102344_create_sales_invoice_returns_table.up.sql"
-down = "20261228000065_2025_09_26_102344_create_sales_invoice_returns_table.down.sql"
-mysql_up = "20261228000065_2025_09_26_102344_create_sales_invoice_returns_table.mysql.up.sql"
-mysql_down = "20261228000065_2025_09_26_102344_create_sales_invoice_returns_table.mysql.down.sql"
+name = "20261228000065_2025_09_19_051802_create_sources_table"
+up = "20261228000065_2025_09_19_051802_create_sources_table.up.sql"
+down = "20261228000065_2025_09_19_051802_create_sources_table.down.sql"
+mysql_up = "20261228000065_2025_09_19_051802_create_sources_table.mysql.up.sql"
+mysql_down = "20261228000065_2025_09_19_051802_create_sources_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000066_2025_09_26_102345_create_sales_invoice_return_items_table"
-up = "20261228000066_2025_09_26_102345_create_sales_invoice_return_items_table.up.sql"
-down = "20261228000066_2025_09_26_102345_create_sales_invoice_return_items_table.down.sql"
-mysql_up = "20261228000066_2025_09_26_102345_create_sales_invoice_return_items_table.mysql.up.sql"
-mysql_down = "20261228000066_2025_09_26_102345_create_sales_invoice_return_items_table.mysql.down.sql"
+name = "20261228000066_2025_09_19_053000_create_project_activity_logs_table"
+up = "20261228000066_2025_09_19_053000_create_project_activity_logs_table.up.sql"
+down = "20261228000066_2025_09_19_053000_create_project_activity_logs_table.down.sql"
+mysql_up = "20261228000066_2025_09_19_053000_create_project_activity_logs_table.mysql.up.sql"
+mysql_down = "20261228000066_2025_09_19_053000_create_project_activity_logs_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table"
-up = "20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.up.sql"
-down = "20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.down.sql"
-mysql_up = "20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.mysql.down.sql"
+name = "20261228000067_2025_09_19_054403_create_vendors_table"
+up = "20261228000067_2025_09_19_054403_create_vendors_table.up.sql"
+down = "20261228000067_2025_09_19_054403_create_vendors_table.down.sql"
+mysql_up = "20261228000067_2025_09_19_054403_create_vendors_table.mysql.up.sql"
+mysql_down = "20261228000067_2025_09_19_054403_create_vendors_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000068_2025_09_26_102347_create_credit_notes_table"
-up = "20261228000068_2025_09_26_102347_create_credit_notes_table.up.sql"
-down = "20261228000068_2025_09_26_102347_create_credit_notes_table.down.sql"
-mysql_up = "20261228000068_2025_09_26_102347_create_credit_notes_table.mysql.up.sql"
-mysql_down = "20261228000068_2025_09_26_102347_create_credit_notes_table.mysql.down.sql"
+name = "20261228000068_2025_09_19_054404_create_customers_table"
+up = "20261228000068_2025_09_19_054404_create_customers_table.up.sql"
+down = "20261228000068_2025_09_19_054404_create_customers_table.down.sql"
+mysql_up = "20261228000068_2025_09_19_054404_create_customers_table.mysql.up.sql"
+mysql_down = "20261228000068_2025_09_19_054404_create_customers_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000069_2025_09_26_102348_create_credit_note_items_table"
-up = "20261228000069_2025_09_26_102348_create_credit_note_items_table.up.sql"
-down = "20261228000069_2025_09_26_102348_create_credit_note_items_table.down.sql"
-mysql_up = "20261228000069_2025_09_26_102348_create_credit_note_items_table.mysql.up.sql"
-mysql_down = "20261228000069_2025_09_26_102348_create_credit_note_items_table.mysql.down.sql"
+name = "20261228000069_2025_09_19_095250_create_leads_table"
+up = "20261228000069_2025_09_19_095250_create_leads_table.up.sql"
+down = "20261228000069_2025_09_19_095250_create_leads_table.down.sql"
+mysql_up = "20261228000069_2025_09_19_095250_create_leads_table.mysql.up.sql"
+mysql_down = "20261228000069_2025_09_19_095250_create_leads_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000070_2025_09_26_102349_create_credit_note_item_taxes_table"
-up = "20261228000070_2025_09_26_102349_create_credit_note_item_taxes_table.up.sql"
-down = "20261228000070_2025_09_26_102349_create_credit_note_item_taxes_table.down.sql"
-mysql_up = "20261228000070_2025_09_26_102349_create_credit_note_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000070_2025_09_26_102349_create_credit_note_item_taxes_table.mysql.down.sql"
+name = "20261228000070_2025_09_19_095251_create_lead_tasks_table"
+up = "20261228000070_2025_09_19_095251_create_lead_tasks_table.up.sql"
+down = "20261228000070_2025_09_19_095251_create_lead_tasks_table.down.sql"
+mysql_up = "20261228000070_2025_09_19_095251_create_lead_tasks_table.mysql.up.sql"
+mysql_down = "20261228000070_2025_09_19_095251_create_lead_tasks_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000071_2025_09_26_102350_create_customer_payments_table"
-up = "20261228000071_2025_09_26_102350_create_customer_payments_table.up.sql"
-down = "20261228000071_2025_09_26_102350_create_customer_payments_table.down.sql"
-mysql_up = "20261228000071_2025_09_26_102350_create_customer_payments_table.mysql.up.sql"
-mysql_down = "20261228000071_2025_09_26_102350_create_customer_payments_table.mysql.down.sql"
+name = "20261228000071_2025_09_19_095252_create_user_leads_table"
+up = "20261228000071_2025_09_19_095252_create_user_leads_table.up.sql"
+down = "20261228000071_2025_09_19_095252_create_user_leads_table.down.sql"
+mysql_up = "20261228000071_2025_09_19_095252_create_user_leads_table.mysql.up.sql"
+mysql_down = "20261228000071_2025_09_19_095252_create_user_leads_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000072_2025_09_26_102351_create_customer_payment_allocations_table"
-up = "20261228000072_2025_09_26_102351_create_customer_payment_allocations_table.up.sql"
-down = "20261228000072_2025_09_26_102351_create_customer_payment_allocations_table.down.sql"
-mysql_up = "20261228000072_2025_09_26_102351_create_customer_payment_allocations_table.mysql.up.sql"
-mysql_down = "20261228000072_2025_09_26_102351_create_customer_payment_allocations_table.mysql.down.sql"
+name = "20261228000072_2025_09_19_095253_create_lead_calls_table"
+up = "20261228000072_2025_09_19_095253_create_lead_calls_table.up.sql"
+down = "20261228000072_2025_09_19_095253_create_lead_calls_table.down.sql"
+mysql_up = "20261228000072_2025_09_19_095253_create_lead_calls_table.mysql.up.sql"
+mysql_down = "20261228000072_2025_09_19_095253_create_lead_calls_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000073_2025_09_26_102352_create_credit_note_applications_table"
-up = "20261228000073_2025_09_26_102352_create_credit_note_applications_table.up.sql"
-down = "20261228000073_2025_09_26_102352_create_credit_note_applications_table.down.sql"
-mysql_up = "20261228000073_2025_09_26_102352_create_credit_note_applications_table.mysql.up.sql"
-mysql_down = "20261228000073_2025_09_26_102352_create_credit_note_applications_table.mysql.down.sql"
+name = "20261228000073_2025_09_19_095254_create_lead_emails_table"
+up = "20261228000073_2025_09_19_095254_create_lead_emails_table.up.sql"
+down = "20261228000073_2025_09_19_095254_create_lead_emails_table.down.sql"
+mysql_up = "20261228000073_2025_09_19_095254_create_lead_emails_table.mysql.up.sql"
+mysql_down = "20261228000073_2025_09_19_095254_create_lead_emails_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000074_2025_11_10_120000_create_sales_proposals_table"
-up = "20261228000074_2025_11_10_120000_create_sales_proposals_table.up.sql"
-down = "20261228000074_2025_11_10_120000_create_sales_proposals_table.down.sql"
-mysql_up = "20261228000074_2025_11_10_120000_create_sales_proposals_table.mysql.up.sql"
-mysql_down = "20261228000074_2025_11_10_120000_create_sales_proposals_table.mysql.down.sql"
+name = "20261228000074_2025_09_19_095255_create_lead_discussions_table"
+up = "20261228000074_2025_09_19_095255_create_lead_discussions_table.up.sql"
+down = "20261228000074_2025_09_19_095255_create_lead_discussions_table.down.sql"
+mysql_up = "20261228000074_2025_09_19_095255_create_lead_discussions_table.mysql.up.sql"
+mysql_down = "20261228000074_2025_09_19_095255_create_lead_discussions_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000075_2025_11_10_120001_create_sales_proposal_items_table"
-up = "20261228000075_2025_11_10_120001_create_sales_proposal_items_table.up.sql"
-down = "20261228000075_2025_11_10_120001_create_sales_proposal_items_table.down.sql"
-mysql_up = "20261228000075_2025_11_10_120001_create_sales_proposal_items_table.mysql.up.sql"
-mysql_down = "20261228000075_2025_11_10_120001_create_sales_proposal_items_table.mysql.down.sql"
+name = "20261228000075_2025_09_19_095256_create_lead_files_table"
+up = "20261228000075_2025_09_19_095256_create_lead_files_table.up.sql"
+down = "20261228000075_2025_09_19_095256_create_lead_files_table.down.sql"
+mysql_up = "20261228000075_2025_09_19_095256_create_lead_files_table.mysql.up.sql"
+mysql_down = "20261228000075_2025_09_19_095256_create_lead_files_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000076_2025_11_10_120002_create_sales_proposal_item_taxes_table"
-up = "20261228000076_2025_11_10_120002_create_sales_proposal_item_taxes_table.up.sql"
-down = "20261228000076_2025_11_10_120002_create_sales_proposal_item_taxes_table.down.sql"
-mysql_up = "20261228000076_2025_11_10_120002_create_sales_proposal_item_taxes_table.mysql.up.sql"
-mysql_down = "20261228000076_2025_11_10_120002_create_sales_proposal_item_taxes_table.mysql.down.sql"
+name = "20261228000076_2025_09_19_095257_create_lead_activity_logs_table"
+up = "20261228000076_2025_09_19_095257_create_lead_activity_logs_table.up.sql"
+down = "20261228000076_2025_09_19_095257_create_lead_activity_logs_table.down.sql"
+mysql_up = "20261228000076_2025_09_19_095257_create_lead_activity_logs_table.mysql.up.sql"
+mysql_down = "20261228000076_2025_09_19_095257_create_lead_activity_logs_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000077_2025_11_11_054833_create_revenue_categories_table"
-up = "20261228000077_2025_11_11_054833_create_revenue_categories_table.up.sql"
-down = "20261228000077_2025_11_11_054833_create_revenue_categories_table.down.sql"
-mysql_up = "20261228000077_2025_11_11_054833_create_revenue_categories_table.mysql.up.sql"
-mysql_down = "20261228000077_2025_11_11_054833_create_revenue_categories_table.mysql.down.sql"
+name = "20261228000077_2025_09_19_113901_create_account_categories_table"
+up = "20261228000077_2025_09_19_113901_create_account_categories_table.up.sql"
+down = "20261228000077_2025_09_19_113901_create_account_categories_table.down.sql"
+mysql_up = "20261228000077_2025_09_19_113901_create_account_categories_table.mysql.up.sql"
+mysql_down = "20261228000077_2025_09_19_113901_create_account_categories_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000078_2025_11_11_054834_create_expense_categories_table"
-up = "20261228000078_2025_11_11_054834_create_expense_categories_table.up.sql"
-down = "20261228000078_2025_11_11_054834_create_expense_categories_table.down.sql"
-mysql_up = "20261228000078_2025_11_11_054834_create_expense_categories_table.mysql.up.sql"
-mysql_down = "20261228000078_2025_11_11_054834_create_expense_categories_table.mysql.down.sql"
+name = "20261228000078_2025_09_19_113908_create_account_types_table"
+up = "20261228000078_2025_09_19_113908_create_account_types_table.up.sql"
+down = "20261228000078_2025_09_19_113908_create_account_types_table.down.sql"
+mysql_up = "20261228000078_2025_09_19_113908_create_account_types_table.mysql.up.sql"
+mysql_down = "20261228000078_2025_09_19_113908_create_account_types_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000079_2025_11_11_092117_create_revenues_table"
-up = "20261228000079_2025_11_11_092117_create_revenues_table.up.sql"
-down = "20261228000079_2025_11_11_092117_create_revenues_table.down.sql"
-mysql_up = "20261228000079_2025_11_11_092117_create_revenues_table.mysql.up.sql"
-mysql_down = "20261228000079_2025_11_11_092117_create_revenues_table.mysql.down.sql"
+name = "20261228000079_2025_09_19_180914_create_zoom_meetings_table"
+up = "20261228000079_2025_09_19_180914_create_zoom_meetings_table.up.sql"
+down = "20261228000079_2025_09_19_180914_create_zoom_meetings_table.down.sql"
+mysql_up = "20261228000079_2025_09_19_180914_create_zoom_meetings_table.mysql.up.sql"
+mysql_down = "20261228000079_2025_09_19_180914_create_zoom_meetings_table.mysql.down.sql"
 
 [[migration]]
-name = "20261228000080_2025_11_11_092118_create_expenses_table"
-up = "20261228000080_2025_11_11_092118_create_expenses_table.up.sql"
-down = "20261228000080_2025_11_11_092118_create_expenses_table.down.sql"
-mysql_up = "20261228000080_2025_11_11_092118_create_expenses_table.mysql.up.sql"
-mysql_down = "20261228000080_2025_11_11_092118_create_expenses_table.mysql.down.sql"
+name = "20261228000080_2025_09_22_101716_create_chart_of_accounts_table"
+up = "20261228000080_2025_09_22_101716_create_chart_of_accounts_table.up.sql"
+down = "20261228000080_2025_09_22_101716_create_chart_of_accounts_table.down.sql"
+mysql_up = "20261228000080_2025_09_22_101716_create_chart_of_accounts_table.mysql.up.sql"
+mysql_down = "20261228000080_2025_09_22_101716_create_chart_of_accounts_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000081_2025_09_22_102616_create_opening_balances_table"
+up = "20261228000081_2025_09_22_102616_create_opening_balances_table.up.sql"
+down = "20261228000081_2025_09_22_102616_create_opening_balances_table.down.sql"
+mysql_up = "20261228000081_2025_09_22_102616_create_opening_balances_table.mysql.up.sql"
+mysql_down = "20261228000081_2025_09_22_102616_create_opening_balances_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000082_2025_09_23_105344_create_deals_table"
+up = "20261228000082_2025_09_23_105344_create_deals_table.up.sql"
+down = "20261228000082_2025_09_23_105344_create_deals_table.down.sql"
+mysql_up = "20261228000082_2025_09_23_105344_create_deals_table.mysql.up.sql"
+mysql_down = "20261228000082_2025_09_23_105344_create_deals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000083_2025_09_23_105345_create_client_deals_table"
+up = "20261228000083_2025_09_23_105345_create_client_deals_table.up.sql"
+down = "20261228000083_2025_09_23_105345_create_client_deals_table.down.sql"
+mysql_up = "20261228000083_2025_09_23_105345_create_client_deals_table.mysql.up.sql"
+mysql_down = "20261228000083_2025_09_23_105345_create_client_deals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000084_2025_09_23_105346_create_user_deals_table"
+up = "20261228000084_2025_09_23_105346_create_user_deals_table.up.sql"
+down = "20261228000084_2025_09_23_105346_create_user_deals_table.down.sql"
+mysql_up = "20261228000084_2025_09_23_105346_create_user_deals_table.mysql.up.sql"
+mysql_down = "20261228000084_2025_09_23_105346_create_user_deals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000085_2025_09_24_095534_create_deal_emails_table"
+up = "20261228000085_2025_09_24_095534_create_deal_emails_table.up.sql"
+down = "20261228000085_2025_09_24_095534_create_deal_emails_table.down.sql"
+mysql_up = "20261228000085_2025_09_24_095534_create_deal_emails_table.mysql.up.sql"
+mysql_down = "20261228000085_2025_09_24_095534_create_deal_emails_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000086_2025_09_24_100216_create_deal_discussions_table"
+up = "20261228000086_2025_09_24_100216_create_deal_discussions_table.up.sql"
+down = "20261228000086_2025_09_24_100216_create_deal_discussions_table.down.sql"
+mysql_up = "20261228000086_2025_09_24_100216_create_deal_discussions_table.mysql.up.sql"
+mysql_down = "20261228000086_2025_09_24_100216_create_deal_discussions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000087_2025_09_24_101253_create_deal_calls_table"
+up = "20261228000087_2025_09_24_101253_create_deal_calls_table.up.sql"
+down = "20261228000087_2025_09_24_101253_create_deal_calls_table.down.sql"
+mysql_up = "20261228000087_2025_09_24_101253_create_deal_calls_table.mysql.up.sql"
+mysql_down = "20261228000087_2025_09_24_101253_create_deal_calls_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000088_2025_09_24_111943_create_contract_types_table"
+up = "20261228000088_2025_09_24_111943_create_contract_types_table.up.sql"
+down = "20261228000088_2025_09_24_111943_create_contract_types_table.down.sql"
+mysql_up = "20261228000088_2025_09_24_111943_create_contract_types_table.mysql.up.sql"
+mysql_down = "20261228000088_2025_09_24_111943_create_contract_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000089_2025_09_25_033514_create_contracts_table"
+up = "20261228000089_2025_09_25_033514_create_contracts_table.up.sql"
+down = "20261228000089_2025_09_25_033514_create_contracts_table.down.sql"
+mysql_up = "20261228000089_2025_09_25_033514_create_contracts_table.mysql.up.sql"
+mysql_down = "20261228000089_2025_09_25_033514_create_contracts_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000090_2025_09_25_033515_create_contract_attachments_table"
+up = "20261228000090_2025_09_25_033515_create_contract_attachments_table.up.sql"
+down = "20261228000090_2025_09_25_033515_create_contract_attachments_table.down.sql"
+mysql_up = "20261228000090_2025_09_25_033515_create_contract_attachments_table.mysql.up.sql"
+mysql_down = "20261228000090_2025_09_25_033515_create_contract_attachments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000091_2025_09_25_033516_create_contract_comments_table"
+up = "20261228000091_2025_09_25_033516_create_contract_comments_table.up.sql"
+down = "20261228000091_2025_09_25_033516_create_contract_comments_table.down.sql"
+mysql_up = "20261228000091_2025_09_25_033516_create_contract_comments_table.mysql.up.sql"
+mysql_down = "20261228000091_2025_09_25_033516_create_contract_comments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000092_2025_09_25_033517_create_contract_notes_table"
+up = "20261228000092_2025_09_25_033517_create_contract_notes_table.up.sql"
+down = "20261228000092_2025_09_25_033517_create_contract_notes_table.down.sql"
+mysql_up = "20261228000092_2025_09_25_033517_create_contract_notes_table.mysql.up.sql"
+mysql_down = "20261228000092_2025_09_25_033517_create_contract_notes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000093_2025_09_25_033518_create_contract_renewals_table"
+up = "20261228000093_2025_09_25_033518_create_contract_renewals_table.up.sql"
+down = "20261228000093_2025_09_25_033518_create_contract_renewals_table.down.sql"
+mysql_up = "20261228000093_2025_09_25_033518_create_contract_renewals_table.mysql.up.sql"
+mysql_down = "20261228000093_2025_09_25_033518_create_contract_renewals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000094_2025_09_25_033519_create_contract_signatures_table"
+up = "20261228000094_2025_09_25_033519_create_contract_signatures_table.up.sql"
+down = "20261228000094_2025_09_25_033519_create_contract_signatures_table.down.sql"
+mysql_up = "20261228000094_2025_09_25_033519_create_contract_signatures_table.mysql.up.sql"
+mysql_down = "20261228000094_2025_09_25_033519_create_contract_signatures_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000095_2025_09_25_100915_create_bank_accounts_table"
+up = "20261228000095_2025_09_25_100915_create_bank_accounts_table.up.sql"
+down = "20261228000095_2025_09_25_100915_create_bank_accounts_table.down.sql"
+mysql_up = "20261228000095_2025_09_25_100915_create_bank_accounts_table.mysql.up.sql"
+mysql_down = "20261228000095_2025_09_25_100915_create_bank_accounts_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000096_2025_09_25_100916_create_journal_entries_table"
+up = "20261228000096_2025_09_25_100916_create_journal_entries_table.up.sql"
+down = "20261228000096_2025_09_25_100916_create_journal_entries_table.down.sql"
+mysql_up = "20261228000096_2025_09_25_100916_create_journal_entries_table.mysql.up.sql"
+mysql_down = "20261228000096_2025_09_25_100916_create_journal_entries_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000097_2025_09_25_100917_create_journal_entry_items_table"
+up = "20261228000097_2025_09_25_100917_create_journal_entry_items_table.up.sql"
+down = "20261228000097_2025_09_25_100917_create_journal_entry_items_table.down.sql"
+mysql_up = "20261228000097_2025_09_25_100917_create_journal_entry_items_table.mysql.up.sql"
+mysql_down = "20261228000097_2025_09_25_100917_create_journal_entry_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000098_2025_09_25_100920_create_bank_transactions_table"
+up = "20261228000098_2025_09_25_100920_create_bank_transactions_table.up.sql"
+down = "20261228000098_2025_09_25_100920_create_bank_transactions_table.down.sql"
+mysql_up = "20261228000098_2025_09_25_100920_create_bank_transactions_table.mysql.up.sql"
+mysql_down = "20261228000098_2025_09_25_100920_create_bank_transactions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000099_2025_09_25_100925_create_bank_transfers_table"
+up = "20261228000099_2025_09_25_100925_create_bank_transfers_table.up.sql"
+down = "20261228000099_2025_09_25_100925_create_bank_transfers_table.down.sql"
+mysql_up = "20261228000099_2025_09_25_100925_create_bank_transfers_table.mysql.up.sql"
+mysql_down = "20261228000099_2025_09_25_100925_create_bank_transfers_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000100_2025_09_26_035056_create_client_permissions_table"
+up = "20261228000100_2025_09_26_035056_create_client_permissions_table.up.sql"
+down = "20261228000100_2025_09_26_035056_create_client_permissions_table.down.sql"
+mysql_up = "20261228000100_2025_09_26_035056_create_client_permissions_table.mysql.up.sql"
+mysql_down = "20261228000100_2025_09_26_035056_create_client_permissions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000101_2025_09_26_035057_create_deal_tasks_table"
+up = "20261228000101_2025_09_26_035057_create_deal_tasks_table.up.sql"
+down = "20261228000101_2025_09_26_035057_create_deal_tasks_table.down.sql"
+mysql_up = "20261228000101_2025_09_26_035057_create_deal_tasks_table.mysql.up.sql"
+mysql_down = "20261228000101_2025_09_26_035057_create_deal_tasks_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000102_2025_09_26_035058_create_deal_activity_logs_table"
+up = "20261228000102_2025_09_26_035058_create_deal_activity_logs_table.up.sql"
+down = "20261228000102_2025_09_26_035058_create_deal_activity_logs_table.down.sql"
+mysql_up = "20261228000102_2025_09_26_035058_create_deal_activity_logs_table.mysql.up.sql"
+mysql_down = "20261228000102_2025_09_26_035058_create_deal_activity_logs_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000103_2025_09_26_035059_create_deal_files_table"
+up = "20261228000103_2025_09_26_035059_create_deal_files_table.up.sql"
+down = "20261228000103_2025_09_26_035059_create_deal_files_table.down.sql"
+mysql_up = "20261228000103_2025_09_26_035059_create_deal_files_table.mysql.up.sql"
+mysql_down = "20261228000103_2025_09_26_035059_create_deal_files_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000104_2025_09_26_102328_create_purchase_invoices_table"
+up = "20261228000104_2025_09_26_102328_create_purchase_invoices_table.up.sql"
+down = "20261228000104_2025_09_26_102328_create_purchase_invoices_table.down.sql"
+mysql_up = "20261228000104_2025_09_26_102328_create_purchase_invoices_table.mysql.up.sql"
+mysql_down = "20261228000104_2025_09_26_102328_create_purchase_invoices_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000105_2025_09_26_102329_create_purchase_returns_table"
+up = "20261228000105_2025_09_26_102329_create_purchase_returns_table.up.sql"
+down = "20261228000105_2025_09_26_102329_create_purchase_returns_table.down.sql"
+mysql_up = "20261228000105_2025_09_26_102329_create_purchase_returns_table.mysql.up.sql"
+mysql_down = "20261228000105_2025_09_26_102329_create_purchase_returns_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000106_2025_09_26_102334_create_purchase_invoice_items_table"
+up = "20261228000106_2025_09_26_102334_create_purchase_invoice_items_table.up.sql"
+down = "20261228000106_2025_09_26_102334_create_purchase_invoice_items_table.down.sql"
+mysql_up = "20261228000106_2025_09_26_102334_create_purchase_invoice_items_table.mysql.up.sql"
+mysql_down = "20261228000106_2025_09_26_102334_create_purchase_invoice_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table"
+up = "20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table.up.sql"
+down = "20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table.down.sql"
+mysql_up = "20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000107_2025_09_26_102335_create_purchase_invoice_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000108_2025_09_26_102335_create_vendor_payments_table"
+up = "20261228000108_2025_09_26_102335_create_vendor_payments_table.up.sql"
+down = "20261228000108_2025_09_26_102335_create_vendor_payments_table.down.sql"
+mysql_up = "20261228000108_2025_09_26_102335_create_vendor_payments_table.mysql.up.sql"
+mysql_down = "20261228000108_2025_09_26_102335_create_vendor_payments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000109_2025_09_26_102336_create_purchase_return_items_table"
+up = "20261228000109_2025_09_26_102336_create_purchase_return_items_table.up.sql"
+down = "20261228000109_2025_09_26_102336_create_purchase_return_items_table.down.sql"
+mysql_up = "20261228000109_2025_09_26_102336_create_purchase_return_items_table.mysql.up.sql"
+mysql_down = "20261228000109_2025_09_26_102336_create_purchase_return_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000110_2025_09_26_102337_create_purchase_return_item_taxes_table"
+up = "20261228000110_2025_09_26_102337_create_purchase_return_item_taxes_table.up.sql"
+down = "20261228000110_2025_09_26_102337_create_purchase_return_item_taxes_table.down.sql"
+mysql_up = "20261228000110_2025_09_26_102337_create_purchase_return_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000110_2025_09_26_102337_create_purchase_return_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000111_2025_09_26_102338_create_debit_notes_table"
+up = "20261228000111_2025_09_26_102338_create_debit_notes_table.up.sql"
+down = "20261228000111_2025_09_26_102338_create_debit_notes_table.down.sql"
+mysql_up = "20261228000111_2025_09_26_102338_create_debit_notes_table.mysql.up.sql"
+mysql_down = "20261228000111_2025_09_26_102338_create_debit_notes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000112_2025_09_26_102339_create_debit_note_items_table"
+up = "20261228000112_2025_09_26_102339_create_debit_note_items_table.up.sql"
+down = "20261228000112_2025_09_26_102339_create_debit_note_items_table.down.sql"
+mysql_up = "20261228000112_2025_09_26_102339_create_debit_note_items_table.mysql.up.sql"
+mysql_down = "20261228000112_2025_09_26_102339_create_debit_note_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000113_2025_09_26_102340_create_debit_note_item_taxes_table"
+up = "20261228000113_2025_09_26_102340_create_debit_note_item_taxes_table.up.sql"
+down = "20261228000113_2025_09_26_102340_create_debit_note_item_taxes_table.down.sql"
+mysql_up = "20261228000113_2025_09_26_102340_create_debit_note_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000113_2025_09_26_102340_create_debit_note_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000114_2025_09_26_102340_create_sales_invoices_table"
+up = "20261228000114_2025_09_26_102340_create_sales_invoices_table.up.sql"
+down = "20261228000114_2025_09_26_102340_create_sales_invoices_table.down.sql"
+mysql_up = "20261228000114_2025_09_26_102340_create_sales_invoices_table.mysql.up.sql"
+mysql_down = "20261228000114_2025_09_26_102340_create_sales_invoices_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000115_2025_09_26_102341_create_debit_note_applications_table"
+up = "20261228000115_2025_09_26_102341_create_debit_note_applications_table.up.sql"
+down = "20261228000115_2025_09_26_102341_create_debit_note_applications_table.down.sql"
+mysql_up = "20261228000115_2025_09_26_102341_create_debit_note_applications_table.mysql.up.sql"
+mysql_down = "20261228000115_2025_09_26_102341_create_debit_note_applications_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000116_2025_09_26_102341_create_sales_invoice_items_table"
+up = "20261228000116_2025_09_26_102341_create_sales_invoice_items_table.up.sql"
+down = "20261228000116_2025_09_26_102341_create_sales_invoice_items_table.down.sql"
+mysql_up = "20261228000116_2025_09_26_102341_create_sales_invoice_items_table.mysql.up.sql"
+mysql_down = "20261228000116_2025_09_26_102341_create_sales_invoice_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000117_2025_09_26_102342_create_sales_invoice_item_taxes_table"
+up = "20261228000117_2025_09_26_102342_create_sales_invoice_item_taxes_table.up.sql"
+down = "20261228000117_2025_09_26_102342_create_sales_invoice_item_taxes_table.down.sql"
+mysql_up = "20261228000117_2025_09_26_102342_create_sales_invoice_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000117_2025_09_26_102342_create_sales_invoice_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000118_2025_09_26_102342_create_vendor_payment_allocations_table"
+up = "20261228000118_2025_09_26_102342_create_vendor_payment_allocations_table.up.sql"
+down = "20261228000118_2025_09_26_102342_create_vendor_payment_allocations_table.down.sql"
+mysql_up = "20261228000118_2025_09_26_102342_create_vendor_payment_allocations_table.mysql.up.sql"
+mysql_down = "20261228000118_2025_09_26_102342_create_vendor_payment_allocations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000119_2025_09_26_102344_create_sales_invoice_returns_table"
+up = "20261228000119_2025_09_26_102344_create_sales_invoice_returns_table.up.sql"
+down = "20261228000119_2025_09_26_102344_create_sales_invoice_returns_table.down.sql"
+mysql_up = "20261228000119_2025_09_26_102344_create_sales_invoice_returns_table.mysql.up.sql"
+mysql_down = "20261228000119_2025_09_26_102344_create_sales_invoice_returns_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000120_2025_09_26_102345_create_sales_invoice_return_items_table"
+up = "20261228000120_2025_09_26_102345_create_sales_invoice_return_items_table.up.sql"
+down = "20261228000120_2025_09_26_102345_create_sales_invoice_return_items_table.down.sql"
+mysql_up = "20261228000120_2025_09_26_102345_create_sales_invoice_return_items_table.mysql.up.sql"
+mysql_down = "20261228000120_2025_09_26_102345_create_sales_invoice_return_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000121_2025_09_26_102346_create_sales_invoice_return_item_taxes_table"
+up = "20261228000121_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.up.sql"
+down = "20261228000121_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.down.sql"
+mysql_up = "20261228000121_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000121_2025_09_26_102346_create_sales_invoice_return_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000122_2025_09_26_102347_create_credit_notes_table"
+up = "20261228000122_2025_09_26_102347_create_credit_notes_table.up.sql"
+down = "20261228000122_2025_09_26_102347_create_credit_notes_table.down.sql"
+mysql_up = "20261228000122_2025_09_26_102347_create_credit_notes_table.mysql.up.sql"
+mysql_down = "20261228000122_2025_09_26_102347_create_credit_notes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000123_2025_09_26_102348_create_credit_note_items_table"
+up = "20261228000123_2025_09_26_102348_create_credit_note_items_table.up.sql"
+down = "20261228000123_2025_09_26_102348_create_credit_note_items_table.down.sql"
+mysql_up = "20261228000123_2025_09_26_102348_create_credit_note_items_table.mysql.up.sql"
+mysql_down = "20261228000123_2025_09_26_102348_create_credit_note_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000124_2025_09_26_102349_create_credit_note_item_taxes_table"
+up = "20261228000124_2025_09_26_102349_create_credit_note_item_taxes_table.up.sql"
+down = "20261228000124_2025_09_26_102349_create_credit_note_item_taxes_table.down.sql"
+mysql_up = "20261228000124_2025_09_26_102349_create_credit_note_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000124_2025_09_26_102349_create_credit_note_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000125_2025_09_26_102350_create_customer_payments_table"
+up = "20261228000125_2025_09_26_102350_create_customer_payments_table.up.sql"
+down = "20261228000125_2025_09_26_102350_create_customer_payments_table.down.sql"
+mysql_up = "20261228000125_2025_09_26_102350_create_customer_payments_table.mysql.up.sql"
+mysql_down = "20261228000125_2025_09_26_102350_create_customer_payments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000126_2025_09_26_102351_create_customer_payment_allocations_table"
+up = "20261228000126_2025_09_26_102351_create_customer_payment_allocations_table.up.sql"
+down = "20261228000126_2025_09_26_102351_create_customer_payment_allocations_table.down.sql"
+mysql_up = "20261228000126_2025_09_26_102351_create_customer_payment_allocations_table.mysql.up.sql"
+mysql_down = "20261228000126_2025_09_26_102351_create_customer_payment_allocations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000127_2025_09_26_102352_create_credit_note_applications_table"
+up = "20261228000127_2025_09_26_102352_create_credit_note_applications_table.up.sql"
+down = "20261228000127_2025_09_26_102352_create_credit_note_applications_table.down.sql"
+mysql_up = "20261228000127_2025_09_26_102352_create_credit_note_applications_table.mysql.up.sql"
+mysql_down = "20261228000127_2025_09_26_102352_create_credit_note_applications_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000128_2025_09_30_000001_create_pos_table"
+up = "20261228000128_2025_09_30_000001_create_pos_table.up.sql"
+down = "20261228000128_2025_09_30_000001_create_pos_table.down.sql"
+mysql_up = "20261228000128_2025_09_30_000001_create_pos_table.mysql.up.sql"
+mysql_down = "20261228000128_2025_09_30_000001_create_pos_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000129_2025_09_30_000002_create_pos_items_table"
+up = "20261228000129_2025_09_30_000002_create_pos_items_table.up.sql"
+down = "20261228000129_2025_09_30_000002_create_pos_items_table.down.sql"
+mysql_up = "20261228000129_2025_09_30_000002_create_pos_items_table.mysql.up.sql"
+mysql_down = "20261228000129_2025_09_30_000002_create_pos_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000130_2025_09_30_000003_create_pos_payments_table"
+up = "20261228000130_2025_09_30_000003_create_pos_payments_table.up.sql"
+down = "20261228000130_2025_09_30_000003_create_pos_payments_table.down.sql"
+mysql_up = "20261228000130_2025_09_30_000003_create_pos_payments_table.mysql.up.sql"
+mysql_down = "20261228000130_2025_09_30_000003_create_pos_payments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000131_2025_10_03_062636_create_branches_table"
+up = "20261228000131_2025_10_03_062636_create_branches_table.up.sql"
+down = "20261228000131_2025_10_03_062636_create_branches_table.down.sql"
+mysql_up = "20261228000131_2025_10_03_062636_create_branches_table.mysql.up.sql"
+mysql_down = "20261228000131_2025_10_03_062636_create_branches_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000132_2025_10_03_065257_create_departments_table"
+up = "20261228000132_2025_10_03_065257_create_departments_table.up.sql"
+down = "20261228000132_2025_10_03_065257_create_departments_table.down.sql"
+mysql_up = "20261228000132_2025_10_03_065257_create_departments_table.mysql.up.sql"
+mysql_down = "20261228000132_2025_10_03_065257_create_departments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000133_2025_10_03_072103_create_designations_table"
+up = "20261228000133_2025_10_03_072103_create_designations_table.up.sql"
+down = "20261228000133_2025_10_03_072103_create_designations_table.down.sql"
+mysql_up = "20261228000133_2025_10_03_072103_create_designations_table.mysql.up.sql"
+mysql_down = "20261228000133_2025_10_03_072103_create_designations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000134_2025_10_03_102101_create_employee_document_types_table"
+up = "20261228000134_2025_10_03_102101_create_employee_document_types_table.up.sql"
+down = "20261228000134_2025_10_03_102101_create_employee_document_types_table.down.sql"
+mysql_up = "20261228000134_2025_10_03_102101_create_employee_document_types_table.mysql.up.sql"
+mysql_down = "20261228000134_2025_10_03_102101_create_employee_document_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000135_2025_10_03_102102_create_shifts_table"
+up = "20261228000135_2025_10_03_102102_create_shifts_table.up.sql"
+down = "20261228000135_2025_10_03_102102_create_shifts_table.down.sql"
+mysql_up = "20261228000135_2025_10_03_102102_create_shifts_table.mysql.up.sql"
+mysql_down = "20261228000135_2025_10_03_102102_create_shifts_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000136_2025_10_03_104915_create_employees_table"
+up = "20261228000136_2025_10_03_104915_create_employees_table.up.sql"
+down = "20261228000136_2025_10_03_104915_create_employees_table.down.sql"
+mysql_up = "20261228000136_2025_10_03_104915_create_employees_table.mysql.up.sql"
+mysql_down = "20261228000136_2025_10_03_104915_create_employees_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000137_2025_10_06_091850_create_award_types_table"
+up = "20261228000137_2025_10_06_091850_create_award_types_table.up.sql"
+down = "20261228000137_2025_10_06_091850_create_award_types_table.down.sql"
+mysql_up = "20261228000137_2025_10_06_091850_create_award_types_table.mysql.up.sql"
+mysql_down = "20261228000137_2025_10_06_091850_create_award_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000138_2025_10_06_093852_create_awards_table"
+up = "20261228000138_2025_10_06_093852_create_awards_table.up.sql"
+down = "20261228000138_2025_10_06_093852_create_awards_table.down.sql"
+mysql_up = "20261228000138_2025_10_06_093852_create_awards_table.mysql.up.sql"
+mysql_down = "20261228000138_2025_10_06_093852_create_awards_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000139_2025_10_06_101005_create_balance_sheets_tables"
+up = "20261228000139_2025_10_06_101005_create_balance_sheets_tables.up.sql"
+down = "20261228000139_2025_10_06_101005_create_balance_sheets_tables.down.sql"
+mysql_up = "20261228000139_2025_10_06_101005_create_balance_sheets_tables.mysql.up.sql"
+mysql_down = "20261228000139_2025_10_06_101005_create_balance_sheets_tables.mysql.down.sql"
+
+[[migration]]
+name = "20261228000140_2025_10_06_101006_create_balance_sheet_items_tables"
+up = "20261228000140_2025_10_06_101006_create_balance_sheet_items_tables.up.sql"
+down = "20261228000140_2025_10_06_101006_create_balance_sheet_items_tables.down.sql"
+mysql_up = "20261228000140_2025_10_06_101006_create_balance_sheet_items_tables.mysql.up.sql"
+mysql_down = "20261228000140_2025_10_06_101006_create_balance_sheet_items_tables.mysql.down.sql"
+
+[[migration]]
+name = "20261228000141_2025_10_06_101007_create_balance_sheet_notes_tables"
+up = "20261228000141_2025_10_06_101007_create_balance_sheet_notes_tables.up.sql"
+down = "20261228000141_2025_10_06_101007_create_balance_sheet_notes_tables.down.sql"
+mysql_up = "20261228000141_2025_10_06_101007_create_balance_sheet_notes_tables.mysql.up.sql"
+mysql_down = "20261228000141_2025_10_06_101007_create_balance_sheet_notes_tables.mysql.down.sql"
+
+[[migration]]
+name = "20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables"
+up = "20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables.up.sql"
+down = "20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables.down.sql"
+mysql_up = "20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables.mysql.up.sql"
+mysql_down = "20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables.mysql.down.sql"
+
+[[migration]]
+name = "20261228000143_2025_10_06_112503_create_promotions_table"
+up = "20261228000143_2025_10_06_112503_create_promotions_table.up.sql"
+down = "20261228000143_2025_10_06_112503_create_promotions_table.down.sql"
+mysql_up = "20261228000143_2025_10_06_112503_create_promotions_table.mysql.up.sql"
+mysql_down = "20261228000143_2025_10_06_112503_create_promotions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000144_2025_10_06_123503_create_employee_documents_table"
+up = "20261228000144_2025_10_06_123503_create_employee_documents_table.up.sql"
+down = "20261228000144_2025_10_06_123503_create_employee_documents_table.down.sql"
+mysql_up = "20261228000144_2025_10_06_123503_create_employee_documents_table.mysql.up.sql"
+mysql_down = "20261228000144_2025_10_06_123503_create_employee_documents_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000145_2025_10_07_060235_create_resignations_table"
+up = "20261228000145_2025_10_07_060235_create_resignations_table.up.sql"
+down = "20261228000145_2025_10_07_060235_create_resignations_table.down.sql"
+mysql_up = "20261228000145_2025_10_07_060235_create_resignations_table.mysql.up.sql"
+mysql_down = "20261228000145_2025_10_07_060235_create_resignations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000146_2025_10_07_092423_create_termination_types_table"
+up = "20261228000146_2025_10_07_092423_create_termination_types_table.up.sql"
+down = "20261228000146_2025_10_07_092423_create_termination_types_table.down.sql"
+mysql_up = "20261228000146_2025_10_07_092423_create_termination_types_table.mysql.up.sql"
+mysql_down = "20261228000146_2025_10_07_092423_create_termination_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000147_2025_10_07_093544_create_terminations_table"
+up = "20261228000147_2025_10_07_093544_create_terminations_table.up.sql"
+down = "20261228000147_2025_10_07_093544_create_terminations_table.down.sql"
+mysql_up = "20261228000147_2025_10_07_093544_create_terminations_table.mysql.up.sql"
+mysql_down = "20261228000147_2025_10_07_093544_create_terminations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000148_2025_10_07_120550_create_warning_types_table"
+up = "20261228000148_2025_10_07_120550_create_warning_types_table.up.sql"
+down = "20261228000148_2025_10_07_120550_create_warning_types_table.down.sql"
+mysql_up = "20261228000148_2025_10_07_120550_create_warning_types_table.mysql.up.sql"
+mysql_down = "20261228000148_2025_10_07_120550_create_warning_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000149_2025_10_07_122919_create_warnings_table"
+up = "20261228000149_2025_10_07_122919_create_warnings_table.up.sql"
+down = "20261228000149_2025_10_07_122919_create_warnings_table.down.sql"
+mysql_up = "20261228000149_2025_10_07_122919_create_warnings_table.mysql.up.sql"
+mysql_down = "20261228000149_2025_10_07_122919_create_warnings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000150_2025_10_08_062604_create_complaint_types_table"
+up = "20261228000150_2025_10_08_062604_create_complaint_types_table.up.sql"
+down = "20261228000150_2025_10_08_062604_create_complaint_types_table.down.sql"
+mysql_up = "20261228000150_2025_10_08_062604_create_complaint_types_table.mysql.up.sql"
+mysql_down = "20261228000150_2025_10_08_062604_create_complaint_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000151_2025_10_08_070200_create_complaints_table"
+up = "20261228000151_2025_10_08_070200_create_complaints_table.up.sql"
+down = "20261228000151_2025_10_08_070200_create_complaints_table.down.sql"
+mysql_up = "20261228000151_2025_10_08_070200_create_complaints_table.mysql.up.sql"
+mysql_down = "20261228000151_2025_10_08_070200_create_complaints_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000152_2025_10_09_043736_create_employee_transfers_table"
+up = "20261228000152_2025_10_09_043736_create_employee_transfers_table.up.sql"
+down = "20261228000152_2025_10_09_043736_create_employee_transfers_table.down.sql"
+mysql_up = "20261228000152_2025_10_09_043736_create_employee_transfers_table.mysql.up.sql"
+mysql_down = "20261228000152_2025_10_09_043736_create_employee_transfers_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000153_2025_10_09_071422_create_holiday_types_table"
+up = "20261228000153_2025_10_09_071422_create_holiday_types_table.up.sql"
+down = "20261228000153_2025_10_09_071422_create_holiday_types_table.down.sql"
+mysql_up = "20261228000153_2025_10_09_071422_create_holiday_types_table.mysql.up.sql"
+mysql_down = "20261228000153_2025_10_09_071422_create_holiday_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000154_2025_10_09_094925_create_holidays_table"
+up = "20261228000154_2025_10_09_094925_create_holidays_table.up.sql"
+down = "20261228000154_2025_10_09_094925_create_holidays_table.down.sql"
+mysql_up = "20261228000154_2025_10_09_094925_create_holidays_table.mysql.up.sql"
+mysql_down = "20261228000154_2025_10_09_094925_create_holidays_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000155_2025_10_09_112023_create_document_categories_table"
+up = "20261228000155_2025_10_09_112023_create_document_categories_table.up.sql"
+down = "20261228000155_2025_10_09_112023_create_document_categories_table.down.sql"
+mysql_up = "20261228000155_2025_10_09_112023_create_document_categories_table.mysql.up.sql"
+mysql_down = "20261228000155_2025_10_09_112023_create_document_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000156_2025_10_09_121614_create_hrm_documents_table"
+up = "20261228000156_2025_10_09_121614_create_hrm_documents_table.up.sql"
+down = "20261228000156_2025_10_09_121614_create_hrm_documents_table.down.sql"
+mysql_up = "20261228000156_2025_10_09_121614_create_hrm_documents_table.mysql.up.sql"
+mysql_down = "20261228000156_2025_10_09_121614_create_hrm_documents_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000157_2025_10_10_120000_create_acknowledgments_table"
+up = "20261228000157_2025_10_10_120000_create_acknowledgments_table.up.sql"
+down = "20261228000157_2025_10_10_120000_create_acknowledgments_table.down.sql"
+mysql_up = "20261228000157_2025_10_10_120000_create_acknowledgments_table.mysql.up.sql"
+mysql_down = "20261228000157_2025_10_10_120000_create_acknowledgments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000158_2025_10_13_055942_create_contacts_to_support_contacts"
+up = "20261228000158_2025_10_13_055942_create_contacts_to_support_contacts.up.sql"
+down = "20261228000158_2025_10_13_055942_create_contacts_to_support_contacts.down.sql"
+mysql_up = "20261228000158_2025_10_13_055942_create_contacts_to_support_contacts.mysql.up.sql"
+mysql_down = "20261228000158_2025_10_13_055942_create_contacts_to_support_contacts.mysql.down.sql"
+
+[[migration]]
+name = "20261228000159_2025_10_13_064205_create_announcement_categories_table"
+up = "20261228000159_2025_10_13_064205_create_announcement_categories_table.up.sql"
+down = "20261228000159_2025_10_13_064205_create_announcement_categories_table.down.sql"
+mysql_up = "20261228000159_2025_10_13_064205_create_announcement_categories_table.mysql.up.sql"
+mysql_down = "20261228000159_2025_10_13_064205_create_announcement_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000160_2025_10_13_064206_create_training_types_table"
+up = "20261228000160_2025_10_13_064206_create_training_types_table.up.sql"
+down = "20261228000160_2025_10_13_064206_create_training_types_table.down.sql"
+mysql_up = "20261228000160_2025_10_13_064206_create_training_types_table.mysql.up.sql"
+mysql_down = "20261228000160_2025_10_13_064206_create_training_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000161_2025_10_13_064207_create_trainers_table"
+up = "20261228000161_2025_10_13_064207_create_trainers_table.up.sql"
+down = "20261228000161_2025_10_13_064207_create_trainers_table.down.sql"
+mysql_up = "20261228000161_2025_10_13_064207_create_trainers_table.mysql.up.sql"
+mysql_down = "20261228000161_2025_10_13_064207_create_trainers_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000162_2025_10_13_064208_create_trainings_table"
+up = "20261228000162_2025_10_13_064208_create_trainings_table.up.sql"
+down = "20261228000162_2025_10_13_064208_create_trainings_table.down.sql"
+mysql_up = "20261228000162_2025_10_13_064208_create_trainings_table.mysql.up.sql"
+mysql_down = "20261228000162_2025_10_13_064208_create_trainings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000163_2025_10_13_064209_create_training_tasks_table"
+up = "20261228000163_2025_10_13_064209_create_training_tasks_table.up.sql"
+down = "20261228000163_2025_10_13_064209_create_training_tasks_table.down.sql"
+mysql_up = "20261228000163_2025_10_13_064209_create_training_tasks_table.mysql.up.sql"
+mysql_down = "20261228000163_2025_10_13_064209_create_training_tasks_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000164_2025_10_13_064210_create_training_feedbacks_table"
+up = "20261228000164_2025_10_13_064210_create_training_feedbacks_table.up.sql"
+down = "20261228000164_2025_10_13_064210_create_training_feedbacks_table.down.sql"
+mysql_up = "20261228000164_2025_10_13_064210_create_training_feedbacks_table.mysql.up.sql"
+mysql_down = "20261228000164_2025_10_13_064210_create_training_feedbacks_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000165_2025_10_13_083935_create_announcements_table"
+up = "20261228000165_2025_10_13_083935_create_announcements_table.up.sql"
+down = "20261228000165_2025_10_13_083935_create_announcements_table.down.sql"
+mysql_up = "20261228000165_2025_10_13_083935_create_announcements_table.mysql.up.sql"
+mysql_down = "20261228000165_2025_10_13_083935_create_announcements_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000166_2025_10_13_085010_create_announcement_departments_table"
+up = "20261228000166_2025_10_13_085010_create_announcement_departments_table.up.sql"
+down = "20261228000166_2025_10_13_085010_create_announcement_departments_table.down.sql"
+mysql_up = "20261228000166_2025_10_13_085010_create_announcement_departments_table.mysql.up.sql"
+mysql_down = "20261228000166_2025_10_13_085010_create_announcement_departments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000167_2025_10_14_064320_create_event_types_table"
+up = "20261228000167_2025_10_14_064320_create_event_types_table.up.sql"
+down = "20261228000167_2025_10_14_064320_create_event_types_table.down.sql"
+mysql_up = "20261228000167_2025_10_14_064320_create_event_types_table.mysql.up.sql"
+mysql_down = "20261228000167_2025_10_14_064320_create_event_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000168_2025_10_14_065758_create_events_table"
+up = "20261228000168_2025_10_14_065758_create_events_table.up.sql"
+down = "20261228000168_2025_10_14_065758_create_events_table.down.sql"
+mysql_up = "20261228000168_2025_10_14_065758_create_events_table.mysql.up.sql"
+mysql_down = "20261228000168_2025_10_14_065758_create_events_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000169_2025_10_14_100000_create_performance_indicator_categories_table"
+up = "20261228000169_2025_10_14_100000_create_performance_indicator_categories_table.up.sql"
+down = "20261228000169_2025_10_14_100000_create_performance_indicator_categories_table.down.sql"
+mysql_up = "20261228000169_2025_10_14_100000_create_performance_indicator_categories_table.mysql.up.sql"
+mysql_down = "20261228000169_2025_10_14_100000_create_performance_indicator_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000170_2025_10_14_100001_create_performance_indicators_table"
+up = "20261228000170_2025_10_14_100001_create_performance_indicators_table.up.sql"
+down = "20261228000170_2025_10_14_100001_create_performance_indicators_table.down.sql"
+mysql_up = "20261228000170_2025_10_14_100001_create_performance_indicators_table.mysql.up.sql"
+mysql_down = "20261228000170_2025_10_14_100001_create_performance_indicators_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000171_2025_10_14_100002_create_performance_goal_types_table"
+up = "20261228000171_2025_10_14_100002_create_performance_goal_types_table.up.sql"
+down = "20261228000171_2025_10_14_100002_create_performance_goal_types_table.down.sql"
+mysql_up = "20261228000171_2025_10_14_100002_create_performance_goal_types_table.mysql.up.sql"
+mysql_down = "20261228000171_2025_10_14_100002_create_performance_goal_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000172_2025_10_14_100003_create_performance_employee_goals_table"
+up = "20261228000172_2025_10_14_100003_create_performance_employee_goals_table.up.sql"
+down = "20261228000172_2025_10_14_100003_create_performance_employee_goals_table.down.sql"
+mysql_up = "20261228000172_2025_10_14_100003_create_performance_employee_goals_table.mysql.up.sql"
+mysql_down = "20261228000172_2025_10_14_100003_create_performance_employee_goals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000173_2025_10_14_100004_create_performance_review_cycles_table"
+up = "20261228000173_2025_10_14_100004_create_performance_review_cycles_table.up.sql"
+down = "20261228000173_2025_10_14_100004_create_performance_review_cycles_table.down.sql"
+mysql_up = "20261228000173_2025_10_14_100004_create_performance_review_cycles_table.mysql.up.sql"
+mysql_down = "20261228000173_2025_10_14_100004_create_performance_review_cycles_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000174_2025_10_14_100007_create_performance_employee_reviews_table"
+up = "20261228000174_2025_10_14_100007_create_performance_employee_reviews_table.up.sql"
+down = "20261228000174_2025_10_14_100007_create_performance_employee_reviews_table.down.sql"
+mysql_up = "20261228000174_2025_10_14_100007_create_performance_employee_reviews_table.mysql.up.sql"
+mysql_down = "20261228000174_2025_10_14_100007_create_performance_employee_reviews_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000175_2025_10_15_000000_create_timesheets_table"
+up = "20261228000175_2025_10_15_000000_create_timesheets_table.up.sql"
+down = "20261228000175_2025_10_15_000000_create_timesheets_table.down.sql"
+mysql_up = "20261228000175_2025_10_15_000000_create_timesheets_table.mysql.up.sql"
+mysql_down = "20261228000175_2025_10_15_000000_create_timesheets_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000176_2025_10_15_035216_create_event_departments_table"
+up = "20261228000176_2025_10_15_035216_create_event_departments_table.up.sql"
+down = "20261228000176_2025_10_15_035216_create_event_departments_table.down.sql"
+mysql_up = "20261228000176_2025_10_15_035216_create_event_departments_table.mysql.up.sql"
+mysql_down = "20261228000176_2025_10_15_035216_create_event_departments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000177_2025_10_16_060524_create_leave_types_table"
+up = "20261228000177_2025_10_16_060524_create_leave_types_table.up.sql"
+down = "20261228000177_2025_10_16_060524_create_leave_types_table.down.sql"
+mysql_up = "20261228000177_2025_10_16_060524_create_leave_types_table.mysql.up.sql"
+mysql_down = "20261228000177_2025_10_16_060524_create_leave_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000178_2025_10_16_071333_create_leave_applications_table"
+up = "20261228000178_2025_10_16_071333_create_leave_applications_table.up.sql"
+down = "20261228000178_2025_10_16_071333_create_leave_applications_table.down.sql"
+mysql_up = "20261228000178_2025_10_16_071333_create_leave_applications_table.mysql.up.sql"
+mysql_down = "20261228000178_2025_10_16_071333_create_leave_applications_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000179_2025_11_03_064139_create_attendances_table"
+up = "20261228000179_2025_11_03_064139_create_attendances_table.up.sql"
+down = "20261228000179_2025_11_03_064139_create_attendances_table.down.sql"
+mysql_up = "20261228000179_2025_11_03_064139_create_attendances_table.mysql.up.sql"
+mysql_down = "20261228000179_2025_11_03_064139_create_attendances_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000180_2025_11_05_052453_create_allowance_types_table"
+up = "20261228000180_2025_11_05_052453_create_allowance_types_table.up.sql"
+down = "20261228000180_2025_11_05_052453_create_allowance_types_table.down.sql"
+mysql_up = "20261228000180_2025_11_05_052453_create_allowance_types_table.mysql.up.sql"
+mysql_down = "20261228000180_2025_11_05_052453_create_allowance_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000181_2025_11_05_053540_create_deduction_types_table"
+up = "20261228000181_2025_11_05_053540_create_deduction_types_table.up.sql"
+down = "20261228000181_2025_11_05_053540_create_deduction_types_table.down.sql"
+mysql_up = "20261228000181_2025_11_05_053540_create_deduction_types_table.mysql.up.sql"
+mysql_down = "20261228000181_2025_11_05_053540_create_deduction_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000182_2025_11_05_054916_create_loan_types_table"
+up = "20261228000182_2025_11_05_054916_create_loan_types_table.up.sql"
+down = "20261228000182_2025_11_05_054916_create_loan_types_table.down.sql"
+mysql_up = "20261228000182_2025_11_05_054916_create_loan_types_table.mysql.up.sql"
+mysql_down = "20261228000182_2025_11_05_054916_create_loan_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000183_2025_11_05_103100_create_job_types_table"
+up = "20261228000183_2025_11_05_103100_create_job_types_table.up.sql"
+down = "20261228000183_2025_11_05_103100_create_job_types_table.down.sql"
+mysql_up = "20261228000183_2025_11_05_103100_create_job_types_table.mysql.up.sql"
+mysql_down = "20261228000183_2025_11_05_103100_create_job_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000184_2025_11_05_103200_create_candidate_sources_table"
+up = "20261228000184_2025_11_05_103200_create_candidate_sources_table.up.sql"
+down = "20261228000184_2025_11_05_103200_create_candidate_sources_table.down.sql"
+mysql_up = "20261228000184_2025_11_05_103200_create_candidate_sources_table.mysql.up.sql"
+mysql_down = "20261228000184_2025_11_05_103200_create_candidate_sources_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000185_2025_11_05_103300_create_recruitment_settings_table"
+up = "20261228000185_2025_11_05_103300_create_recruitment_settings_table.up.sql"
+down = "20261228000185_2025_11_05_103300_create_recruitment_settings_table.down.sql"
+mysql_up = "20261228000185_2025_11_05_103300_create_recruitment_settings_table.mysql.up.sql"
+mysql_down = "20261228000185_2025_11_05_103300_create_recruitment_settings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000186_2025_11_05_103400_create_interview_types_table"
+up = "20261228000186_2025_11_05_103400_create_interview_types_table.up.sql"
+down = "20261228000186_2025_11_05_103400_create_interview_types_table.down.sql"
+mysql_up = "20261228000186_2025_11_05_103400_create_interview_types_table.mysql.up.sql"
+mysql_down = "20261228000186_2025_11_05_103400_create_interview_types_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000187_2025_11_05_103500_create_offer_letters_table"
+up = "20261228000187_2025_11_05_103500_create_offer_letters_table.up.sql"
+down = "20261228000187_2025_11_05_103500_create_offer_letters_table.down.sql"
+mysql_up = "20261228000187_2025_11_05_103500_create_offer_letters_table.mysql.up.sql"
+mysql_down = "20261228000187_2025_11_05_103500_create_offer_letters_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000188_2025_11_05_103700_create_job_locations_table"
+up = "20261228000188_2025_11_05_103700_create_job_locations_table.up.sql"
+down = "20261228000188_2025_11_05_103700_create_job_locations_table.down.sql"
+mysql_up = "20261228000188_2025_11_05_103700_create_job_locations_table.mysql.up.sql"
+mysql_down = "20261228000188_2025_11_05_103700_create_job_locations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000189_2025_11_05_103800_create_custom_questions_table"
+up = "20261228000189_2025_11_05_103800_create_custom_questions_table.up.sql"
+down = "20261228000189_2025_11_05_103800_create_custom_questions_table.down.sql"
+mysql_up = "20261228000189_2025_11_05_103800_create_custom_questions_table.mysql.up.sql"
+mysql_down = "20261228000189_2025_11_05_103800_create_custom_questions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000190_2025_11_05_103900_create_job_postings_table"
+up = "20261228000190_2025_11_05_103900_create_job_postings_table.up.sql"
+down = "20261228000190_2025_11_05_103900_create_job_postings_table.down.sql"
+mysql_up = "20261228000190_2025_11_05_103900_create_job_postings_table.mysql.up.sql"
+mysql_down = "20261228000190_2025_11_05_103900_create_job_postings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000191_2025_11_05_104000_create_candidates_table"
+up = "20261228000191_2025_11_05_104000_create_candidates_table.up.sql"
+down = "20261228000191_2025_11_05_104000_create_candidates_table.down.sql"
+mysql_up = "20261228000191_2025_11_05_104000_create_candidates_table.mysql.up.sql"
+mysql_down = "20261228000191_2025_11_05_104000_create_candidates_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000192_2025_11_05_104100_create_interview_rounds_table"
+up = "20261228000192_2025_11_05_104100_create_interview_rounds_table.up.sql"
+down = "20261228000192_2025_11_05_104100_create_interview_rounds_table.down.sql"
+mysql_up = "20261228000192_2025_11_05_104100_create_interview_rounds_table.mysql.up.sql"
+mysql_down = "20261228000192_2025_11_05_104100_create_interview_rounds_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000193_2025_11_05_104200_create_interviews_table"
+up = "20261228000193_2025_11_05_104200_create_interviews_table.up.sql"
+down = "20261228000193_2025_11_05_104200_create_interviews_table.down.sql"
+mysql_up = "20261228000193_2025_11_05_104200_create_interviews_table.mysql.up.sql"
+mysql_down = "20261228000193_2025_11_05_104200_create_interviews_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000194_2025_11_05_104300_create_interview_feedbacks_table"
+up = "20261228000194_2025_11_05_104300_create_interview_feedbacks_table.up.sql"
+down = "20261228000194_2025_11_05_104300_create_interview_feedbacks_table.down.sql"
+mysql_up = "20261228000194_2025_11_05_104300_create_interview_feedbacks_table.mysql.up.sql"
+mysql_down = "20261228000194_2025_11_05_104300_create_interview_feedbacks_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000195_2025_11_05_104400_create_candidate_assessments_table"
+up = "20261228000195_2025_11_05_104400_create_candidate_assessments_table.up.sql"
+down = "20261228000195_2025_11_05_104400_create_candidate_assessments_table.down.sql"
+mysql_up = "20261228000195_2025_11_05_104400_create_candidate_assessments_table.mysql.up.sql"
+mysql_down = "20261228000195_2025_11_05_104400_create_candidate_assessments_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000196_2025_11_05_104500_create_offers_table"
+up = "20261228000196_2025_11_05_104500_create_offers_table.up.sql"
+down = "20261228000196_2025_11_05_104500_create_offers_table.down.sql"
+mysql_up = "20261228000196_2025_11_05_104500_create_offers_table.mysql.up.sql"
+mysql_down = "20261228000196_2025_11_05_104500_create_offers_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000197_2025_11_05_104600_create_onboarding_checklists_table"
+up = "20261228000197_2025_11_05_104600_create_onboarding_checklists_table.up.sql"
+down = "20261228000197_2025_11_05_104600_create_onboarding_checklists_table.down.sql"
+mysql_up = "20261228000197_2025_11_05_104600_create_onboarding_checklists_table.mysql.up.sql"
+mysql_down = "20261228000197_2025_11_05_104600_create_onboarding_checklists_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000198_2025_11_05_104700_create_checklist_items_table"
+up = "20261228000198_2025_11_05_104700_create_checklist_items_table.up.sql"
+down = "20261228000198_2025_11_05_104700_create_checklist_items_table.down.sql"
+mysql_up = "20261228000198_2025_11_05_104700_create_checklist_items_table.mysql.up.sql"
+mysql_down = "20261228000198_2025_11_05_104700_create_checklist_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000199_2025_11_05_104800_create_candidate_onboardings_table"
+up = "20261228000199_2025_11_05_104800_create_candidate_onboardings_table.up.sql"
+down = "20261228000199_2025_11_05_104800_create_candidate_onboardings_table.down.sql"
+mysql_up = "20261228000199_2025_11_05_104800_create_candidate_onboardings_table.mysql.up.sql"
+mysql_down = "20261228000199_2025_11_05_104800_create_candidate_onboardings_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000200_2025_11_06_105850_create_payrolls_table"
+up = "20261228000200_2025_11_06_105850_create_payrolls_table.up.sql"
+down = "20261228000200_2025_11_06_105850_create_payrolls_table.down.sql"
+mysql_up = "20261228000200_2025_11_06_105850_create_payrolls_table.mysql.up.sql"
+mysql_down = "20261228000200_2025_11_06_105850_create_payrolls_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000201_2025_11_07_000001_create_payroll_entries_table"
+up = "20261228000201_2025_11_07_000001_create_payroll_entries_table.up.sql"
+down = "20261228000201_2025_11_07_000001_create_payroll_entries_table.down.sql"
+mysql_up = "20261228000201_2025_11_07_000001_create_payroll_entries_table.mysql.up.sql"
+mysql_down = "20261228000201_2025_11_07_000001_create_payroll_entries_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000202_2025_11_10_120000_create_sales_proposals_table"
+up = "20261228000202_2025_11_10_120000_create_sales_proposals_table.up.sql"
+down = "20261228000202_2025_11_10_120000_create_sales_proposals_table.down.sql"
+mysql_up = "20261228000202_2025_11_10_120000_create_sales_proposals_table.mysql.up.sql"
+mysql_down = "20261228000202_2025_11_10_120000_create_sales_proposals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000203_2025_11_10_120001_create_sales_proposal_items_table"
+up = "20261228000203_2025_11_10_120001_create_sales_proposal_items_table.up.sql"
+down = "20261228000203_2025_11_10_120001_create_sales_proposal_items_table.down.sql"
+mysql_up = "20261228000203_2025_11_10_120001_create_sales_proposal_items_table.mysql.up.sql"
+mysql_down = "20261228000203_2025_11_10_120001_create_sales_proposal_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000204_2025_11_10_120002_create_sales_proposal_item_taxes_table"
+up = "20261228000204_2025_11_10_120002_create_sales_proposal_item_taxes_table.up.sql"
+down = "20261228000204_2025_11_10_120002_create_sales_proposal_item_taxes_table.down.sql"
+mysql_up = "20261228000204_2025_11_10_120002_create_sales_proposal_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000204_2025_11_10_120002_create_sales_proposal_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000205_2025_11_11_000001_create_sales_quotations_table"
+up = "20261228000205_2025_11_11_000001_create_sales_quotations_table.up.sql"
+down = "20261228000205_2025_11_11_000001_create_sales_quotations_table.down.sql"
+mysql_up = "20261228000205_2025_11_11_000001_create_sales_quotations_table.mysql.up.sql"
+mysql_down = "20261228000205_2025_11_11_000001_create_sales_quotations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000206_2025_11_11_000002_create_sales_quotation_items_table"
+up = "20261228000206_2025_11_11_000002_create_sales_quotation_items_table.up.sql"
+down = "20261228000206_2025_11_11_000002_create_sales_quotation_items_table.down.sql"
+mysql_up = "20261228000206_2025_11_11_000002_create_sales_quotation_items_table.mysql.up.sql"
+mysql_down = "20261228000206_2025_11_11_000002_create_sales_quotation_items_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000207_2025_11_11_000003_create_sales_quotation_item_taxes_table"
+up = "20261228000207_2025_11_11_000003_create_sales_quotation_item_taxes_table.up.sql"
+down = "20261228000207_2025_11_11_000003_create_sales_quotation_item_taxes_table.down.sql"
+mysql_up = "20261228000207_2025_11_11_000003_create_sales_quotation_item_taxes_table.mysql.up.sql"
+mysql_down = "20261228000207_2025_11_11_000003_create_sales_quotation_item_taxes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000208_2025_11_11_054833_create_revenue_categories_table"
+up = "20261228000208_2025_11_11_054833_create_revenue_categories_table.up.sql"
+down = "20261228000208_2025_11_11_054833_create_revenue_categories_table.down.sql"
+mysql_up = "20261228000208_2025_11_11_054833_create_revenue_categories_table.mysql.up.sql"
+mysql_down = "20261228000208_2025_11_11_054833_create_revenue_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000209_2025_11_11_054834_create_expense_categories_table"
+up = "20261228000209_2025_11_11_054834_create_expense_categories_table.up.sql"
+down = "20261228000209_2025_11_11_054834_create_expense_categories_table.down.sql"
+mysql_up = "20261228000209_2025_11_11_054834_create_expense_categories_table.mysql.up.sql"
+mysql_down = "20261228000209_2025_11_11_054834_create_expense_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000210_2025_11_11_092117_create_revenues_table"
+up = "20261228000210_2025_11_11_092117_create_revenues_table.up.sql"
+down = "20261228000210_2025_11_11_092117_create_revenues_table.down.sql"
+mysql_up = "20261228000210_2025_11_11_092117_create_revenues_table.mysql.up.sql"
+mysql_down = "20261228000210_2025_11_11_092117_create_revenues_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000211_2025_11_11_092118_create_expenses_table"
+up = "20261228000211_2025_11_11_092118_create_expenses_table.up.sql"
+down = "20261228000211_2025_11_11_092118_create_expenses_table.down.sql"
+mysql_up = "20261228000211_2025_11_11_092118_create_expenses_table.mysql.up.sql"
+mysql_down = "20261228000211_2025_11_11_092118_create_expenses_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000212_2025_11_12_000000_create_ticket_categories_table"
+up = "20261228000212_2025_11_12_000000_create_ticket_categories_table.up.sql"
+down = "20261228000212_2025_11_12_000000_create_ticket_categories_table.down.sql"
+mysql_up = "20261228000212_2025_11_12_000000_create_ticket_categories_table.mysql.up.sql"
+mysql_down = "20261228000212_2025_11_12_000000_create_ticket_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000213_2025_11_12_000001_create_support_tickets_table"
+up = "20261228000213_2025_11_12_000001_create_support_tickets_table.up.sql"
+down = "20261228000213_2025_11_12_000001_create_support_tickets_table.down.sql"
+mysql_up = "20261228000213_2025_11_12_000001_create_support_tickets_table.mysql.up.sql"
+mysql_down = "20261228000213_2025_11_12_000001_create_support_tickets_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000214_2025_11_12_000004_create_support_ticket_conversions_table"
+up = "20261228000214_2025_11_12_000004_create_support_ticket_conversions_table.up.sql"
+down = "20261228000214_2025_11_12_000004_create_support_ticket_conversions_table.down.sql"
+mysql_up = "20261228000214_2025_11_12_000004_create_support_ticket_conversions_table.mysql.up.sql"
+mysql_down = "20261228000214_2025_11_12_000004_create_support_ticket_conversions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000215_2025_11_12_000005_create_support_ticket_faqs_table"
+up = "20261228000215_2025_11_12_000005_create_support_ticket_faqs_table.up.sql"
+down = "20261228000215_2025_11_12_000005_create_support_ticket_faqs_table.down.sql"
+mysql_up = "20261228000215_2025_11_12_000005_create_support_ticket_faqs_table.mysql.up.sql"
+mysql_down = "20261228000215_2025_11_12_000005_create_support_ticket_faqs_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table"
+up = "20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table.up.sql"
+down = "20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table.down.sql"
+mysql_up = "20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table.mysql.up.sql"
+mysql_down = "20261228000216_2025_11_12_000006_create_support_ticket_knowledge_bases_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000217_2025_11_12_000007_create_knowledge_base_categories_table"
+up = "20261228000217_2025_11_12_000007_create_knowledge_base_categories_table.up.sql"
+down = "20261228000217_2025_11_12_000007_create_knowledge_base_categories_table.down.sql"
+mysql_up = "20261228000217_2025_11_12_000007_create_knowledge_base_categories_table.mysql.up.sql"
+mysql_down = "20261228000217_2025_11_12_000007_create_knowledge_base_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000218_2025_11_12_000008_create_ticket_fields_table"
+up = "20261228000218_2025_11_12_000008_create_ticket_fields_table.up.sql"
+down = "20261228000218_2025_11_12_000008_create_ticket_fields_table.down.sql"
+mysql_up = "20261228000218_2025_11_12_000008_create_ticket_fields_table.mysql.up.sql"
+mysql_down = "20261228000218_2025_11_12_000008_create_ticket_fields_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000219_2025_11_12_000009_create_ticket_field_values_table"
+up = "20261228000219_2025_11_12_000009_create_ticket_field_values_table.up.sql"
+down = "20261228000219_2025_11_12_000009_create_ticket_field_values_table.down.sql"
+mysql_up = "20261228000219_2025_11_12_000009_create_ticket_field_values_table.mysql.up.sql"
+mysql_down = "20261228000219_2025_11_12_000009_create_ticket_field_values_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000220_2025_11_12_061951_create_deductions_table"
+up = "20261228000220_2025_11_12_061951_create_deductions_table.up.sql"
+down = "20261228000220_2025_11_12_061951_create_deductions_table.down.sql"
+mysql_up = "20261228000220_2025_11_12_061951_create_deductions_table.mysql.up.sql"
+mysql_down = "20261228000220_2025_11_12_061951_create_deductions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000221_2025_11_12_062109_create_loans_table"
+up = "20261228000221_2025_11_12_062109_create_loans_table.up.sql"
+down = "20261228000221_2025_11_12_062109_create_loans_table.down.sql"
+mysql_up = "20261228000221_2025_11_12_062109_create_loans_table.mysql.up.sql"
+mysql_down = "20261228000221_2025_11_12_062109_create_loans_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000222_2025_11_12_062150_create_overtimes_table"
+up = "20261228000222_2025_11_12_062150_create_overtimes_table.up.sql"
+down = "20261228000222_2025_11_12_062150_create_overtimes_table.down.sql"
+mysql_up = "20261228000222_2025_11_12_062150_create_overtimes_table.mysql.up.sql"
+mysql_down = "20261228000222_2025_11_12_062150_create_overtimes_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000223_2025_11_12_062232_create_allowances_table"
+up = "20261228000223_2025_11_12_062232_create_allowances_table.up.sql"
+down = "20261228000223_2025_11_12_062232_create_allowances_table.down.sql"
+mysql_up = "20261228000223_2025_11_12_062232_create_allowances_table.mysql.up.sql"
+mysql_down = "20261228000223_2025_11_12_062232_create_allowances_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000224_2025_11_20_044820_create_budget_periods_table"
+up = "20261228000224_2025_11_20_044820_create_budget_periods_table.up.sql"
+down = "20261228000224_2025_11_20_044820_create_budget_periods_table.down.sql"
+mysql_up = "20261228000224_2025_11_20_044820_create_budget_periods_table.mysql.up.sql"
+mysql_down = "20261228000224_2025_11_20_044820_create_budget_periods_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000225_2025_11_21_000000_create_budgets_table"
+up = "20261228000225_2025_11_21_000000_create_budgets_table.up.sql"
+down = "20261228000225_2025_11_21_000000_create_budgets_table.down.sql"
+mysql_up = "20261228000225_2025_11_21_000000_create_budgets_table.mysql.up.sql"
+mysql_down = "20261228000225_2025_11_21_000000_create_budgets_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000226_2025_11_21_000002_create_budget_allocations_table"
+up = "20261228000226_2025_11_21_000002_create_budget_allocations_table.up.sql"
+down = "20261228000226_2025_11_21_000002_create_budget_allocations_table.down.sql"
+mysql_up = "20261228000226_2025_11_21_000002_create_budget_allocations_table.mysql.up.sql"
+mysql_down = "20261228000226_2025_11_21_000002_create_budget_allocations_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000227_2025_11_21_000003_create_budget_monitoring_table"
+up = "20261228000227_2025_11_21_000003_create_budget_monitoring_table.up.sql"
+down = "20261228000227_2025_11_21_000003_create_budget_monitoring_table.down.sql"
+mysql_up = "20261228000227_2025_11_21_000003_create_budget_monitoring_table.mysql.up.sql"
+mysql_down = "20261228000227_2025_11_21_000003_create_budget_monitoring_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000228_2025_11_25_044459_create_goal_categories_table"
+up = "20261228000228_2025_11_25_044459_create_goal_categories_table.up.sql"
+down = "20261228000228_2025_11_25_044459_create_goal_categories_table.down.sql"
+mysql_up = "20261228000228_2025_11_25_044459_create_goal_categories_table.mysql.up.sql"
+mysql_down = "20261228000228_2025_11_25_044459_create_goal_categories_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000229_2025_11_25_044500_create_goals_table"
+up = "20261228000229_2025_11_25_044500_create_goals_table.up.sql"
+down = "20261228000229_2025_11_25_044500_create_goals_table.down.sql"
+mysql_up = "20261228000229_2025_11_25_044500_create_goals_table.mysql.up.sql"
+mysql_down = "20261228000229_2025_11_25_044500_create_goals_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000230_2025_11_25_044501_create_goal_milestones_table"
+up = "20261228000230_2025_11_25_044501_create_goal_milestones_table.up.sql"
+down = "20261228000230_2025_11_25_044501_create_goal_milestones_table.down.sql"
+mysql_up = "20261228000230_2025_11_25_044501_create_goal_milestones_table.mysql.up.sql"
+mysql_down = "20261228000230_2025_11_25_044501_create_goal_milestones_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000231_2025_11_25_044502_create_goal_contributions_table"
+up = "20261228000231_2025_11_25_044502_create_goal_contributions_table.up.sql"
+down = "20261228000231_2025_11_25_044502_create_goal_contributions_table.down.sql"
+mysql_up = "20261228000231_2025_11_25_044502_create_goal_contributions_table.mysql.up.sql"
+mysql_down = "20261228000231_2025_11_25_044502_create_goal_contributions_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000232_2025_11_25_044503_create_goal_tracking_table"
+up = "20261228000232_2025_11_25_044503_create_goal_tracking_table.up.sql"
+down = "20261228000232_2025_11_25_044503_create_goal_tracking_table.down.sql"
+mysql_up = "20261228000232_2025_11_25_044503_create_goal_tracking_table.mysql.up.sql"
+mysql_down = "20261228000232_2025_11_25_044503_create_goal_tracking_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000233_2025_12_17_120932_create_ip_restricts_table"
+up = "20261228000233_2025_12_17_120932_create_ip_restricts_table.up.sql"
+down = "20261228000233_2025_12_17_120932_create_ip_restricts_table.down.sql"
+mysql_up = "20261228000233_2025_12_17_120932_create_ip_restricts_table.mysql.up.sql"
+mysql_down = "20261228000233_2025_12_17_120932_create_ip_restricts_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000234_2026_02_09_065225_add_default_pipeline_to_users_table"
+up = "20261228000234_2026_02_09_065225_add_default_pipeline_to_users_table.up.sql"
+down = "20261228000234_2026_02_09_065225_add_default_pipeline_to_users_table.down.sql"
+mysql_up = "20261228000234_2026_02_09_065225_add_default_pipeline_to_users_table.mysql.up.sql"
+mysql_down = "20261228000234_2026_02_09_065225_add_default_pipeline_to_users_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000235_2026_02_09_065226_update_pipeline_id_in_lead_stages_table"
+up = "20261228000235_2026_02_09_065226_update_pipeline_id_in_lead_stages_table.up.sql"
+down = "20261228000235_2026_02_09_065226_update_pipeline_id_in_lead_stages_table.down.sql"
+mysql_up = "20261228000235_2026_02_09_065226_update_pipeline_id_in_lead_stages_table.mysql.up.sql"
+mysql_down = "20261228000235_2026_02_09_065226_update_pipeline_id_in_lead_stages_table.mysql.down.sql"
+
+[[migration]]
+name = "20261228000236_2026_08_13_163548_convert_interviewer_ids_to_interviewer_id"
+up = "20261228000236_2026_08_13_163548_convert_interviewer_ids_to_interviewer_id.up.sql"
+down = "20261228000236_2026_08_13_163548_convert_interviewer_ids_to_interviewer_id.down.sql"
+mysql_up = "20261228000236_2026_08_13_163548_convert_interviewer_ids_to_interviewer_id.mysql.up.sql"
+mysql_down = "20261228000236_2026_08_13_163548_convert_interviewer_ids_to_interviewer_id.mysql.down.sql"
+
+[[migration]]
+name = "20261228000237_2026_11_17_000001_add_address_and_zip_code_to_candidates_table"
+up = "20261228000237_2026_11_17_000001_add_address_and_zip_code_to_candidates_table.up.sql"
+down = "20261228000237_2026_11_17_000001_add_address_and_zip_code_to_candidates_table.down.sql"
+mysql_up = "20261228000237_2026_11_17_000001_add_address_and_zip_code_to_candidates_table.mysql.up.sql"
+mysql_down = "20261228000237_2026_11_17_000001_add_address_and_zip_code_to_candidates_table.mysql.down.sql"
 
 [[migration]]
 name = "20261228000900_erp_compatibility_schema"

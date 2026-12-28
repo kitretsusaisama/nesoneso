@@ -1,0 +1,2 @@
+-- Reverse of 20261228000169_2025_10_14_100000_create_performance_indicator_categories_table
+DROP TABLE IF EXISTS `performance_indicator_categories`;

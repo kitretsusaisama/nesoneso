@@ -1,0 +1,25 @@
+-- Generated from packages/workdo/Contract/src/Database/Migrations/2025_09_25_033514_create_contracts_table.php
+CREATE TABLE IF NOT EXISTS `contracts` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `subject` VARCHAR(255) NOT NULL,
+    `value` DECIMAL(10, 2) NULL,
+    `start_date` DATE NULL,
+    `end_date` DATE NULL,
+    `description` TEXT NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT '0',
+    `source_type` VARCHAR(255) NOT NULL DEFAULT 'contract',
+    `template_number` VARCHAR(255) NULL,
+    `contract_number` VARCHAR(255) NULL,
+    `user_id` BIGINT NULL,
+    `type_id` BIGINT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `contracts_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `contracts_type_id_foreign` FOREIGN KEY (`type_id`) REFERENCES `contract_types`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `contracts_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `contracts_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `contracts_creator_id_index` (`creator_id`),
+    KEY `contracts_created_by_index` (`created_by`)
+);

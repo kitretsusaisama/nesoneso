@@ -1,0 +1,2 @@
+-- Reverse of 20261228000174_2025_10_14_100007_create_performance_employee_reviews_table
+DROP TABLE IF EXISTS performance_employee_reviews;

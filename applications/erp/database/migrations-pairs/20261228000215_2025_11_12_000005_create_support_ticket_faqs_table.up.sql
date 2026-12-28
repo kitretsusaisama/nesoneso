@@ -1,0 +1,14 @@
+-- Generated from packages/workdo/SupportTicket/src/Database/Migrations/2025_11_12_000005_create_support_ticket_faqs_table.php
+CREATE TABLE IF NOT EXISTS support_ticket_faqs (
+    id BIGSERIAL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    description TEXT NOT NULL,
+    creator_id BIGINT,
+    created_by BIGINT,
+    created_at TIMESTAMP(0) WITHOUT TIME ZONE,
+    updated_at TIMESTAMP(0) WITHOUT TIME ZONE,
+    CONSTRAINT support_ticket_faqs_creator_id_foreign FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT support_ticket_faqs_created_by_foreign FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS support_ticket_faqs_creator_id_index ON support_ticket_faqs (creator_id);
+CREATE INDEX IF NOT EXISTS support_ticket_faqs_created_by_index ON support_ticket_faqs (created_by);

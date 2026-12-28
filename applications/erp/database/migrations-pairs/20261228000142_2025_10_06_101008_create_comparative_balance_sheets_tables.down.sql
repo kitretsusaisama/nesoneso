@@ -1,0 +1,2 @@
+-- Reverse of 20261228000142_2025_10_06_101008_create_comparative_balance_sheets_tables
+DROP TABLE IF EXISTS comparative_balance_sheets;

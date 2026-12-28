@@ -1,0 +1,28 @@
+-- Generated from packages/workdo/Lead/src/Database/Migrations/2025_09_23_105344_create_deals_table.php
+CREATE TABLE IF NOT EXISTS `deals` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `name` VARCHAR(255) NOT NULL,
+    `price` DECIMAL(10, 2) NULL,
+    `pipeline_id` BIGINT NOT NULL,
+    `stage_id` BIGINT NOT NULL,
+    `sources` JSON NULL,
+    `products` JSON NULL,
+    `notes` TEXT NULL,
+    `labels` JSON NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT '0',
+    `order` INT NULL DEFAULT 0,
+    `phone` VARCHAR(20) NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 0,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `deals_stage_id_foreign` FOREIGN KEY (`stage_id`) REFERENCES `deal_stages`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `deals_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `deals_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `deals_pipeline_id_foreign` FOREIGN KEY (`pipeline_id`) REFERENCES `pipelines`(`id`) ON DELETE CASCADE,
+    KEY `deals_pipeline_id_index` (`pipeline_id`),
+    KEY `deals_stage_id_index` (`stage_id`),
+    KEY `deals_creator_id_index` (`creator_id`),
+    KEY `deals_created_by_index` (`created_by`)
+);

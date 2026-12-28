@@ -1,0 +1,25 @@
+-- Generated from packages/workdo/Hrm/src/Database/Migrations/2025_10_07_122919_create_warnings_table.php
+CREATE TABLE IF NOT EXISTS `warnings` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `employee_id` BIGINT NOT NULL,
+    `warning_by` BIGINT NULL,
+    `warning_type_id` BIGINT NULL,
+    `subject` VARCHAR(255) NOT NULL,
+    `severity` VARCHAR(255) NOT NULL,
+    `warning_date` DATE NULL,
+    `description` TEXT NULL,
+    `document` VARCHAR(255) NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    `employee_response` VARCHAR(255) NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `warnings_warning_type_id_foreign` FOREIGN KEY (`warning_type_id`) REFERENCES `warning_types`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `warnings_employee_id_foreign` FOREIGN KEY (`employee_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `warnings_warning_by_foreign` FOREIGN KEY (`warning_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `warnings_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `warnings_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `warnings_creator_id_index` (`creator_id`),
+    KEY `warnings_created_by_index` (`created_by`)
+);

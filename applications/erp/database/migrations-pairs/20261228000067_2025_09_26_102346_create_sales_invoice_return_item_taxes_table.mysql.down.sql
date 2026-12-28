@@ -1,2 +1,0 @@
--- Reverse of 20261228000067_2025_09_26_102346_create_sales_invoice_return_item_taxes_table
-DROP TABLE IF EXISTS `sales_invoice_return_item_taxes`;

@@ -1,0 +1,28 @@
+-- Generated from packages/workdo/ZoomMeeting/src/Database/Migrations/2025_09_19_180914_create_zoom_meetings_table.php
+CREATE TABLE IF NOT EXISTS `zoom_meetings` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `title` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `meeting_id` VARCHAR(255) NULL,
+    `meeting_password` VARCHAR(255) NULL,
+    `start_url` TEXT NULL,
+    `join_url` TEXT NULL,
+    `start_time` TIMESTAMP NULL,
+    `duration` INT NULL,
+    `host_video` TINYINT(1) NOT NULL DEFAULT 0,
+    `participant_video` TINYINT(1) NOT NULL DEFAULT 0,
+    `waiting_room` TINYINT(1) NOT NULL DEFAULT 0,
+    `recording` TINYINT(1) NOT NULL DEFAULT 0,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'Scheduled',
+    `participants` JSON NULL,
+    `host_id` BIGINT NULL,
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `zoom_meetings_host_id_foreign` FOREIGN KEY (`host_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `zoom_meetings_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `zoom_meetings_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `zoom_meetings_creator_id_index` (`creator_id`),
+    KEY `zoom_meetings_created_by_index` (`created_by`)
+);

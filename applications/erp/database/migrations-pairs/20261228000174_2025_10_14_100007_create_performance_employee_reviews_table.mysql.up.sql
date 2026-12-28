@@ -1,0 +1,27 @@
+-- Generated from packages/workdo/Performance/src/Database/Migrations/2025_10_14_100007_create_performance_employee_reviews_table.php
+CREATE TABLE IF NOT EXISTS `performance_employee_reviews` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `user_id` BIGINT NULL,
+    `reviewer_id` BIGINT NULL,
+    `review_cycle_id` BIGINT NULL,
+    `review_date` DATE NOT NULL,
+    `completion_date` DATE NULL,
+    `rating` VARCHAR(255) NULL,
+    `pros` TEXT NULL,
+    `cons` TEXT NULL,
+    `status` VARCHAR(255) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'completed', 'cancelled')),
+    `creator_id` BIGINT NULL,
+    `created_by` BIGINT NULL,
+    `created_at` TIMESTAMP NULL,
+    `updated_at` TIMESTAMP NULL,
+    CONSTRAINT `performance_employee_reviews_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `performance_employee_reviews_reviewer_id_foreign` FOREIGN KEY (`reviewer_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `performance_employee_reviews_review_cycle_id_foreign` FOREIGN KEY (`review_cycle_id`) REFERENCES `performance_review_cycles`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `performance_employee_reviews_creator_id_foreign` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+    CONSTRAINT `performance_employee_reviews_created_by_foreign` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    KEY `performance_employee_reviews_user_id_index` (`user_id`),
+    KEY `performance_employee_reviews_reviewer_id_index` (`reviewer_id`),
+    KEY `performance_employee_reviews_review_cycle_id_index` (`review_cycle_id`),
+    KEY `performance_employee_reviews_creator_id_index` (`creator_id`),
+    KEY `performance_employee_reviews_created_by_index` (`created_by`)
+);

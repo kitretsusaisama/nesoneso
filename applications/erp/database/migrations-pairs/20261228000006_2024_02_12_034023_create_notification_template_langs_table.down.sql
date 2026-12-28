@@ -1,2 +1,0 @@
--- Reverse of 20261228000006_2024_02_12_034023_create_notification_template_langs_table
-DROP TABLE IF EXISTS notification_template_langs;
