@@ -1,0 +1,14 @@
+[module]
+name = "taskly"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Taskly: projects, milestones, tasks, subtasks, bugs, and reports"
+
+[capabilities]
+"taskly.api.read" = { profile = "READ", inputs = [] }
+"taskly.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
