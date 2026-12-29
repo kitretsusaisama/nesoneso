@@ -1,0 +1,113 @@
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use erp_core_platform::compat_pool::ErpTenantPool;
+use erp_core_platform::state::ErpState;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const PERMISSIONS: &[&str] = &[
+    "create-contact", "create-faq", "create-knowledge-base", "create-support-ticket-custom-pages",
+    "create-support-ticket-quick-links", "create-support-ticket-settings", "create-support-tickets",
+    "create-ticket-categories", "delete-contact", "delete-faq", "delete-knowledge-base",
+    "delete-support-ticket-custom-pages", "delete-support-ticket-quick-links",
+    "delete-support-ticket-settings", "delete-support-tickets", "delete-ticket-categories", "edit-contact",
+    "edit-faq", "edit-knowledge-base", "edit-support-ticket-brand-settings",
+    "edit-support-ticket-custom-pages", "edit-support-ticket-quick-links", "edit-support-ticket-settings",
+    "edit-support-tickets", "edit-ticket-categories", "manage-contact", "manage-dashboard-support-ticket",
+    "manage-faq", "manage-knowledge-base", "manage-support-ticket-brand-settings",
+    "manage-support-ticket-custom-pages", "manage-support-ticket-quick-links",
+    "manage-support-ticket-settings", "manage-support-tickets", "manage-ticket-categories",
+    "view-support-tickets",
+];
+
+async fn seed_user(pool: &sqlx::PgPool, email: &str, role: &str, perms: &[&str]) -> i64 {
+    let hash = bcrypt::hash("password123", 4).unwrap();
+    let user_id: i64 = sqlx::query_scalar("INSERT INTO users (name, email, password, \"type\") VALUES ($1, $2, $3, 'company') RETURNING id")
+        .bind(email).bind(email).bind(hash).fetch_one(pool).await.unwrap();
+    let role_id: i64 = sqlx::query_scalar("INSERT INTO roles (name, label, guard_name, editable) VALUES ($1, $1, 'web', true) RETURNING id")
+        .bind(role).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO model_has_roles (role_id, model_type, model_id) VALUES ($1, 'App\\Models\\User', $2)").bind(role_id).bind(user_id).execute(pool).await.unwrap();
+    for perm in perms {
+        let perm_id: i64 = sqlx::query_scalar("INSERT INTO permissions (add_on, module, label, name, guard_name) VALUES ('Test', 'test', $1, $1, 'web') ON CONFLICT (name, guard_name) DO UPDATE SET label = EXCLUDED.label RETURNING id").bind(perm).fetch_one(pool).await.unwrap();
+        sqlx::query("INSERT INTO role_has_permissions (permission_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(perm_id).bind(role_id).execute(pool).await.unwrap();
+    }
+    user_id
+}
+async fn send(app: Router, req: Request<Body>) -> (StatusCode, Value) {
+    let response = app.oneshot(req).await.unwrap(); let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+async fn login(app: &Router, email: &str) -> String {
+    let req = Request::builder().method("POST").uri("/api/v1/auth/login").header("content-type", "application/json")
+        .body(Body::from(json!({"email": email, "password": "password123"}).to_string())).unwrap();
+    let response = app.clone().oneshot(req).await.unwrap(); assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    body["data"]["token"].as_str().unwrap().to_string()
+}
+fn authed(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {token}"));
+    if body.is_some() { b = b.header("content-type", "application/json"); }
+    b.body(body.map_or_else(Body::empty, |v| Body::from(v.to_string()))).unwrap()
+}
+async fn ok(app: Router, req: Request<Body>, label: &str) -> Value {
+    let (status, body) = send(app, req).await; assert_eq!(status, StatusCode::OK, "{label}: {body}"); body
+}
+
+#[tokio::test]
+async fn support_ticket_package_end_to_end() {
+    let db = common::create_test_database().await.unwrap();
+    db.migrate().await.unwrap();
+    let user_id = seed_user(&db.pool, "support-admin@example.test", "support-admin", PERMISSIONS).await;
+    let role = common::create_rls_role(&db.pool).await;
+    let erp = ErpState::new(ErpTenantPool::from_pool(db.pool.clone()).with_app_role(role.clone()));
+    let app = erp_api::router(erp_api::ApiState::from_erp_state(erp));
+    let token = login(&app, "support-admin@example.test").await;
+    let app = || app.clone();
+
+    let category = ok(app(), authed("POST", "/api/v1/support-ticket/ticket-categories", &token, Some(json!({"name": "Technical", "color": "#112233"}))), "ticket category").await;
+    let category_id = category["data"]["id"].as_i64().unwrap();
+    let ticket = ok(app(), authed("POST", "/api/v1/support-tickets", &token, Some(json!({
+        "ticket_id": "TKT-1001", "name": "Grace Hopper", "email": "grace@example.test",
+        "user_id": user_id, "account_type": "user", "category": category_id,
+        "subject": "Cannot login", "status": "open", "description": "Password reset fails"
+    }))), "ticket").await;
+    let ticket_id = ticket["data"]["id"].as_i64().unwrap();
+    let noted = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/note"), &token, Some(json!({"note": "Escalated to L2"}))), "ticket note").await;
+    assert_eq!(noted["data"]["note"], "Escalated to L2");
+    let conv = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/send-conversion"), &token, Some(json!({"sender": "agent", "description": "Please try reset link"}))), "conversion").await;
+    let conv_id = conv["data"]["id"].as_i64().unwrap();
+    let updated = ok(app(), authed("PUT", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, Some(json!({"description": "Updated guidance"}))), "reply update").await;
+    assert_eq!(updated["data"]["description"], "Updated guidance");
+    ok(app(), authed("DELETE", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, None), "reply delete").await;
+
+    let field = ok(app(), authed("POST", "/api/v1/support-ticket-fields", &token, Some(json!({"name": "Department", "type": "text", "placeholder": "Dept", "width": "6", "order": 1, "status": 1, "is_required": false}))), "ticket field").await;
+    assert!(field["data"]["id"].as_i64().unwrap() > 0);
+    let fields = ok(app(), authed("GET", "/api/v1/support-ticket/fields/get", &token, None), "fields get").await;
+    assert_eq!(fields["data"].as_array().unwrap().len(), 1);
+
+    let settings = ok(app(), authed("POST", "/api/v1/support-ticket/settings/update", &token, Some(json!({"settings": {"support_prefix": "SUP", "support_portal_enabled": "on"}}))), "settings").await;
+    assert_eq!(settings["data"].as_array().unwrap().len(), 2);
+
+    let faq = ok(app(), authed("POST", "/api/v1/support-ticket-faq", &token, Some(json!({"title": "How to reset", "description": "Use forgot password"}))), "faq").await;
+    assert!(faq["data"]["id"].as_i64().unwrap() > 0);
+    let kib = ok(app(), authed("POST", "/api/v1/support-ticket/knowledge-categories", &token, Some(json!({"title": "Getting Started"}))), "kb category").await;
+    assert!(kib["data"]["id"].as_i64().unwrap() > 0);
+    let knowledge = ok(app(), authed("POST", "/api/v1/support-ticket-knowledge", &token, Some(json!({"category": "Getting Started", "title": "Onboarding", "description": "First steps"}))), "knowledge").await;
+    assert!(knowledge["data"]["id"].as_i64().unwrap() > 0);
+    let contact = ok(app(), authed("POST", "/api/v1/support-ticket-contact", &token, Some(json!({"first_name": "Alan", "last_name": "Turing", "email": "alan@example.test", "subject": "Hello", "message": "Need help"}))), "contact").await;
+    assert!(contact["data"]["id"].as_i64().unwrap() > 0);
+    let page = ok(app(), authed("POST", "/api/v1/support-ticket/custom-pages", &token, Some(json!({"title": "Privacy", "slug": "privacy", "contents": "Policy text", "enable_page_footer": "on"}))), "custom page").await;
+    assert!(page["data"]["id"].as_i64().unwrap() > 0);
+    let link = ok(app(), authed("POST", "/api/v1/support-ticket/quick-links", &token, Some(json!({"title": "Docs", "icon": "book", "link": "https://example.test/docs", "order": 1}))), "quick link").await;
+    assert!(link["data"]["id"].as_i64().unwrap() > 0);
+
+    let dash = ok(app(), authed("GET", "/api/v1/dashboard/support-ticket", &token, None), "dashboard").await;
+    assert_eq!(dash["data"]["total_tickets"], 1);
+    assert_eq!(dash["data"]["faqs"], 1);
+
+    db.cleanup().await;
+}

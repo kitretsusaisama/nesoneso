@@ -1712,3 +1712,10 @@ up = "20261228000960_taskly_rls.up.sql"
 down = "20261228000960_taskly_rls.down.sql"
 mysql_up = "20261228000960_taskly_rls.mysql.up.sql"
 mysql_down = "20261228000960_taskly_rls.mysql.down.sql"
+
+[[migration]]
+name = "20261228000970_support_ticket_rls"
+up = "20261228000970_support_ticket_rls.up.sql"
+down = "20261228000970_support_ticket_rls.down.sql"
+mysql_up = "20261228000970_support_ticket_rls.mysql.up.sql"
+mysql_down = "20261228000970_support_ticket_rls.mysql.down.sql"
