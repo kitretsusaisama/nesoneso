@@ -1,0 +1,14 @@
+[module]
+name = "double-entry"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo DoubleEntry: balance sheets, manual journals and accounting reports"
+
+[capabilities]
+"double-entry.api.read" = { profile = "READ", inputs = [] }
+"double-entry.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

@@ -143,6 +143,8 @@ pub enum FieldKind {
     OptJson,
     Date,
     OptDate,
+    Timestamp,
+    OptTimestamp,
     BoolText,
     OptBoolText,
 }
@@ -204,6 +206,8 @@ enum BindValue {
     NullJson,
     Date(String),
     NullDate,
+    Timestamp(String),
+    NullTimestamp,
 }
 
 fn parse_bool(value: &Value) -> Option<bool> {
@@ -230,6 +234,7 @@ fn parse_field(field: &Field, value: &Value) -> Result<BindValue, String> {
             | OptBool
             | OptJson
             | OptDate
+            | OptTimestamp
             | OptBoolText
     );
     if value.is_null() {
@@ -241,6 +246,7 @@ fn parse_field(field: &Field, value: &Value) -> Result<BindValue, String> {
                 OptBool => BindValue::NullBool,
                 OptJson => BindValue::NullJson,
                 OptDate => BindValue::NullDate,
+                OptTimestamp => BindValue::NullTimestamp,
                 OptBoolText => BindValue::NullText,
                 _ => unreachable!(),
             });
@@ -318,6 +324,16 @@ fn parse_field(field: &Field, value: &Value) -> Result<BindValue, String> {
             }
         }
         Json | OptJson => Ok(BindValue::Json(value.clone())),
+        Timestamp | OptTimestamp => {
+            let Some(s) = value.as_str() else {
+                return Err(format!("{} must be a timestamp string", field.name));
+            };
+            let s = s.trim().to_string();
+            if s.is_empty() && optional {
+                return Ok(BindValue::NullDate);
+            }
+            Ok(BindValue::Timestamp(s))
+        }
         Date | OptDate => {
             let Some(s) = value.as_str() else {
                 return Err(format!("{} must be a YYYY-MM-DD date", field.name));
@@ -382,6 +398,7 @@ fn validate_payload(
                         | FieldKind::Bool
                         | FieldKind::Json
                         | FieldKind::Date
+                        | FieldKind::Timestamp
                         | FieldKind::BoolText
                 ) {
                     errors.insert(field.name.into(), json!(format!("{} is required", field.name)));
@@ -435,6 +452,13 @@ fn push_bind(qb: &mut QueryBuilder<'_, Postgres>, value: &BindValue) {
             qb.push("::date");
         }
         BindValue::NullDate => {
+            qb.push("NULL");
+        }
+        BindValue::Timestamp(s) => {
+            qb.push_bind(s.clone());
+            qb.push("::timestamp");
+        }
+        BindValue::NullTimestamp => {
             qb.push("NULL");
         }
     }

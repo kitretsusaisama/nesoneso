@@ -1,0 +1,14 @@
+[module]
+name = "pos"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Pos: point-of-sale orders, products, barcode and reports"
+
+[capabilities]
+"pos.api.read" = { profile = "READ", inputs = [] }
+"pos.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

@@ -1,0 +1,14 @@
+[module]
+name = "quotation"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Quotation: sales quotations, revisions, approvals and invoice conversion"
+
+[capabilities]
+"quotation.api.read" = { profile = "READ", inputs = [] }
+"quotation.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

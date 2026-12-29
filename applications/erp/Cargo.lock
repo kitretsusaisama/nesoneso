@@ -1421,14 +1421,56 @@ dependencies = [
  "eghil-http",
  "eghil-logging",
  "erp-account",
+ "erp-budget-planner",
+ "erp-contract",
  "erp-core-platform",
+ "erp-double-entry",
+ "erp-form-builder",
+ "erp-goal",
  "erp-landing-page",
+ "erp-performance",
+ "erp-pos",
  "erp-product-service",
+ "erp-quotation",
+ "erp-timesheet",
+ "erp-training",
+ "erp-webhook",
+ "erp-zoom-meeting",
  "serde_json",
  "sqlx",
  "tokio",
  "tower",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "erp-budget-planner"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-contract"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
  "uuid",
 ]
 
@@ -1453,6 +1495,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-double-entry"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-form-builder"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-goal"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "erp-landing-page"
 version = "0.1.0"
 dependencies = [
@@ -1463,6 +1550,36 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "erp-performance"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-pos"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
  "uuid",
 ]
 
@@ -1478,6 +1595,81 @@ dependencies = [
  "serde_json",
  "sqlx",
  "time",
+]
+
+[[package]]
+name = "erp-quotation"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-timesheet"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-training"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-webhook"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-zoom-meeting"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
 ]
 
 [[package]]

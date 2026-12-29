@@ -1,0 +1,14 @@
+[module]
+name = "contract"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Contract: contracts, types, attachments, comments, notes, renewals, signatures and settings"
+
+[capabilities]
+"contract.api.read" = { profile = "READ", inputs = [] }
+"contract.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

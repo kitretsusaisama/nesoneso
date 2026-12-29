@@ -1,0 +1,14 @@
+[module]
+name = "zoom-meeting"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo ZoomMeeting: meetings and settings"
+
+[capabilities]
+"zoom-meeting.api.read" = { profile = "READ", inputs = [] }
+"zoom-meeting.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

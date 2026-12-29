@@ -1,0 +1,14 @@
+[module]
+name = "performance"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Performance: indicators, goal types, employee goals, review cycles and reviews"
+
+[capabilities]
+"performance.api.read" = { profile = "READ", inputs = [] }
+"performance.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

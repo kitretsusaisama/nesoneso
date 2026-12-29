@@ -28,6 +28,18 @@ pub fn router(state: ApiState) -> Router {
     let product_router = erp_product_service::router(state.erp.clone());
     let landing_router = erp_landing_page::router(state.erp.clone());
     let account_router = erp_account::router(state.erp.clone());
+    let goal_router = erp_goal::router(state.erp.clone());
+    let performance_router = erp_performance::router(state.erp.clone());
+    let training_router = erp_training::router(state.erp.clone());
+    let timesheet_router = erp_timesheet::router(state.erp.clone());
+    let zoom_meeting_router = erp_zoom_meeting::router(state.erp.clone());
+    let webhook_router = erp_webhook::router(state.erp.clone());
+    let budget_planner_router = erp_budget_planner::router(state.erp.clone());
+    let contract_router = erp_contract::router(state.erp.clone());
+    let quotation_router = erp_quotation::router(state.erp.clone());
+    let pos_router = erp_pos::router(state.erp.clone());
+    let form_builder_router = erp_form_builder::router(state.erp.clone());
+    let double_entry_router = erp_double_entry::router(state.erp.clone());
     let host = Router::new()
         .route("/healthz", get(eghil_http::healthz))
         .route("/readyz", get(readyz))
@@ -36,6 +48,18 @@ pub fn router(state: ApiState) -> Router {
         .merge(product_router)
         .merge(landing_router)
         .merge(account_router)
+        .merge(goal_router)
+        .merge(performance_router)
+        .merge(training_router)
+        .merge(timesheet_router)
+        .merge(zoom_meeting_router)
+        .merge(webhook_router)
+        .merge(budget_planner_router)
+        .merge(contract_router)
+        .merge(quotation_router)
+        .merge(pos_router)
+        .merge(form_builder_router)
+        .merge(double_entry_router)
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {

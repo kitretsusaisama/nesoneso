@@ -1,0 +1,14 @@
+[module]
+name = "goal"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Goal: categories, goals, milestones, contributions, tracking"
+
+[capabilities]
+"goal.api.read" = { profile = "READ", inputs = [] }
+"goal.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

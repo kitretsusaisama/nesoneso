@@ -1,0 +1,14 @@
+[module]
+name = "webhook"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Webhook: outbound webhook settings and module catalog"
+
+[capabilities]
+"webhook.api.read" = { profile = "READ", inputs = [] }
+"webhook.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
