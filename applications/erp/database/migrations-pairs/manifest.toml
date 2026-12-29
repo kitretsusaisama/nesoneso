@@ -1691,3 +1691,10 @@ up = "20261228000930_operations_rls.up.sql"
 down = "20261228000930_operations_rls.down.sql"
 mysql_up = "20261228000930_operations_rls.mysql.up.sql"
 mysql_down = "20261228000930_operations_rls.mysql.down.sql"
+
+[[migration]]
+name = "20261228000940_hrm_rls"
+up = "20261228000940_hrm_rls.up.sql"
+down = "20261228000940_hrm_rls.down.sql"
+mysql_up = "20261228000940_hrm_rls.mysql.up.sql"
+mysql_down = "20261228000940_hrm_rls.mysql.down.sql"

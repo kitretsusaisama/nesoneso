@@ -84,6 +84,9 @@ pub fn pg(e: sqlx::Error) -> AppError {
             Some("23502") => {
                 return AppError::validation("a required value is missing");
             }
+            Some("23514") => {
+                return AppError::validation("a value violates a database constraint");
+            }
             Some("22P02") | Some("22007") | Some("22008") => {
                 return AppError::validation("a value has an invalid format");
             }

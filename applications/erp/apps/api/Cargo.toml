@@ -19,6 +19,7 @@ erp-goal = { path = "../../modules/goal" }
 erp-performance = { path = "../../modules/performance" }
 erp-training = { path = "../../modules/training" }
 erp-timesheet = { path = "../../modules/timesheet" }
+erp-hrm = { path = "../../modules/hrm" }
 erp-zoom-meeting = { path = "../../modules/zoom-meeting" }
 erp-webhook = { path = "../../modules/webhook" }
 erp-budget-planner = { path = "../../modules/budget-planner" }

@@ -1427,6 +1427,7 @@ dependencies = [
  "erp-double-entry",
  "erp-form-builder",
  "erp-goal",
+ "erp-hrm",
  "erp-landing-page",
  "erp-performance",
  "erp-pos",
@@ -1526,6 +1527,21 @@ dependencies = [
 
 [[package]]
 name = "erp-goal"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-hrm"
 version = "0.1.0"
 dependencies = [
  "axum",
