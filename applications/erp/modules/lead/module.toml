@@ -1,0 +1,14 @@
+[module]
+name = "lead"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Lead: CRM pipelines, leads, deals, tasks, calls, and reports"
+
+[capabilities]
+"lead.api.read" = { profile = "READ", inputs = [] }
+"lead.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
