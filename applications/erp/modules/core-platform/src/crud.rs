@@ -780,6 +780,14 @@ async fn create(
                         values.push((code.column, BindValue::Text(generated)));
                     }
                 }
+                let has_creator_id: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+                     WHERE table_schema = current_schema() AND table_name = $1 AND column_name = 'creator_id')",
+                )
+                .bind(spec_copy.table)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(map_db)?;
                 let mut qb = QueryBuilder::new("INSERT INTO ");
                 qb.push(quote_ident(spec_copy.table));
                 qb.push(" (");
@@ -789,7 +797,11 @@ async fn create(
                     }
                     qb.push(quote_ident(name));
                 }
-                qb.push(", created_by, creator_id, created_at, updated_at) VALUES (");
+                if has_creator_id {
+                    qb.push(", created_by, creator_id, created_at, updated_at) VALUES (");
+                } else {
+                    qb.push(", created_by, created_at, updated_at) VALUES (");
+                }
                 for (i, (_, value)) in values.iter().enumerate() {
                     if i > 0 {
                         qb.push(", ");
@@ -798,8 +810,10 @@ async fn create(
                 }
                 qb.push(", ");
                 qb.push_bind(actor.company_id);
-                qb.push(", ");
-                qb.push_bind(actor.user.id);
+                if has_creator_id {
+                    qb.push(", ");
+                    qb.push_bind(actor.user.id);
+                }
                 qb.push(", now(), now()) RETURNING id");
                 let id: i64 = qb
                     .build_query_scalar()

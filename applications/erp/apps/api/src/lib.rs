@@ -40,6 +40,7 @@ pub fn router(state: ApiState) -> Router {
     let support_ticket_router = erp_support_ticket::router(state.erp.clone());
     let recruitment_router = erp_recruitment::router(state.erp.clone());
     let integrations_router = erp_integrations::router(state.erp.clone());
+    let core_admin_router = erp_core_admin::router(state.erp.clone());
     let budget_planner_router = erp_budget_planner::router(state.erp.clone());
     let contract_router = erp_contract::router(state.erp.clone());
     let quotation_router = erp_quotation::router(state.erp.clone());
@@ -72,6 +73,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(support_ticket_router)
         .merge(recruitment_router)
         .merge(integrations_router)
+        .merge(core_admin_router)
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {

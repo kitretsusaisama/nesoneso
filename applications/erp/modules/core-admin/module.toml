@@ -1,0 +1,14 @@
+[module]
+name = "core-admin"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo core administration: users, roles, settings, billing, orders, helpdesk, media, and messenger"
+
+[capabilities]
+"core-admin.api.read" = { profile = "READ", inputs = [] }
+"core-admin.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

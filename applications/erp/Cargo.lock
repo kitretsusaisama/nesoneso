@@ -1423,6 +1423,7 @@ dependencies = [
  "erp-account",
  "erp-budget-planner",
  "erp-contract",
+ "erp-core-admin",
  "erp-core-platform",
  "erp-double-entry",
  "erp-form-builder",
@@ -1470,6 +1471,22 @@ name = "erp-contract"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-core-admin"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bcrypt",
  "eghil",
  "eghil-http",
  "erp-core-platform",
