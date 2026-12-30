@@ -1,0 +1,15 @@
+[module]
+name = "payments"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo payment gateways: settings, plan checkout initiation, status verification, and plan assignment for 28 gateways"
+
+[capabilities]
+"payments.settings.write" = { profile = "COMMAND", inputs = [] }
+"payments.checkout.write" = { profile = "COMMAND", inputs = [] }
+"payments.status.read" = { profile = "READ", inputs = [] }
+
+[dependencies]
+contracts = []
