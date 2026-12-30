@@ -580,19 +580,657 @@ async fn offer_convert_to_employee(State(state): State<ErpState>, Extension(acto
     Ok(Json(json!(Envelope::ok(data))).into_response())
 }
 
-async fn public_jobs(State(state): State<ErpState>) -> Result<Response, Response> {
-    let err_uri = "/api/v1/recruitment/careers/jobs";
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT row_to_json(t) FROM (SELECT id, title, description, requirements, benefits, location_id, job_type_id, min_salary, max_salary, publish_date, application_deadline, posting_code FROM job_postings WHERE is_published = true ORDER BY id DESC) t")
-        .fetch_all(state.pool.raw()).await.map_err(|e| problem_response(&pg(e), Some(err_uri)))?;
+fn pub_uri_slug(slug: &str, suffix: &str) -> String {
+    format!("/api/v1/recruitment/{slug}/careers{suffix}")
+}
+
+async fn public_company(
+    state: &ErpState,
+    slug: &str,
+) -> Result<(i64, String, eghil_framework::TenantId), Response> {
+    let uri = pub_uri_slug(slug, "");
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, COALESCE(NULLIF(slug, ''), id::text) FROM users WHERE slug = $1 OR id::text = $1 LIMIT 1",
+    )
+    .bind(slug)
+    .fetch_optional(state.pool.raw())
+    .await
+    .map_err(|e| problem_response(&pg(e), Some(&uri)))?;
+    let Some((company_id, user_slug)) = row else {
+        return Err(problem_response(&AppError::not_found("recruitment page"), Some(&uri)));
+    };
+    let tenant = erp_core_platform::tenant::ensure_company_tenant(state.pool.raw(), company_id)
+        .await
+        .map_err(|e| problem_response(&e, Some(&uri)))?;
+    Ok((company_id, user_slug, tenant))
+}
+
+async fn public_jobs(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/jobs");
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT jp.id, jp.title, jp.description, jp.requirements, jp.benefits, jp.location_id, jp.job_type_id, \
+                     jp.min_salary, jp.max_salary, jp.publish_date, jp.application_deadline, jp.posting_code, jp.skills, jp.is_featured, \
+                     jp.job_application, jp.application_url, jt.name AS job_type_name, jl.name AS location_name \
+                     FROM job_postings jp \
+                     LEFT JOIN job_types jt ON jt.id = jp.job_type_id \
+                     LEFT JOIN job_locations jl ON jl.id = jp.location_id \
+                     WHERE jp.is_published = true AND jp.created_by = $1 \
+                     ORDER BY jp.id DESC) t",
+                )
+                .bind(company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
     Ok(Json(json!(Envelope::ok(rows))).into_response())
 }
 
-async fn public_job_show(State(state): State<ErpState>, Path(id): Path<i64>) -> Result<Response, Response> {
-    let err_uri = "/api/v1/recruitment/careers/jobs";
-    let row: Option<Value> = sqlx::query_scalar("SELECT row_to_json(t) FROM (SELECT * FROM job_postings WHERE id = $1 AND is_published = true) t")
-        .bind(id).fetch_optional(state.pool.raw()).await.map_err(|e| problem_response(&pg(e), Some(err_uri)))?;
-    let Some(row) = row else { return Err(problem_response(&AppError::not_found("job posting"), Some(err_uri))); };
+async fn public_job_show(
+    State(state): State<ErpState>,
+    Path((slug, id)): Path<(String, i64)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/jobs");
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT jp.*, jt.name AS job_type_name, jl.name AS location_name \
+                     FROM job_postings jp \
+                     LEFT JOIN job_types jt ON jt.id = jp.job_type_id \
+                     LEFT JOIN job_locations jl ON jl.id = jp.location_id \
+                     WHERE jp.id = $1 AND jp.is_published = true AND jp.created_by = $2) t",
+                )
+                .bind(id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("job posting"), Some(&err_uri)));
+    };
     Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn public_job_apply_info(
+    State(state): State<ErpState>,
+    Path((slug, id)): Path<(String, i64)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/jobs");
+    let data: Option<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let job: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT jp.*, jt.name AS job_type_name, jl.name AS location_name \
+                     FROM job_postings jp \
+                     LEFT JOIN job_types jt ON jt.id = jp.job_type_id \
+                     LEFT JOIN job_locations jl ON jl.id = jp.location_id \
+                     WHERE jp.id = $1 AND jp.is_published = true AND jp.created_by = $2) t",
+                )
+                .bind(id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(job) = job else { return Ok(None); };
+                let ids: Vec<i64> = job
+                    .get("custom_questions")
+                    .and_then(|v| match v {
+                        Value::Array(arr) => Some(arr.iter().filter_map(|x| x.as_i64()).collect()),
+                        Value::String(s) => serde_json::from_str::<Vec<i64>>(s).ok(),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let questions: Vec<Value> = if ids.is_empty() {
+                    Vec::new()
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT row_to_json(t) FROM (SELECT id, question, \"type\", options, is_required, sort_order \
+                         FROM custom_questions WHERE id = ANY($1) AND is_active = true AND created_by = $2 ORDER BY sort_order) t",
+                    )
+                    .bind(&ids)
+                    .bind(company_id)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(pg)?
+                };
+                let tips: Option<String> = sqlx::query_scalar(
+                    "SELECT value FROM recruitment_settings WHERE key = 'application_tips' AND created_by = $1 LIMIT 1",
+                )
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let tips: Value = tips
+                    .and_then(|v| serde_json::from_str(&v).ok())
+                    .unwrap_or_else(|| json!([]));
+                Ok(Some(json!({
+                    "job": job,
+                    "custom_questions": questions,
+                    "application_tips": tips,
+                })))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some(data) = data else {
+        return Err(problem_response(&AppError::not_found("job posting"), Some(&err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn public_job_terms(
+    State(state): State<ErpState>,
+    Path((slug, id)): Path<(String, i64)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/jobs");
+    let row: Option<(Option<String>, Option<bool>)> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                sqlx::query_as(
+                    "SELECT terms_condition, show_terms_condition FROM job_postings \
+                     WHERE id = $1 AND is_published = true AND created_by = $2",
+                )
+                .bind(id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some((terms, show)) = row else {
+        return Err(problem_response(&AppError::not_found("job posting"), Some(&err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({
+        "terms_condition": terms,
+        "show_terms_condition": show.unwrap_or(false),
+    })))).into_response())
+}
+
+fn body_text(body: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        if let Some(v) = body.get(*key) {
+            if let Some(s) = v.as_str() {
+                if !s.trim().is_empty() {
+                    return s.trim().to_string();
+                }
+            } else if !v.is_null() {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn body_opt_text(body: &Value, keys: &[&str]) -> Option<String> {
+    let value = body_text(body, keys);
+    if value.is_empty() { None } else { Some(value) }
+}
+
+async fn public_job_submit_application(
+    State(state): State<ErpState>,
+    Path((slug, id)): Path<(String, i64)>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/jobs");
+    let name = body_text(&body, &["name"]);
+    let first_name = {
+        let from_body = body_text(&body, &["first_name", "firstName"]);
+        if !from_body.is_empty() {
+            from_body
+        } else {
+            name.split_whitespace().next().unwrap_or("").to_string()
+        }
+    };
+    let last_name = {
+        let from_body = body_text(&body, &["last_name", "lastName"]);
+        if !from_body.is_empty() {
+            from_body
+        } else {
+            let mut parts = name.splitn(2, char::is_whitespace);
+            parts.next();
+            parts.next().unwrap_or("").to_string()
+        }
+    };
+    let email = body_text(&body, &["email"]);
+    if first_name.is_empty() || email.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("first_name and email are required"),
+            Some(&err_uri),
+        ));
+    }
+    let phone = body_opt_text(&body, &["phone"]);
+    let dob = body_opt_text(&body, &["dob", "dateOfBirth"]);
+    let address = body_opt_text(&body, &["address"]);
+    let country = body_opt_text(&body, &["country"]);
+    let state_name = body_opt_text(&body, &["state"]);
+    let city = body_opt_text(&body, &["city"]);
+    let zip_code = body_opt_text(&body, &["zip_code", "zipCode"]);
+    let gender = body_opt_text(&body, &["gender"]);
+    let current_company = body_opt_text(&body, &["current_company", "currentCompany"]);
+    let current_position = body_opt_text(&body, &["current_position", "currentPosition"]);
+    let experience_years = body
+        .get("experience_years")
+        .or_else(|| body.get("experienceYears"))
+        .and_then(Value::as_i64);
+    let current_salary = body
+        .get("current_salary")
+        .or_else(|| body.get("currentSalary"))
+        .and_then(Value::as_f64);
+    let expected_salary = body
+        .get("expected_salary")
+        .or_else(|| body.get("expectedSalary"))
+        .and_then(Value::as_f64);
+    let notice_period = body_opt_text(&body, &["notice_period", "noticePeriod"]);
+    let skills = body_opt_text(&body, &["skills"]);
+    let education = body_opt_text(&body, &["education"]);
+    let portfolio_url = body_opt_text(&body, &["portfolio_url", "portfolioUrl"]);
+    let linkedin_url = body_opt_text(&body, &["linkedin_url", "linkedinUrl"]);
+    let profile_path = body_opt_text(&body, &["profile_path", "profilePhoto"]);
+    let resume_path = body_opt_text(&body, &["resume_path", "resume"]);
+    let cover_letter_path = body_opt_text(&body, &["cover_letter_path", "coverLetter"]);
+    let mut custom_answers = serde_json::Map::new();
+    if let Some(obj) = body.as_object() {
+        for (k, v) in obj {
+            if k.starts_with("custom_question_") {
+                custom_answers.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let custom_question = if custom_answers.is_empty() {
+        None
+    } else {
+        Some(Value::Object(custom_answers).to_string())
+    };
+    let tracking_id = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        format!("TRK{:X}", nanos % 0xFFFF_FFFF_FFFF_u128)
+    };
+    let tracking_id_for_row = tracking_id.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let available: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM job_postings WHERE id = $1 AND is_published = true AND created_by = $2",
+                )
+                .bind(id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if available.is_none() {
+                    return Err(AppError::not_found("job posting"));
+                }
+                let source_id: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM candidate_sources WHERE created_by = $1 AND is_active = true AND \"name\" = 'Career Portal' LIMIT 1",
+                )
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let source_id = match source_id {
+                    Some(source_id) => source_id,
+                    None => sqlx::query_scalar(
+                        "INSERT INTO candidate_sources (\"name\", description, is_active, created_by, creator_id, created_at, updated_at) \
+                         VALUES ('Career Portal', 'Applications from career portal', true, $1, $1, now(), now()) RETURNING id",
+                    )
+                    .bind(company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?,
+                };
+                sqlx::query_scalar::<_, Value>(
+                    "INSERT INTO candidates (first_name, last_name, email, phone, dob, address, country, state, city, zip_code, gender, \
+                     current_company, current_position, experience_years, current_salary, expected_salary, notice_period, skills, education, \
+                     portfolio_url, linkedin_url, profile_path, resume_path, cover_letter_path, custom_question, tracking_id, status, \
+                     application_date, job_id, source_id, created_by, creator_id, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14::numeric,$15::numeric,$16::numeric,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'0',CURRENT_DATE,$27,$28,$29,$29,now(),now()) \
+                     RETURNING row_to_json(candidates)",
+                )
+                .bind(&first_name)
+                .bind(&last_name)
+                .bind(&email)
+                .bind(phone.as_deref())
+                .bind(dob.as_deref())
+                .bind(address.as_deref())
+                .bind(country.as_deref())
+                .bind(state_name.as_deref())
+                .bind(city.as_deref())
+                .bind(zip_code.as_deref())
+                .bind(gender.as_deref())
+                .bind(current_company.as_deref())
+                .bind(current_position.as_deref())
+                .bind(experience_years)
+                .bind(current_salary)
+                .bind(expected_salary)
+                .bind(notice_period.as_deref())
+                .bind(skills.as_deref())
+                .bind(education.as_deref())
+                .bind(portfolio_url.as_deref())
+                .bind(linkedin_url.as_deref())
+                .bind(profile_path.as_deref())
+                .bind(resume_path.as_deref())
+                .bind(cover_letter_path.as_deref())
+                .bind(custom_question.as_deref())
+                .bind(&tracking_id_for_row)
+                .bind(id)
+                .bind(source_id)
+                .bind(company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "Application submitted successfully",
+        "tracking_id": tracking_id,
+        "candidate": row,
+    })))).into_response())
+}
+
+async fn public_settings_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+) -> Result<serde_json::Map<String, Value>, AppError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT key, value FROM recruitment_settings WHERE created_by = $1 ORDER BY id",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)?;
+    let mut map = serde_json::Map::new();
+    for (key, value) in rows {
+        let parsed = value
+            .as_deref()
+            .and_then(|v| serde_json::from_str::<Value>(v).ok())
+            .unwrap_or_else(|| json!(value.unwrap_or_default()));
+        map.insert(key, parsed);
+    }
+    Ok(map)
+}
+
+fn public_need_help(settings: &serde_json::Map<String, Value>) -> Value {
+    let desc = settings.get("need_help_description").and_then(Value::as_str);
+    let email = settings.get("need_help_email").and_then(Value::as_str);
+    let phone = settings.get("need_help_phone").and_then(Value::as_str);
+    match (desc, email, phone) {
+        (Some(d), Some(e), Some(p)) => json!({"title": "Need Help?", "description": d, "email": e, "phone": p}),
+        _ => Value::Null,
+    }
+}
+
+async fn public_application_success(
+    State(state): State<ErpState>,
+    Path((slug, tracking_id)): Path<(String, String)>,
+) -> Result<Response, Response> {
+    application_success_data(&state, &slug, Some(tracking_id)).await
+}
+
+async fn public_application_success_bare(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    application_success_data(&state, &slug, None).await
+}
+
+async fn application_success_data(
+    state: &ErpState,
+    slug: &str,
+    tracking_id: Option<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(state, slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/application-success");
+    let has_tracking = tracking_id.is_some();
+    let data: Value = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let candidate: Option<Value> = match tracking_id.as_deref() {
+                    Some(tid) => sqlx::query_scalar(
+                        "SELECT row_to_json(t) FROM (SELECT c.id, c.tracking_id, c.first_name, c.last_name, c.email, c.application_date, j.title AS job_title \
+                         FROM candidates c LEFT JOIN job_postings j ON j.id = c.job_id \
+                         WHERE c.tracking_id = $1 AND c.created_by = $2 LIMIT 1) t",
+                    )
+                    .bind(tid)
+                    .bind(company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?,
+                    None => None,
+                };
+                let settings = public_settings_in(tx, company_id).await?;
+                Ok(json!({
+                    "application_data": candidate,
+                    "error_message": if has_tracking && candidate.is_none() {
+                        Some("Application not found. Please check your tracking ID.")
+                    } else {
+                        None
+                    },
+                    "what_happens_next": settings.get("what_happens_next").cloned().unwrap_or(Value::Null),
+                    "need_help": public_need_help(&settings),
+                }))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn public_tracking_form(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/track");
+    let settings = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move { public_settings_in(tx, company_id).await })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "tracking_faq": settings.get("tracking_faq").cloned().unwrap_or(Value::Null)
+    })))).into_response())
+}
+
+async fn public_tracking_verify(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/track/verify");
+    let tracking_id = body_text(&body, &["tracking_id"]);
+    let email = body_text(&body, &["email"]);
+    if tracking_id.is_empty() || email.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("tracking_id and email are required"),
+            Some(&err_uri),
+        ));
+    }
+    let details: Option<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let found: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM candidates WHERE tracking_id = $1 AND LOWER(email) = LOWER($2) AND created_by = $3 LIMIT 1",
+                )
+                .bind(&tracking_id)
+                .bind(&email)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if found.is_none() {
+                    return Err(AppError::validation(
+                        "No application found with the provided tracking ID and email address. Please check your details and try again.",
+                    ));
+                }
+                tracking_details_in(tx, company_id, &tracking_id).await
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some(details) = details else {
+        return Err(problem_response(&AppError::not_found("application"), Some(&err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(details))).into_response())
+}
+
+async fn public_tracking_details(
+    State(state): State<ErpState>,
+    Path((slug, tracking_id)): Path<(String, String)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/track");
+    let details: Option<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                tracking_details_in(tx, company_id, &tracking_id).await
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some(details) = details else {
+        return Err(problem_response(&AppError::not_found("application"), Some(&err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(details))).into_response())
+}
+
+async fn tracking_details_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+    tracking_id: &str,
+) -> Result<Option<Value>, AppError> {
+    let candidate: Option<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(t) FROM (SELECT c.id, c.tracking_id, c.first_name, c.last_name, c.email, c.phone, c.status, c.application_date, c.job_id, c.created_by, \
+         j.title AS job_title, j.min_salary, j.max_salary, j.location_id, j.job_type_id \
+         FROM candidates c LEFT JOIN job_postings j ON j.id = c.job_id \
+         WHERE c.tracking_id = $1 AND c.created_by = $2 LIMIT 1) t",
+    )
+    .bind(tracking_id)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(pg)?;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let candidate_id = candidate.get("id").and_then(Value::as_i64).unwrap_or_default();
+    let interviews: Vec<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(t) FROM (SELECT * FROM interviews WHERE candidate_id = $1 AND created_by = $2 ORDER BY scheduled_date, scheduled_time) t",
+    )
+    .bind(candidate_id)
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)?;
+    let offer: Option<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(t) FROM (SELECT * FROM offers WHERE candidate_id = $1 AND created_by = $2 ORDER BY id DESC LIMIT 1) t",
+    )
+    .bind(candidate_id)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(pg)?;
+    let settings = public_settings_in(conn, company_id).await?;
+    Ok(Some(json!({
+        "tracking_id": tracking_id,
+        "candidate": candidate,
+        "job_details": json!({
+            "title": candidate.get("job_title"),
+            "salary_from": candidate.get("min_salary"),
+            "salary_to": candidate.get("max_salary"),
+        }),
+        "interviews": interviews,
+        "offer_details": offer,
+        "need_help": public_need_help(&settings),
+    })))
+}
+
+async fn public_offer_respond(
+    State(state): State<ErpState>,
+    Path((slug, offer_id)): Path<(String, i64)>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = public_company(&state, &slug).await?;
+    let err_uri = pub_uri_slug(&user_slug, "/offers/{offer_id}/respond");
+    let status = body_text(&body, &["status"]);
+    if !matches!(status.as_str(), "2" | "4" | "accepted" | "declined") {
+        return Err(problem_response(
+            &AppError::validation("status must be 2 (accepted) or 4 (declined)"),
+            Some(&err_uri),
+        ));
+    }
+    let stored = match status.as_str() {
+        "accepted" => "2",
+        "declined" => "4",
+        other => other,
+    }
+    .to_string();
+    let stored_label = stored.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "UPDATE offers SET status = $1, response_date = now(), updated_at = now() \
+                     WHERE id = $2 AND created_by = $3 RETURNING row_to_json(offers)",
+                )
+                .bind(&stored)
+                .bind(offer_id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri.as_str())))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("offer"), Some(&err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": if stored_label == "2" { "Offer accepted successfully!" } else { "Offer declined successfully." },
+        "offer": row,
+    })))).into_response())
 }
 
 pub fn router(state: ErpState) -> Router {
@@ -625,7 +1263,15 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/recruitment/offers/{id}/convert-to-employee", post(offer_convert_to_employee))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
     let public = Router::new()
-        .route("/api/v1/recruitment/careers/jobs", get(public_jobs))
-        .route("/api/v1/recruitment/careers/jobs/{id}", get(public_job_show));
+        .route("/api/v1/recruitment/{slug}/careers/jobs", get(public_jobs))
+        .route("/api/v1/recruitment/{slug}/careers/jobs/{id}", get(public_job_show))
+        .route("/api/v1/recruitment/{slug}/careers/jobs/{id}/apply", get(public_job_apply_info).post(public_job_submit_application))
+        .route("/api/v1/recruitment/{slug}/careers/jobs/{id}/terms", get(public_job_terms))
+        .route("/api/v1/recruitment/{slug}/careers/application-success", get(public_application_success_bare))
+        .route("/api/v1/recruitment/{slug}/careers/application-success/{tracking_id}", get(public_application_success))
+        .route("/api/v1/recruitment/{slug}/careers/track", get(public_tracking_form))
+        .route("/api/v1/recruitment/{slug}/careers/track/verify", post(public_tracking_verify))
+        .route("/api/v1/recruitment/{slug}/careers/track/{tracking_id}", get(public_tracking_details))
+        .route("/api/v1/recruitment/{slug}/careers/offers/{offer_id}/respond", post(public_offer_respond));
     protected.with_state(state.clone()).merge(public.with_state(state))
 }

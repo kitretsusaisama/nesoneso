@@ -64,6 +64,10 @@ fn authed(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request<
 fn public(method: &str, uri: &str) -> Request<Body> {
     Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()
 }
+fn public_post(uri: &str, body: Value) -> Request<Body> {
+    Request::builder().method("POST").uri(uri).header("content-type", "application/json")
+        .body(Body::from(body.to_string())).unwrap()
+}
 async fn ok(app: Router, req: Request<Body>, label: &str) -> Value {
     let (status, body) = send(app, req).await; assert_eq!(status, StatusCode::OK, "{label}: {body}"); body
 }
@@ -78,6 +82,7 @@ async fn recruitment_package_end_to_end() {
     let app = erp_api::router(erp_api::ApiState::from_erp_state(erp));
     let token = login(&app, "recruit-admin@example.test").await;
     let app = || app.clone();
+    sqlx::query("UPDATE users SET slug = 'acme' WHERE id = $1").bind(admin_id).execute(&db.pool).await.unwrap();
 
     let dash = ok(app(), authed("GET", "/api/v1/dashboard/recruitment", &token, None), "dashboard").await;
     assert_eq!(dash["data"]["job_postings"], 0);
@@ -110,9 +115,29 @@ async fn recruitment_package_end_to_end() {
     let pub_toggle = ok(app(), authed("POST", &format!("/api/v1/recruitment/job-postings/{job_id}/toggle-publish"), &token, None), "toggle publish").await;
     assert_eq!(pub_toggle["data"]["is_published"], true);
     ok(app(), authed("PATCH", &format!("/api/v1/recruitment/job-postings/{job_id}/update-status"), &token, Some(json!({"status": "open"}))), "job status").await;
-    let public_jobs = ok(app(), public("GET", "/api/v1/recruitment/careers/jobs"), "public jobs").await;
+    let public_jobs = ok(app(), public("GET", "/api/v1/recruitment/acme/careers/jobs"), "public jobs").await;
     assert_eq!(public_jobs["data"].as_array().unwrap().len(), 1);
-    ok(app(), public("GET", &format!("/api/v1/recruitment/careers/jobs/{job_id}")), "public job show").await;
+    ok(app(), public("GET", &format!("/api/v1/recruitment/acme/careers/jobs/{job_id}")), "public job show").await;
+    let apply_info = ok(app(), public("GET", &format!("/api/v1/recruitment/acme/careers/jobs/{job_id}/apply")), "public job apply info").await;
+    assert_eq!(apply_info["data"]["job"]["id"], job_id);
+    let terms = ok(app(), public("GET", &format!("/api/v1/recruitment/acme/careers/jobs/{job_id}/terms")), "public job terms").await;
+    assert!(terms["data"].get("terms_condition").is_some());
+    let apply_body = json!({
+        "name": "Grace Hopper", "email": "grace.public@example.test", "phone": "555-0111",
+        "experienceYears": 8, "currentCompany": "Navy", "skills": "Rust, SQL", "custom_question_1": "Immediate"
+    });
+    let applied = ok(app(), public_post(&format!("/api/v1/recruitment/acme/careers/jobs/{job_id}/apply"), apply_body), "public apply").await;
+    let tracking_id = applied["data"]["tracking_id"].as_str().unwrap().to_string();
+    assert!(tracking_id.starts_with("TRK"));
+    assert_eq!(applied["data"]["candidate"]["tracking_id"], tracking_id);
+    let success = ok(app(), public("GET", &format!("/api/v1/recruitment/acme/careers/application-success/{tracking_id}")), "application success").await;
+    assert_eq!(success["data"]["application_data"]["tracking_id"], tracking_id);
+    let verify = ok(app(), public_post("/api/v1/recruitment/acme/careers/track/verify", json!({"tracking_id": tracking_id, "email": "grace.public@example.test"})), "tracking verify").await;
+    assert_eq!(verify["data"]["candidate"]["email"], "grace.public@example.test");
+    let details = ok(app(), public("GET", &format!("/api/v1/recruitment/acme/careers/track/{tracking_id}")), "tracking details").await;
+    assert_eq!(details["data"]["tracking_id"], tracking_id);
+    ok(app(), public("GET", "/api/v1/recruitment/acme/careers/track"), "tracking form").await;
+    ok(app(), public("GET", "/api/v1/recruitment/acme/careers/application-success"), "application success bare").await;
 
     let candidate = ok(app(), authed("POST", "/api/v1/recruitment/candidates", &token, Some(json!({
         "first_name": "Linus", "last_name": "Torvalds", "email": "linus@example.test",
@@ -157,6 +182,9 @@ async fn recruitment_package_end_to_end() {
     ok(app(), authed("POST", &format!("/api/v1/recruitment/offers/{offer_id}/send-email"), &token, None), "offer send email").await;
     let converted = ok(app(), authed("POST", &format!("/api/v1/recruitment/offers/{offer_id}/convert-to-employee"), &token, None), "offer convert").await;
     let emp_id = converted["data"]["employee_id"].as_i64().unwrap();
+    let responded = ok(app(), public_post(&format!("/api/v1/recruitment/acme/careers/offers/{offer_id}/respond"), json!({"status": "2"})), "offer respond").await;
+    assert_eq!(responded["data"]["offer"]["status"], "2");
+    assert_eq!(responded["data"]["success"], true);
     let emp_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM employees WHERE id = $1 AND created_by = $2")
         .bind(emp_id).bind(admin_id).fetch_one(&db.pool).await.unwrap();
     assert_eq!(emp_count, 1);

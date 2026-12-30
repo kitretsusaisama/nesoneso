@@ -56,6 +56,13 @@ fn authed(method: &str, uri: &str, token: &str, body: Option<Value>) -> Request<
 async fn ok(app: Router, req: Request<Body>, label: &str) -> Value {
     let (status, body) = send(app, req).await; assert_eq!(status, StatusCode::OK, "{label}: {body}"); body
 }
+fn public(method: &str, uri: &str) -> Request<Body> {
+    Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()
+}
+fn public_post(uri: &str, body: Value) -> Request<Body> {
+    Request::builder().method("POST").uri(uri).header("content-type", "application/json")
+        .body(Body::from(body.to_string())).unwrap()
+}
 
 #[tokio::test]
 async fn support_ticket_package_end_to_end() {
@@ -108,6 +115,43 @@ async fn support_ticket_package_end_to_end() {
     let dash = ok(app(), authed("GET", "/api/v1/dashboard/support-ticket", &token, None), "dashboard").await;
     assert_eq!(dash["data"]["total_tickets"], 1);
     assert_eq!(dash["data"]["faqs"], 1);
+
+    // Public support portal.
+    sqlx::query("UPDATE users SET slug = 'acme' WHERE id = $1").bind(user_id).execute(&db.pool).await.unwrap();
+    let portal = ok(app(), public("GET", "/api/v1/support-ticket/portal/acme"), "portal index").await;
+    assert_eq!(portal["data"]["categories"].as_array().unwrap().len(), 1);
+    assert_eq!(portal["data"]["faqs"].as_array().unwrap().len(), 1);
+    ok(app(), public("GET", "/api/v1/support-ticket/portal/acme/create"), "portal create form").await;
+    let created = ok(app(), public_post("/api/v1/support-ticket/portal/acme/store", json!({
+        "name": "Katherine Johnson", "email": "katherine@example.test", "category": category_id,
+        "subject": "Orbit calculation", "description": "Need trajectory help",
+        "fields": {"Department": "Engineering"}
+    })), "portal ticket create").await;
+    let ext_ticket_id = created["data"]["ticket"]["ticket_id"].as_str().unwrap().to_string();
+    let db_ticket_id = created["data"]["ticket"]["id"].as_i64().unwrap();
+    assert_eq!(created["data"]["success"], true);
+    let found = ok(app(), public_post("/api/v1/support-ticket/portal/acme/search", json!({
+        "ticket_id": ext_ticket_id, "email": "katherine@example.test"
+    })), "portal search").await;
+    assert_eq!(found["data"]["ticket"]["id"], db_ticket_id);
+    let reply = ok(app(), public_post(&format!("/api/v1/support-ticket/portal/acme/tickets/{db_ticket_id}/reply"), json!({"description": "Any update?"})), "portal reply").await;
+    assert_eq!(reply["data"]["sender"], "customer");
+    let shown = ok(app(), public("GET", &format!("/api/v1/support-ticket/portal/acme/tickets/{ext_ticket_id}")), "portal ticket show").await;
+    assert_eq!(shown["data"]["conversions"].as_array().unwrap().len(), 1);
+    ok(app(), public("GET", "/api/v1/support-ticket/portal/acme/knowledge"), "portal knowledge").await;
+    let article_id = knowledge["data"]["id"].as_i64().unwrap();
+    ok(app(), public("GET", &format!("/api/v1/support-ticket/portal/acme/knowledge/{article_id}")), "portal knowledge article").await;
+    let faqs = ok(app(), public("GET", "/api/v1/support-ticket/portal/acme/faq"), "portal faq").await;
+    assert_eq!(faqs["data"].as_array().unwrap().len(), 1);
+    ok(app(), public("GET", "/api/v1/support-ticket/portal/acme/contact"), "portal contact info").await;
+    let contact_saved = ok(app(), public_post("/api/v1/support-ticket/portal/acme/contact", json!({
+        "first_name": "Dorothy", "last_name": "Vaughan", "email": "dorothy@example.test", "subject": "Hi", "message": "Question"
+    })), "portal contact store").await;
+    assert_eq!(contact_saved["data"]["success"], true);
+    let custom = ok(app(), public("GET", "/api/v1/support-ticket/portal/acme/support-page/privacy"), "portal custom page").await;
+    assert_eq!(custom["data"]["slug"], "privacy");
+    let (not_found_status, _) = send(app(), public("GET", "/api/v1/support-ticket/portal/acme/tickets/DOES-NOT-EXIST")).await;
+    assert_eq!(not_found_status, StatusCode::NOT_FOUND);
 
     db.cleanup().await;
 }

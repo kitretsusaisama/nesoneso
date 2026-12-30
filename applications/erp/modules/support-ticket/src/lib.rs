@@ -5,7 +5,7 @@ use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use eghil_framework::AppError;
+use eghil_framework::{AppError, TenantId};
 use eghil_http::Envelope;
 use serde_json::{json, Value};
 
@@ -355,6 +355,595 @@ async fn delete_reply(State(state): State<ErpState>, Extension(actor): Extension
     .map(|d| Json(json!(Envelope::ok(d))).into_response())
 }
 
+
+fn portal_uri(slug: &str, suffix: &str) -> String {
+    format!("/api/v1/support-ticket/portal/{slug}{suffix}")
+}
+
+async fn portal_company(
+    state: &ErpState,
+    slug: &str,
+) -> Result<(i64, String, TenantId), Response> {
+    let uri = portal_uri(slug, "");
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, COALESCE(NULLIF(slug, ''), id::text) FROM users WHERE slug = $1 OR id::text = $1 LIMIT 1",
+    )
+    .bind(slug)
+    .fetch_optional(state.pool.raw())
+    .await
+    .map_err(|e| problem_response(&pg(e), Some(&uri)))?;
+    let Some((company_id, user_slug)) = row else {
+        return Err(problem_response(&AppError::not_found("support portal"), Some(&uri)));
+    };
+    let tenant = erp_core_platform::tenant::ensure_company_tenant(state.pool.raw(), company_id)
+        .await
+        .map_err(|e| problem_response(&e, Some(&uri)))?;
+    Ok((company_id, user_slug, tenant))
+}
+
+async fn portal_tx<T, F>(state: &ErpState, tenant: TenantId, uri: &str, f: F) -> Result<T, Response>
+where
+    T: Send,
+    F: for<'a, 'b> FnOnce(
+            &'a mut sqlx::Transaction<'b, sqlx::Postgres>,
+        ) -> erp_core_platform::compat_pool::TxnTask<'a, T>
+        + Send,
+{
+    state
+        .pool
+        .with_tenant(tenant, f)
+        .await
+        .map_err(|e| problem_response(&e, Some(uri)))
+}
+
+async fn portal_settings_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+) -> Result<serde_json::Map<String, Value>, AppError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT key, value FROM support_ticket_settings WHERE created_by = $1 ORDER BY key",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)?;
+    let mut map = serde_json::Map::new();
+    for (k, v) in rows {
+        map.insert(k, json!(v.unwrap_or_default()));
+    }
+    Ok(map)
+}
+
+async fn portal_conversions_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+    ticket_id: i64,
+) -> Result<Vec<Value>, AppError> {
+    sqlx::query_scalar(
+        "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_conversions WHERE ticket_id = $1 AND created_by = $2 ORDER BY id) t",
+    )
+    .bind(ticket_id)
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)
+}
+
+async fn portal_index(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "");
+    let data: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let settings = portal_settings_in(tx, company_id).await?;
+            let categories: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM ticket_categories WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let faqs: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_faqs WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let knowledge_categories: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM knowledge_base_categories WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let knowledge: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_knowledge_bases WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let quick_links: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_quick_links WHERE created_by = $1 ORDER BY \"order\", id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let custom_pages: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT slug, title, enable_page_footer FROM support_ticket_custom_pages WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let fields: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM ticket_fields WHERE created_by = $1 ORDER BY \"order\", id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            Ok(json!({
+                "company_id": company_id,
+                "slug": user_slug,
+                "settings": settings,
+                "categories": categories,
+                "faqs": faqs,
+                "knowledge_categories": knowledge_categories,
+                "knowledge": knowledge,
+                "quick_links": quick_links,
+                "custom_pages": custom_pages,
+                "fields": fields,
+            }))
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn portal_create_form(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/create");
+    let data: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let settings = portal_settings_in(tx, company_id).await?;
+            let categories: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM ticket_categories WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let fields: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM ticket_fields WHERE created_by = $1 ORDER BY \"order\", id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            Ok(json!({
+                "categories": categories,
+                "fields": fields,
+                "settings": settings,
+            }))
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+fn portal_text(body: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        if let Some(v) = body.get(*key) {
+            if let Some(s) = v.as_str() {
+                if !s.trim().is_empty() {
+                    return s.trim().to_string();
+                }
+            } else if !v.is_null() {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+async fn portal_ticket_create(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/store");
+    let email = portal_text(&body, &["email"]);
+    let name = portal_text(&body, &["name"]);
+    let subject = portal_text(&body, &["subject"]);
+    let description = portal_text(&body, &["description"]);
+    if email.is_empty() || name.is_empty() || subject.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("name, email, and subject are required"),
+            Some(&uri),
+        ));
+    }
+    let category = body
+        .get("category")
+        .or_else(|| body.get("category_id"))
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let status = {
+        let value = portal_text(&body, &["status"]);
+        if value.is_empty() { "In Progress".to_string() } else { value }
+    };
+    let attachments = match body.get("attachments") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) if !v.is_null() => Some(v.to_string()),
+        _ => Some("[]".to_string()),
+    };
+    let ticket_id = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        format!("{}", nanos / 1_000_000_000)
+    };
+    let fields: Vec<(String, Value)> = body
+        .get("fields")
+        .and_then(Value::as_object)
+        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let ticket_id_row = ticket_id.clone();
+    let ticket: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let ticket: Value = sqlx::query_scalar(
+                "INSERT INTO tickets (ticket_id, name, email, account_type, category, subject, status, description, attachments, creator_id, created_by, created_at, updated_at) \
+                 VALUES ($1,$2,$3,'custom',$4,$5,$6,$7,$8,$9,$9,now(),now()) RETURNING row_to_json(tickets)",
+            )
+            .bind(&ticket_id_row)
+            .bind(&name)
+            .bind(&email)
+            .bind(category)
+            .bind(&subject)
+            .bind(&status)
+            .bind(&description)
+            .bind(&attachments)
+            .bind(company_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let record_id = ticket.get("id").and_then(Value::as_i64).unwrap_or_default();
+            for (field_key, value) in fields {
+                let field_id: Option<i64> = if let Ok(fid) = field_key.parse::<i64>() {
+                    Some(fid)
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT id FROM ticket_fields WHERE created_by = $1 AND \"name\" = $2 LIMIT 1",
+                    )
+                    .bind(company_id)
+                    .bind(&field_key)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?
+                };
+                if let Some(field_id) = field_id {
+                    sqlx::query(
+                        "INSERT INTO ticket_field_values (field_id, record_id, value, created_at, updated_at) VALUES ($1,$2,$3,now(),now())",
+                    )
+                    .bind(field_id)
+                    .bind(record_id)
+                    .bind(value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                }
+            }
+            Ok(ticket)
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "The Ticket has been created successfully",
+        "ticket": ticket,
+        "ticket_link": format!("/api/v1/support-ticket/portal/{}/tickets/{}", user_slug, ticket_id),
+    })))).into_response())
+}
+
+async fn portal_ticket_by_external(
+    State(state): State<ErpState>,
+    Path((slug, ticket_id)): Path<(String, String)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/tickets");
+    let data: Option<Value> = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let ticket: Option<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM tickets WHERE ticket_id = $1 AND created_by = $2 LIMIT 1) t",
+            )
+            .bind(&ticket_id)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let Some(ticket) = ticket else { return Ok(None); };
+            let id = ticket.get("id").and_then(Value::as_i64).unwrap_or_default();
+            let conversions = portal_conversions_in(tx, company_id, id).await?;
+            Ok(Some(json!({"ticket": ticket, "conversions": conversions})))
+        })
+    })
+    .await?;
+    let Some(data) = data else {
+        return Err(problem_response(&AppError::not_found("ticket"), Some(&uri)));
+    };
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn portal_search(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/search");
+    let ticket_id = portal_text(&body, &["ticket_id"]);
+    let email = portal_text(&body, &["email"]);
+    if ticket_id.is_empty() || email.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("Please provide both ticket ID and email."),
+            Some(&uri),
+        ));
+    }
+    let ticket_id_link = ticket_id.clone();
+    let data: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let ticket: Option<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM tickets WHERE ticket_id = $1 AND LOWER(email) = LOWER($2) AND created_by = $3 LIMIT 1) t",
+            )
+            .bind(&ticket_id)
+            .bind(&email)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let Some(ticket) = ticket else {
+                return Err(AppError::validation("Ticket not found."));
+            };
+            let id = ticket.get("id").and_then(Value::as_i64).unwrap_or_default();
+            let conversions = portal_conversions_in(tx, company_id, id).await?;
+            Ok(json!({
+                "ticket": ticket,
+                "conversions": conversions,
+                "ticket_link": format!("/api/v1/support-ticket/portal/{}/tickets/{}", user_slug, ticket_id_link),
+            }))
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn portal_search_form(State(_state): State<ErpState>, Path(slug): Path<String>) -> Result<Response, Response> {
+    Ok(Json(json!(Envelope::ok(json!({"slug": slug, "search_enabled": true})))).into_response())
+}
+
+async fn portal_knowledge(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/knowledge");
+    let data: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let categories: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM knowledge_base_categories WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            let articles: Vec<Value> = sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_knowledge_bases WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)?;
+            Ok(json!({"categories": categories, "articles": articles}))
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn portal_knowledge_article(
+    State(state): State<ErpState>,
+    Path((slug, id)): Path<(String, i64)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/knowledge");
+    let row: Option<Value> = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_knowledge_bases WHERE id = $1 AND created_by = $2) t",
+            )
+            .bind(id)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    })
+    .await?;
+    match row {
+        Some(row) => Ok(Json(json!(Envelope::ok(row))).into_response()),
+        None => Err(problem_response(&AppError::not_found("knowledge article"), Some(&uri))),
+    }
+}
+
+async fn portal_faq(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/faq");
+    let rows: Vec<Value> = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_faqs WHERE created_by = $1 ORDER BY id) t",
+            )
+            .bind(company_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn portal_contact_info(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/contact");
+    let settings = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move { portal_settings_in(tx, company_id).await })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(json!({"settings": settings})))).into_response())
+}
+
+async fn portal_contact_page(
+    State(state): State<ErpState>,
+    Path((slug, pageslug)): Path<(String, String)>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/support-page");
+    let row: Option<Value> = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_custom_pages WHERE slug = $1 AND created_by = $2 LIMIT 1) t",
+            )
+            .bind(&pageslug)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    })
+    .await?;
+    match row {
+        Some(row) => Ok(Json(json!(Envelope::ok(row))).into_response()),
+        None => Err(problem_response(&AppError::not_found("page"), Some(&uri))),
+    }
+}
+
+async fn portal_contact_store(
+    State(state): State<ErpState>,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/contact");
+    let first_name = portal_text(&body, &["first_name", "firstName"]);
+    let last_name = portal_text(&body, &["last_name", "lastName"]);
+    let email = portal_text(&body, &["email"]);
+    let subject = portal_text(&body, &["subject"]);
+    let message = portal_text(&body, &["message", "description"]);
+    if first_name.is_empty() || email.is_empty() || message.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("first_name, email, and message are required"),
+            Some(&uri),
+        ));
+    }
+    let name = portal_text(&body, &["name"]);
+    let display_name = if name.is_empty() {
+        format!("{first_name} {last_name}").trim().to_string()
+    } else {
+        name
+    };
+    let row: Value = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "INSERT INTO support_contacts (first_name, last_name, email, subject, message, name, creator_id, created_by, created_at, updated_at) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,now(),now()) RETURNING row_to_json(support_contacts)",
+            )
+            .bind(&first_name)
+            .bind(&last_name)
+            .bind(&email)
+            .bind(&subject)
+            .bind(&message)
+            .bind(&display_name)
+            .bind(company_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    })
+    .await?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "contact": row})))).into_response())
+}
+
+async fn portal_ticket_reply(
+    State(state): State<ErpState>,
+    Path((slug, ticket_id)): Path<(String, i64)>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let (company_id, user_slug, tenant) = portal_company(&state, &slug).await?;
+    let uri = portal_uri(&user_slug, "/reply");
+    let description = portal_text(&body, &["description", "message", "body"]);
+    if description.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("description is required"),
+            Some(&uri),
+        ));
+    }
+    let sender = {
+        let value = portal_text(&body, &["sender"]);
+        if value.is_empty() { "customer".to_string() } else { value }
+    };
+    let attachments = match body.get("attachments") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) if !v.is_null() => Some(v.to_string()),
+        _ => None,
+    };
+    let row: Option<Value> = portal_tx(&state, tenant, &uri, move |tx| {
+        Box::pin(async move {
+            let exists: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM tickets WHERE id = $1 AND created_by = $2")
+                    .bind(ticket_id)
+                    .bind(company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            sqlx::query_scalar(
+                "INSERT INTO support_ticket_conversions (ticket_id, sender, description, attachments, creator_id, created_by, created_at, updated_at) \
+                 VALUES ($1,$2,$3,$4,$5,$5,now(),now()) RETURNING row_to_json(support_ticket_conversions)",
+            )
+            .bind(ticket_id)
+            .bind(&sender)
+            .bind(&description)
+            .bind(&attachments)
+            .bind(company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    })
+    .await?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("ticket"), Some(&uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&SUPPORT_TICKET_SETTINGS))
@@ -376,5 +965,30 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}", put(update_reply).delete(delete_reply))
         .route("/api/v1/support-ticket/settings/store", post(update_settings))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
-    protected.with_state(state)
+    let public = Router::new()
+        .route("/api/v1/support-ticket/portal/{slug}", get(portal_index))
+        .route("/api/v1/support-ticket/portal/{slug}/create", get(portal_create_form))
+        .route("/api/v1/support-ticket/portal/{slug}/store", post(portal_ticket_create))
+        .route("/api/v1/support-ticket/portal/{slug}/search", get(portal_search_form).post(portal_search))
+        .route("/api/v1/support-ticket/portal/{slug}/tickets/{ticket_id}", get(portal_ticket_by_external))
+        .route("/api/v1/support-ticket/portal/{slug}/tickets/{id}/reply", post(portal_ticket_reply))
+        .route("/api/v1/support-ticket/portal/{slug}/tickets/{id}/send-conversion", post(portal_ticket_reply))
+        .route("/api/v1/support-ticket/portal/{slug}/tickets/{id}/send-email", post(portal_ticket_reply))
+        .route("/api/v1/support-ticket/portal/{slug}/tickets/{id}/reply-email", post(portal_ticket_reply))
+        .route("/api/v1/support-ticket/portal/{slug}/knowledge", get(portal_knowledge))
+        .route("/api/v1/support-ticket/portal/{slug}/knowledge/{id}", get(portal_knowledge_article))
+        .route("/api/v1/support-ticket/portal/{slug}/faq", get(portal_faq))
+        .route("/api/v1/support-ticket/portal/{slug}/contact", get(portal_contact_info).post(portal_contact_store))
+        .route("/api/v1/support-ticket/portal/{slug}/privacy-policy", get(portal_privacy_policy))
+        .route("/api/v1/support-ticket/portal/{slug}/terms-conditions", get(portal_terms_conditions))
+        .route("/api/v1/support-ticket/portal/{slug}/support-page/{pageslug}", get(portal_contact_page));
+    protected.with_state(state.clone()).merge(public.with_state(state))
+}
+
+async fn portal_privacy_policy(State(state): State<ErpState>, Path(slug): Path<String>) -> Result<Response, Response> {
+    portal_contact_page(State(state), Path((slug, "privacy-policy".to_string()))).await
+}
+
+async fn portal_terms_conditions(State(state): State<ErpState>, Path(slug): Path<String>) -> Result<Response, Response> {
+    portal_contact_page(State(state), Path((slug, "terms-conditions".to_string()))).await
 }
