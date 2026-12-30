@@ -164,6 +164,40 @@ async fn support_ticket_package_end_to_end() {
     assert!(!search["data"].is_null());
     let custom_fields = ok(app(), authed("POST", "/api/v1/custom-fields", &token, Some(json!({"fields": []}))), "custom fields").await;
     assert_eq!(custom_fields["data"]["success"], true);
+    // Mobile staff API.
+    let mobile_home = ok(app(), authed("GET", "/api/v1/support-ticket/home", &token, None), "mobile home").await;
+    assert_eq!(mobile_home["data"]["total_tickets"], 1);
+    let request_data = ok(app(), authed("GET", "/api/v1/support-ticket/get-request-data", &token, None), "mobile request data").await;
+    assert_eq!(request_data["data"]["ticket_categories"].as_array().unwrap().len(), 1);
+    let mobile_tickets = ok(app(), authed("GET", "/api/v1/support-ticket/tickets", &token, None), "mobile tickets").await;
+    assert!(mobile_tickets["data"].as_array().unwrap().iter().any(|t| t["ticket_id"] == "TKT-1001"));
+    let mobile_created = ok(app(), authed("POST", "/api/v1/support-ticket/ticket/store", &token, Some(json!({
+        "name": "Mobile User", "email": "mobile@example.test", "category": category_id,
+        "subject": "Mobile ticket", "description": "Created from mobile"
+    }))), "mobile ticket store").await;
+    let mobile_ticket_id = mobile_created["data"]["ticket"]["id"].as_i64().unwrap();
+    let mobile_updated = ok(app(), authed("POST", &format!("/api/v1/support-ticket/ticket/update/{mobile_ticket_id}"), &token, Some(json!({"subject": "Updated mobile ticket", "status": "Closed"}))), "mobile ticket update").await;
+    assert_eq!(mobile_updated["data"]["ticket"]["subject"], "Updated mobile ticket");
+    let mobile_note = ok(app(), authed("POST", &format!("/api/v1/support-ticket/ticket/note/store/{mobile_ticket_id}"), &token, Some(json!({"note": "Mobile note"}))), "mobile ticket note").await;
+    assert_eq!(mobile_note["data"]["note"], "Mobile note");
+    let mobile_reply = ok(app(), authed("POST", &format!("/api/v1/support-ticket/ticket/add-reply/{mobile_ticket_id}"), &token, Some(json!({"description": "Mobile reply"}))), "mobile ticket reply").await;
+    assert_eq!(mobile_reply["data"]["success"], true);
+    let mobile_deleted = ok(app(), authed("POST", &format!("/api/v1/support-ticket/ticket/delete/{mobile_ticket_id}"), &token, None), "mobile ticket delete").await;
+    assert_eq!(mobile_deleted["data"]["success"], true);
+    let knowledges = ok(app(), authed("GET", "/api/v1/support-ticket/knowledges", &token, None), "mobile knowledges").await;
+    assert_eq!(knowledges["data"].as_array().unwrap().len(), 1);
+    let kb_created = ok(app(), authed("POST", "/api/v1/support-ticket/knowledge/store", &token, Some(json!({"category": "Mobile", "title": "Mobile KB", "description": "Help"}))), "mobile knowledge store").await;
+    let kb_id = kb_created["data"]["knowledge"]["id"].as_i64().unwrap();
+    let kb_updated = ok(app(), authed("POST", &format!("/api/v1/support-ticket/knowledge/update/{kb_id}"), &token, Some(json!({"title": "Updated KB"}))), "mobile knowledge update").await;
+    assert_eq!(kb_updated["data"]["knowledge"]["title"], "Updated KB");
+    ok(app(), authed("POST", &format!("/api/v1/support-ticket/knowledge/delete/{kb_id}"), &token, None), "mobile knowledge delete").await;
+    let faqs = ok(app(), authed("GET", "/api/v1/support-ticket/faqs", &token, None), "mobile faqs").await;
+    assert_eq!(faqs["data"].as_array().unwrap().len(), 1);
+    let faq_created = ok(app(), authed("POST", "/api/v1/support-ticket/faqs/store", &token, Some(json!({"title": "Mobile FAQ", "description": "Answer"}))), "mobile faq store").await;
+    let faq_id = faq_created["data"]["faq"]["id"].as_i64().unwrap();
+    let faq_updated = ok(app(), authed("POST", &format!("/api/v1/support-ticket/faq/update/{faq_id}"), &token, Some(json!({"title": "Updated FAQ"}))), "mobile faq update").await;
+    assert_eq!(faq_updated["data"]["faq"]["title"], "Updated FAQ");
+    ok(app(), authed("POST", &format!("/api/v1/support-ticket/faq/delete/{faq_id}"), &token, None), "mobile faq delete").await;
 
     // Public support portal.
     sqlx::query("UPDATE users SET slug = 'acme' WHERE id = $1").bind(user_id).execute(&db.pool).await.unwrap();

@@ -1473,6 +1473,646 @@ async fn support_custom_fields_noop(
     })))).into_response())
 }
 
+async fn support_mobile_request_data(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/get-request-data";
+    require(&state, &actor, "manage-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let categories: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name FROM ticket_categories WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let users: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, email, \"type\" FROM users WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let knowledge_categories: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, title FROM knowledge_base_categories WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let staff: Vec<&Value> = users.iter().filter(|u| u["type"] == "staff").collect();
+                let clients: Vec<&Value> = users.iter().filter(|u| u["type"] == "client").collect();
+                let vendors: Vec<&Value> = users.iter().filter(|u| u["type"] == "vendor").collect();
+                Ok(json!({
+                    "ticket_categories": categories,
+                    "staff": staff,
+                    "clients": clients,
+                    "vendors": vendors,
+                    "knowledges_categories": knowledge_categories,
+                }))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn support_mobile_tickets(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/tickets";
+    require(&state, &actor, "manage-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT tk.*, tc.name AS category_name, tc.color \
+                     FROM tickets tk LEFT JOIN ticket_categories tc ON tc.id = tk.category \
+                     WHERE tk.created_by = $1 ORDER BY tk.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn support_mobile_ticket_store(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/ticket/store";
+    require_any(
+        &state,
+        &actor,
+        &["create-support-tickets", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let subject = {
+        let v = text("subject");
+        if v.is_empty() {
+            return Err(problem_response(
+                &AppError::validation("subject is required"),
+                Some(err_uri),
+            ));
+        }
+        v
+    };
+    let description = text("description");
+    let email = text("email");
+    let user_id = body.get("user_id").and_then(Value::as_i64);
+    let name = text("name");
+    let category = body.get("category").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let status = {
+        let v = text("status");
+        if v.is_empty() { "In Progress".to_string() } else { v }
+    };
+    let account_type = {
+        let v = text("account_type");
+        if v.is_empty() { "custom".to_string() } else { v }
+    };
+    let attachments = match body.get("attachments") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) if !v.is_null() => Some(v.to_string()),
+        _ => Some("[]".to_string()),
+    };
+    let ticket_id = body
+        .get("ticket_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            format!("{}", nanos / 1_000_000_000)
+        });
+    let actor = actor.clone();
+    let ticket: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let (resolved_name, resolved_email) = if let Some(user_id) = user_id {
+                    let user: Option<(String, String)> = sqlx::query_as(
+                        "SELECT name, email FROM users WHERE id = $1 AND created_by = $2",
+                    )
+                    .bind(user_id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    let Some((uname, uemail)) = user else {
+                        return Err(AppError::not_found("user"));
+                    };
+                    (
+                        if name.is_empty() { uname } else { name },
+                        if email.is_empty() { uemail } else { email },
+                    )
+                } else {
+                    if name.is_empty() {
+                        return Err(AppError::validation("name is required"));
+                    }
+                    (name, email)
+                };
+                sqlx::query_scalar(
+                    "INSERT INTO tickets (ticket_id, name, email, user_id, account_type, category, subject, status, description, attachments, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,now(),now()) RETURNING row_to_json(tickets)",
+                )
+                .bind(&ticket_id)
+                .bind(&resolved_name)
+                .bind(&resolved_email)
+                .bind(user_id)
+                .bind(&account_type)
+                .bind(category)
+                .bind(&subject)
+                .bind(&status)
+                .bind(&description)
+                .bind(&attachments)
+                .bind(actor.user.id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "ticket": ticket})))).into_response())
+}
+
+async fn support_mobile_ticket_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/ticket/update/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["edit-support-tickets", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let opt_text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
+    let name = opt_text("name");
+    let email = opt_text("email");
+    let subject = opt_text("subject");
+    let description = opt_text("description");
+    let status = opt_text("status");
+    let account_type = opt_text("account_type");
+    let attachments = body.get("attachments").map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    let category = body.get("category").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let user_id = body.get("user_id").and_then(Value::as_i64);
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let row: Option<Value> = sqlx::query_scalar(
+                    "UPDATE tickets SET name = COALESCE($1, name), email = COALESCE($2, email), \
+                     subject = COALESCE($3, subject), description = COALESCE($4, description), \
+                     status = COALESCE($5, status), account_type = COALESCE($6, account_type), \
+                     attachments = COALESCE($7, attachments), category = COALESCE($8, category), \
+                     user_id = COALESCE($9, user_id), updated_at = now() \
+                     WHERE id = $10 AND created_by = $11 RETURNING row_to_json(tickets)",
+                )
+                .bind(name)
+                .bind(email)
+                .bind(subject)
+                .bind(description)
+                .bind(status)
+                .bind(account_type)
+                .bind(attachments)
+                .bind(category)
+                .bind(user_id)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                row.ok_or_else(|| AppError::not_found("ticket"))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "ticket": row})))).into_response())
+}
+
+async fn support_mobile_ticket_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/ticket/delete/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["delete-support-tickets", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "DELETE FROM tickets WHERE id = $1 AND created_by = $2 RETURNING id",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("ticket"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "message": "Ticket deleted successfully"})))).into_response())
+}
+
+async fn support_mobile_note_store(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    store_note(State(state), Extension(actor), Path(id), Json(body)).await
+}
+
+async fn support_mobile_add_reply(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/ticket/add-reply/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["edit-support-tickets", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let sender = {
+        let v = body.get("sender").and_then(Value::as_str).unwrap_or("");
+        if v.is_empty() { "customer".to_string() } else { v.to_string() }
+    };
+    let description = body
+        .get("description")
+        .and_then(Value::as_str)
+        .ok_or_else(|| problem_response(&AppError::validation("description is required"), Some(err_uri)))?
+        .to_string();
+    let attachments = body.get("attachments").map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> =
+                    sqlx::query_scalar("SELECT id FROM tickets WHERE id = $1 AND created_by = $2")
+                        .bind(id)
+                        .bind(actor.company_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                sqlx::query_scalar(
+                    "INSERT INTO support_ticket_conversions (ticket_id, sender, description, attachments, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,$5,$6,now(),now()) RETURNING row_to_json(support_ticket_conversions)",
+                )
+                .bind(id)
+                .bind(&sender)
+                .bind(&description)
+                .bind(&attachments)
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("ticket"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "id": row.get("id"), "reply": row})))).into_response())
+}
+
+async fn support_mobile_knowledges(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/knowledges";
+    require_any(
+        &state,
+        &actor,
+        &["manage-knowledge-base", "create-knowledge-base", "edit-knowledge-base", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_knowledge_bases WHERE created_by = $1 ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn support_mobile_knowledge_store(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/knowledge/store";
+    require_any(
+        &state,
+        &actor,
+        &["create-knowledge-base", "manage-knowledge-base"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let category = body.get("category").and_then(|v| match v {
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    });
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let description = body.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+    if title.is_empty() {
+        return Err(problem_response(&AppError::validation("title is required"), Some(err_uri)));
+    }
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "INSERT INTO support_ticket_knowledge_bases (category, title, description, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,$5,now(),now()) RETURNING row_to_json(support_ticket_knowledge_bases)",
+                )
+                .bind(category)
+                .bind(&title)
+                .bind(&description)
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "knowledge": row})))).into_response())
+}
+
+async fn support_mobile_knowledge_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/knowledge/update/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["edit-knowledge-base", "manage-knowledge-base"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let category = body.get("category").map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    let title = body.get("title").and_then(Value::as_str).map(str::to_string);
+    let description = body.get("description").and_then(Value::as_str).map(str::to_string);
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "UPDATE support_ticket_knowledge_bases SET category = COALESCE($1, category), \
+                     title = COALESCE($2, title), description = COALESCE($3, description), updated_at = now() \
+                     WHERE id = $4 AND created_by = $5 RETURNING row_to_json(support_ticket_knowledge_bases)",
+                )
+                .bind(category)
+                .bind(title)
+                .bind(description)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("knowledge base"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "knowledge": row})))).into_response())
+}
+
+async fn support_mobile_knowledge_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/knowledge/delete/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["delete-knowledge-base", "manage-knowledge-base"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "DELETE FROM support_ticket_knowledge_bases WHERE id = $1 AND created_by = $2 RETURNING id",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("knowledge base"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true})))).into_response())
+}
+
+async fn support_mobile_faqs(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/faqs";
+    require_any(&state, &actor, &["manage-faq", "create-faq", "edit-faq", "manage-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_faqs WHERE created_by = $1 ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn support_mobile_faq_store(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/faqs/store";
+    require_any(&state, &actor, &["create-faq", "manage-faq"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let description = body.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+    if title.is_empty() {
+        return Err(problem_response(&AppError::validation("title is required"), Some(err_uri)));
+    }
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "INSERT INTO support_ticket_faqs (title, description, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,now(),now()) RETURNING row_to_json(support_ticket_faqs)",
+                )
+                .bind(&title)
+                .bind(&description)
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "faq": row})))).into_response())
+}
+
+async fn support_mobile_faq_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/faq/update/{id}";
+    require_any(&state, &actor, &["edit-faq", "manage-faq"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let title = body.get("title").and_then(Value::as_str).map(str::to_string);
+    let description = body.get("description").and_then(Value::as_str).map(str::to_string);
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "UPDATE support_ticket_faqs SET title = COALESCE($1, title), \
+                     description = COALESCE($2, description), updated_at = now() \
+                     WHERE id = $3 AND created_by = $4 RETURNING row_to_json(support_ticket_faqs)",
+                )
+                .bind(title)
+                .bind(description)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("faq"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "faq": row})))).into_response())
+}
+
+async fn support_mobile_faq_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/faq/delete/{id}";
+    require_any(&state, &actor, &["delete-faq", "manage-faq"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "DELETE FROM support_ticket_faqs WHERE id = $1 AND created_by = $2 RETURNING id",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("faq"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true})))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&SUPPORT_TICKET_SETTINGS))
@@ -1511,6 +2151,22 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/support-tickets/list/search", get(support_search_default))
         .route("/api/v1/support-tickets/list/search/{status}", get(support_search_status))
         .route("/api/v1/custom-fields", post(support_custom_fields_noop))
+        .route("/api/v1/support-ticket/home", get(dashboard))
+        .route("/api/v1/support-ticket/get-request-data", get(support_mobile_request_data))
+        .route("/api/v1/support-ticket/tickets", get(support_mobile_tickets))
+        .route("/api/v1/support-ticket/ticket/store", post(support_mobile_ticket_store))
+        .route("/api/v1/support-ticket/ticket/update/{id}", post(support_mobile_ticket_update))
+        .route("/api/v1/support-ticket/ticket/delete/{id}", post(support_mobile_ticket_delete))
+        .route("/api/v1/support-ticket/ticket/note/store/{id}", post(support_mobile_note_store))
+        .route("/api/v1/support-ticket/ticket/add-reply/{id}", post(support_mobile_add_reply))
+        .route("/api/v1/support-ticket/knowledges", get(support_mobile_knowledges))
+        .route("/api/v1/support-ticket/knowledge/store", post(support_mobile_knowledge_store))
+        .route("/api/v1/support-ticket/knowledge/update/{id}", post(support_mobile_knowledge_update))
+        .route("/api/v1/support-ticket/knowledge/delete/{id}", post(support_mobile_knowledge_delete))
+        .route("/api/v1/support-ticket/faqs", get(support_mobile_faqs))
+        .route("/api/v1/support-ticket/faqs/store", post(support_mobile_faq_store))
+        .route("/api/v1/support-ticket/faq/update/{id}", post(support_mobile_faq_update))
+        .route("/api/v1/support-ticket/faq/delete/{id}", post(support_mobile_faq_delete))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
     let public = Router::new()
         .route("/api/v1/support-ticket/portal/{slug}", get(portal_index))
