@@ -909,6 +909,20 @@ async fn account_masters_ledger_payments_reports_and_tenant_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, bank_list) = send(
+        app(),
+        authed("GET", "/api/v1/account/bank-accounts/api/list", &admin_token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{bank_list}");
+    assert!(bank_list["data"].is_array());
+    let (status, report_index) = send(
+        app(),
+        authed("GET", "/api/v1/account/reports", &admin_token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report_index}");
+    assert_eq!(report_index["data"]["reports"].as_array().unwrap().len(), 5);
 
     // Other tenant cannot access vendor by id.
     let (status, _) = send(

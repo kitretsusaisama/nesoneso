@@ -801,9 +801,56 @@ async fn fetch_party_rows(
         .map_err(pg)
 }
 
+
+async fn account_bank_accounts_api_list(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/account/bank-accounts/api/list";
+    require(&state, &actor, "manage-bank-accounts")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM bank_accounts WHERE created_by = $1 ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn account_reports_index(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/account/reports";
+    require(&state, &actor, "manage-account-reports")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "reports": [
+            {"slug": "invoice-aging", "name": "Invoice Aging"},
+            {"slug": "bill-aging", "name": "Bill Aging"},
+            {"slug": "tax-summary", "name": "Tax Summary"},
+            {"slug": "customer-balance", "name": "Customer Balance"},
+            {"slug": "vendor-balance", "name": "Vendor Balance"}
+        ]
+    })))).into_response())
+}
+
 pub fn routes() -> Router<ErpState> {
     Router::new()
         .route("/api/v1/account/dashboard", get(dashboard))
+        .route("/api/v1/account/bank-accounts/api/list", get(account_bank_accounts_api_list))
+        .route("/api/v1/account/reports", get(account_reports_index))
         .route(
             "/api/v1/account/reports/invoice-aging",
             get(invoice_aging),
