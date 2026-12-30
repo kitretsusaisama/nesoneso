@@ -1,0 +1,14 @@
+[module]
+name = "inventory"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Inventory: warehouses, transfers, purchase/sales invoices, returns, and sales proposals"
+
+[capabilities]
+"inventory.api.read" = { profile = "READ", inputs = [] }
+"inventory.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []

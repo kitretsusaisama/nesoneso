@@ -1430,6 +1430,7 @@ dependencies = [
  "erp-goal",
  "erp-hrm",
  "erp-integrations",
+ "erp-inventory",
  "erp-landing-page",
  "erp-lead",
  "erp-performance",
@@ -1586,6 +1587,21 @@ dependencies = [
  "eghil-http",
  "erp-core-platform",
  "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-inventory"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
  "serde",
  "serde_json",
  "sqlx",

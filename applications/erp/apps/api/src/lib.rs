@@ -47,6 +47,7 @@ pub fn router(state: ApiState) -> Router {
     let pos_router = erp_pos::router(state.erp.clone());
     let form_builder_router = erp_form_builder::router(state.erp.clone());
     let double_entry_router = erp_double_entry::router(state.erp.clone());
+    let inventory_router = erp_inventory::router(state.erp.clone());
     let host = Router::new()
         .route("/healthz", get(eghil_http::healthz))
         .route("/readyz", get(readyz))
@@ -74,6 +75,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(recruitment_router)
         .merge(integrations_router)
         .merge(core_admin_router)
+        .merge(inventory_router)
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {

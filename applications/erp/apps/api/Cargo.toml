@@ -34,6 +34,7 @@ erp-quotation = { path = "../../modules/quotation" }
 erp-pos = { path = "../../modules/pos" }
 erp-form-builder = { path = "../../modules/form-builder" }
 erp-double-entry = { path = "../../modules/double-entry" }
+erp-inventory = { path = "../../modules/inventory" }
 axum = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }

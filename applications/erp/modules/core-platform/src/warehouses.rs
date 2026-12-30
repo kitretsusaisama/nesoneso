@@ -1,4 +1,4 @@
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -84,10 +84,15 @@ impl CreateWarehouse {
 }
 
 pub fn routes() -> Router<ErpState> {
-    Router::new().route(
-        "/api/v1/warehouses",
-        get(list_warehouses).post(create_warehouse),
-    )
+    Router::new()
+        .route(
+            "/api/v1/warehouses",
+            get(list_warehouses).post(create_warehouse),
+        )
+        .route(
+            "/api/v1/warehouses/{id}",
+            get(show_warehouse).put(update_warehouse).delete(delete_warehouse),
+        )
 }
 
 fn require_capability(
@@ -301,4 +306,158 @@ async fn create_warehouse(
         .map_err(|err| problem_response(&err, Some("/api/v1/warehouses")))?;
     let status = StatusCode::from_u16(outcome.status as u16).unwrap_or(StatusCode::OK);
     Ok((status, Json(outcome.body)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateWarehouse {
+    pub name: Option<String>,
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub zip_code: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub is_active: Option<bool>,
+}
+
+async fn show_warehouse(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let uri = "/api/v1/warehouses/{id}";
+    if let Err(err) = require_capability(&state, &actor, "warehouses.read") {
+        return Err(problem_response(&err, Some(uri)));
+    }
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT to_jsonb(t) FROM warehouses t WHERE id = $1 AND created_by = $2")
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|err| problem_response(&err, Some(uri)))?;
+    match row {
+        Some(row) => Ok(Json(json!(Envelope::ok(row))).into_response()),
+        None => Err(problem_response(&AppError::not_found("warehouse"), Some(uri))),
+    }
+}
+
+async fn update_warehouse(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(input): Json<UpdateWarehouse>,
+) -> Result<Response, Response> {
+    let uri = "/api/v1/warehouses/{id}";
+    if let Err(err) = require_capability(&state, &actor, "warehouses.update") {
+        return Err(problem_response(&err, Some(uri)));
+    }
+    let actor = actor.clone();
+    let row = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let existing: Option<Warehouse> = sqlx::query_as(
+                    "SELECT id, name, address, city, zip_code, phone, email, is_active, creator_id, created_by \
+                     FROM warehouses WHERE id = $1 AND created_by = $2 FOR UPDATE",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(existing) = existing else {
+                    return Err(AppError::not_found("warehouse"));
+                };
+                let merged = CreateWarehouse {
+                    name: input.name.unwrap_or(existing.name),
+                    address: input.address.unwrap_or(existing.address),
+                    city: input.city.unwrap_or(existing.city),
+                    zip_code: input.zip_code.unwrap_or(existing.zip_code),
+                    phone: input.phone.or(existing.phone),
+                    email: input.email.or(existing.email),
+                };
+                merged.validate()?;
+                let row: Value = sqlx::query_scalar(
+                    "UPDATE warehouses SET name = $1, address = $2, city = $3, zip_code = $4, phone = $5, email = $6, is_active = $7, updated_at = now() \
+                     WHERE id = $8 AND created_by = $9 RETURNING to_jsonb(warehouses)",
+                )
+                .bind(merged.name.trim())
+                .bind(merged.address.trim())
+                .bind(merged.city.trim())
+                .bind(merged.zip_code.trim())
+                .bind(merged.phone.as_deref().map(str::trim))
+                .bind(merged.email.as_deref().map(str::trim))
+                .bind(input.is_active.unwrap_or(existing.is_active))
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)?;
+                record_audit(
+                    tx,
+                    actor.tenant_id,
+                    actor.user.id,
+                    *actor.principal_id.as_uuid(),
+                    "warehouse.updated",
+                    "warehouse",
+                    &id.to_string(),
+                    json!({"name": merged.name}),
+                )
+                .await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|err| problem_response(&err, Some(uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn delete_warehouse(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let uri = "/api/v1/warehouses/{id}";
+    if let Err(err) = require_capability(&state, &actor, "warehouses.delete") {
+        return Err(problem_response(&err, Some(uri)));
+    }
+    let actor = actor.clone();
+    state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let affected = sqlx::query("DELETE FROM warehouses WHERE id = $1 AND created_by = $2")
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(pg)?
+                    .rows_affected();
+                if affected == 0 {
+                    return Err(AppError::not_found("warehouse"));
+                }
+                record_audit(
+                    tx,
+                    actor.tenant_id,
+                    actor.user.id,
+                    *actor.principal_id.as_uuid(),
+                    "warehouse.deleted",
+                    "warehouse",
+                    &id.to_string(),
+                    json!({}),
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|err| problem_response(&err, Some(uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"id": id})))).into_response())
 }

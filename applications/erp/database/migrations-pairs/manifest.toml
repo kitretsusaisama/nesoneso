@@ -1726,3 +1726,10 @@ up = "20261228000980_recruitment_rls.up.sql"
 down = "20261228000980_recruitment_rls.down.sql"
 mysql_up = "20261228000980_recruitment_rls.mysql.up.sql"
 mysql_down = "20261228000980_recruitment_rls.mysql.down.sql"
+
+[[migration]]
+name = "20261228000990_inventory_rls"
+up = "20261228000990_inventory_rls.up.sql"
+down = "20261228000990_inventory_rls.down.sql"
+mysql_up = "20261228000990_inventory_rls.mysql.up.sql"
+mysql_down = "20261228000990_inventory_rls.mysql.down.sql"
