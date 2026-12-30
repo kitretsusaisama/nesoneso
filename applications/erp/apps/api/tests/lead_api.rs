@@ -138,6 +138,13 @@ async fn lead_package_end_to_end() {
     ok(app(), authed("POST", "/api/v1/crm/lead-emails", &token, Some(json!({"lead_id": lead_id, "subject": "Hello", "to": "ada@example.test", "description": "Intro email"}))), "lead email").await;
     ok(app(), authed("POST", "/api/v1/crm/lead-discussions", &token, Some(json!({"lead_id": lead_id, "comment": "Called customer"}))), "lead discussion").await;
     ok(app(), authed("POST", "/api/v1/crm/lead-files", &token, Some(json!({"lead_id": lead_id, "file_name": "brief.pdf", "file_path": "/storage/brief.pdf"}))), "lead file").await;
+    ok(app(), authed("POST", &format!("/api/v1/crm/leads/{lead_id}/emails"), &token, Some(json!({"subject": "Nested", "to": "ada@example.test", "description": "Nested email"}))), "lead nested email").await;
+    ok(app(), authed("POST", &format!("/api/v1/crm/leads/{lead_id}/discussions"), &token, Some(json!({"comment": "Nested discussion"}))), "lead nested discussion").await;
+    let nested_file = ok(app(), authed("POST", &format!("/api/v1/crm/leads/{lead_id}/files"), &token, Some(json!({"file_name": "nested.pdf", "file_path": "/storage/nested.pdf"}))), "lead nested file").await;
+    let nested_file_id = nested_file["data"]["id"].as_i64().unwrap();
+    ok(app(), authed("DELETE", &format!("/api/v1/crm/leads/{lead_id}/files/{nested_file_id}"), &token, None), "lead nested file delete").await;
+    let stage_show = ok(app(), authed("GET", &format!("/api/v1/crm/stages/{stage1_id}"), &token, None), "crm stage show").await;
+    assert_eq!(stage_show["data"]["id"], stage1_id);
 
     let converted = ok(app(), authed("POST", &format!("/api/v1/crm/leads/{lead_id}/convert-to-deal"), &token, Some(json!({
         "pipeline_id": pipeline_id, "stage_id": dstage_id, "price": 5000,
@@ -173,6 +180,11 @@ async fn lead_package_end_to_end() {
     let existing_clients = ok(app(), authed("GET", "/api/v1/crm/leads/existing-clients", &token, None), "existing clients after conversion").await;
     assert!(existing_clients["data"].as_array().unwrap().iter().any(|c| c["email"] == "ada.client@example.test"));
     ok(app(), authed("POST", "/api/v1/deal/tasks", &token, Some(json!({"deal_id": deal_id, "name": "Send proposal", "date": "2026-12-20", "priority": "medium", "status": "pending"}))), "deal task").await;
+    ok(app(), authed("POST", &format!("/api/v1/crm/deals/{deal_id}/emails"), &token, Some(json!({"subject": "Deal", "to": "ada.client@example.test", "description": "Deal email"}))), "deal nested email").await;
+    ok(app(), authed("POST", &format!("/api/v1/crm/deals/{deal_id}/discussions"), &token, Some(json!({"comment": "Deal nested discussion"}))), "deal nested discussion").await;
+    let deal_file = ok(app(), authed("POST", &format!("/api/v1/crm/deals/{deal_id}/files"), &token, Some(json!({"file_name": "deal.pdf", "file_path": "/storage/deal.pdf"}))), "deal nested file").await;
+    let deal_file_id = deal_file["data"]["id"].as_i64().unwrap();
+    ok(app(), authed("DELETE", &format!("/api/v1/crm/deals/{deal_id}/files/{deal_file_id}"), &token, None), "deal nested file delete").await;
     ok(app(), authed("POST", "/api/v1/deal/calls", &token, Some(json!({"deal_id": deal_id, "subject": "Pricing", "call_type": "outbound", "duration": "15", "user_id": admin_id}))), "deal call").await;
 
     let dash = ok(app(), authed("GET", "/api/v1/dashboard/crm", &token, None), "crm dashboard").await;

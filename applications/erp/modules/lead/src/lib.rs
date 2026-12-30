@@ -1634,6 +1634,206 @@ async fn lead_mobile_request_data(
     Ok(Json(json!(Envelope::ok(data))).into_response())
 }
 
+fn with_parent_field(body: &Value, col: &str, id: i64) -> Json<Value> {
+    let mut obj = body.as_object().cloned().unwrap_or_default();
+    obj.insert(col.to_string(), json!(id));
+    Json(Value::Object(obj))
+}
+
+async fn lead_nested_email_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    lead_emails_create(State(state), Extension(actor), with_parent_field(&body, "lead_id", id)).await
+}
+
+async fn deal_nested_email_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    deal_emails_create(State(state), Extension(actor), with_parent_field(&body, "deal_id", id)).await
+}
+
+async fn lead_nested_file_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    lead_files_create(State(state), Extension(actor), with_parent_field(&body, "lead_id", id)).await
+}
+
+async fn deal_nested_file_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    deal_files_create(State(state), Extension(actor), with_parent_field(&body, "deal_id", id)).await
+}
+
+async fn lead_nested_file_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((_lead_id, file_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    lead_files_delete(State(state), Extension(actor), Path(file_id)).await
+}
+
+async fn deal_nested_file_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((_deal_id, file_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    deal_files_delete(State(state), Extension(actor), Path(file_id)).await
+}
+
+async fn lead_nested_discussion_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads/{id}/discussions";
+    require_any(&state, &actor, &["edit-leads", "create-leads", "manage-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let comment = body.get("comment").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if comment.is_empty() {
+        return Err(problem_response(&AppError::validation("comment is required"), Some(err_uri)));
+    }
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM leads WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                sqlx::query_scalar(
+                    "INSERT INTO lead_discussions (lead_id, comment, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,now(),now()) RETURNING row_to_json(lead_discussions)",
+                )
+                .bind(id)
+                .bind(&comment)
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn deal_nested_discussion_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/deals/{id}/discussions";
+    require_any(&state, &actor, &["edit-deals", "create-deals", "manage-deals"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let comment = body.get("comment").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if comment.is_empty() {
+        return Err(problem_response(&AppError::validation("comment is required"), Some(err_uri)));
+    }
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM deals WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                sqlx::query_scalar(
+                    "INSERT INTO deal_discussions (deal_id, comment, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1,$2,$3,$4,now(),now()) RETURNING row_to_json(deal_discussions)",
+                )
+                .bind(id)
+                .bind(&comment)
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("deal"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn crm_stage_show(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/stages/{id}";
+    require_any(&state, &actor, &["manage-lead-stages", "manage-deal-stages", "manage-leads", "manage-deals"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let lead_stage: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT *, 'lead'::text AS stage_kind FROM lead_stages WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if lead_stage.is_some() {
+                    return Ok(lead_stage);
+                }
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT *, 'deal'::text AS stage_kind FROM deal_stages WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("crm stage"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&PIPELINES))
@@ -1702,6 +1902,15 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/lead/lead-stage-update", post(lead_mobile_stage_update))
         .route("/api/v1/lead/get-users", get(lead_mobile_users))
         .route("/api/v1/lead/get-request-data", get(lead_mobile_request_data))
+        .route("/api/v1/crm/leads/{id}/emails", post(lead_nested_email_create))
+        .route("/api/v1/crm/leads/{id}/discussions", post(lead_nested_discussion_create))
+        .route("/api/v1/crm/leads/{id}/files", post(lead_nested_file_create))
+        .route("/api/v1/crm/leads/{id}/files/{file_id}", delete(lead_nested_file_delete))
+        .route("/api/v1/crm/deals/{id}/emails", post(deal_nested_email_create))
+        .route("/api/v1/crm/deals/{id}/discussions", post(deal_nested_discussion_create))
+        .route("/api/v1/crm/deals/{id}/files", post(deal_nested_file_create))
+        .route("/api/v1/crm/deals/{id}/files/{file_id}", delete(deal_nested_file_delete))
+        .route("/api/v1/crm/stages/{id}", get(crm_stage_show))
         .route("/api/v1/crm/deals/save-default-pipeline", post(save_default_pipeline))
         .route("/api/v1/crm/reports/leads", get(reports_leads))
         .route("/api/v1/crm/reports/deals", get(reports_deals))
