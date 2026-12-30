@@ -24,6 +24,7 @@ erp-lead = { path = "../../modules/lead" }
 erp-taskly = { path = "../../modules/taskly" }
 erp-support-ticket = { path = "../../modules/support-ticket" }
 erp-recruitment = { path = "../../modules/recruitment" }
+erp-integrations = { path = "../../modules/integrations" }
 erp-zoom-meeting = { path = "../../modules/zoom-meeting" }
 erp-webhook = { path = "../../modules/webhook" }
 erp-budget-planner = { path = "../../modules/budget-planner" }

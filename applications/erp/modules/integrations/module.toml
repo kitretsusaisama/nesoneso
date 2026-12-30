@@ -1,0 +1,14 @@
+[module]
+name = "integrations"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Integrations: AIAssistant, GoogleCaptcha, Slack, Telegram, Twilio, and Calendar"
+
+[capabilities]
+"integrations.api.read" = { profile = "READ", inputs = [] }
+"integrations.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
