@@ -370,6 +370,25 @@ async fn hrm_package_end_to_end() {
     assert_eq!(requested["data"]["status"], "pending");
     assert_eq!(requested["data"]["total_days"], 2);
 
+    // Additional HRM helper endpoints.
+    let dash_alias = ok(app(), authed("GET", "/api/v1/dashboard/hrm", &admin_token, None), "dashboard hrm alias").await;
+    assert_eq!(dash_alias["data"]["employees"], 2);
+    let warning_bies = ok(app(), authed("GET", &format!("/api/v1/hrm/users/{admin_id}/warning-bies"), &admin_token, None), "warning bies").await;
+    assert!(warning_bies["data"].is_array());
+    let warning_types = ok(app(), authed("GET", &format!("/api/v1/hrm/users/{admin_id}/warning-types"), &admin_token, None), "warning types for user").await;
+    assert!(warning_types["data"].is_array());
+    let event_calendar = ok(app(), authed("GET", "/api/v1/hrm/events/event-calendar", &admin_token, None), "event calendar").await;
+    assert!(event_calendar["data"].as_array().unwrap().iter().any(|e| e["title"] == "Planning"));
+    let approved_bies = ok(app(), authed("GET", &format!("/api/v1/hrm/event-types/{etype_id}/approved-bies"), &admin_token, None), "event approved bies").await;
+    assert!(approved_bies["data"].is_array());
+    let user_leave_types = ok(app(), authed("GET", &format!("/api/v1/hrm/users/{admin_id}/leave_types"), &admin_token, None), "user leave types").await;
+    assert!(user_leave_types["data"].as_array().unwrap().iter().any(|lt| lt["name"] == "Annual"));
+    let emp_shifts = ok(app(), authed("GET", &format!("/api/v1/hrm/employees/{employee_id}/shifts"), &admin_token, None), "employee shifts").await;
+    assert!(emp_shifts["data"].as_array().unwrap().iter().any(|s| s["id"] == shift_id));
+    let leave_bal = ok(app(), authed("GET", &format!("/api/v1/hrm/leave-balance/{admin_id}/{ltype_id}"), &admin_token, None), "leave balance by type").await;
+    assert_eq!(leave_bal["data"]["total_leaves"], 20);
+    assert_eq!(leave_bal["data"]["available_leaves"], 18);
+
     let audit_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_audit_log WHERE action LIKE 'hrm.%'")
         .fetch_one(&db.pool).await.unwrap();
     assert!(audit_count > 0);

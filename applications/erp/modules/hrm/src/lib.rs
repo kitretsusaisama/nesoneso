@@ -2,7 +2,7 @@
 
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use eghil_framework::AppError;
 use eghil_http::Envelope;
@@ -2273,6 +2273,343 @@ async fn hrm_mobile_leave_request(
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+async fn hrm_simple_list(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    sql: &'static str,
+    perm: &'static str,
+    err_uri: &'static str,
+    bind_id: Option<i64>,
+) -> Result<Response, Response> {
+    require_any(&state, &actor, &[perm, "manage-hrm-dashboard", "manage-employees"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let mut q = sqlx::query_scalar(sql).bind(actor.company_id);
+                if let Some(id) = bind_id {
+                    q = q.bind(id);
+                }
+                q.fetch_all(&mut **tx).await.map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_warning_bies(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(_id): Path<i64>,
+) -> Result<Response, Response> {
+    hrm_simple_list(
+        State(state),
+        Extension(actor),
+        "SELECT row_to_json(t) FROM (SELECT id, name, email FROM users WHERE created_by = $1 ORDER BY id) t",
+        "manage-warnings",
+        "/api/v1/hrm/users/{id}/warning-bies",
+        None,
+    )
+    .await
+}
+
+async fn hrm_warning_types_for_user(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(_id): Path<i64>,
+) -> Result<Response, Response> {
+    hrm_simple_list(
+        State(state),
+        Extension(actor),
+        "SELECT row_to_json(t) FROM (SELECT id, warning_type_name FROM warning_types WHERE created_by = $1 ORDER BY id) t",
+        "manage-warnings",
+        "/api/v1/hrm/users/{id}/warning-types",
+        None,
+    )
+    .await
+}
+
+async fn hrm_transfer_show(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/employee-transfers/{id}/show";
+    require_any(&state, &actor, &["manage-employee-transfers", "manage-employees"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM employee_transfers WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("employee transfer"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn hrm_event_calendar(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    hrm_simple_list(
+        State(state),
+        Extension(actor),
+        "SELECT row_to_json(t) FROM (SELECT e.*, et.event_type FROM events e \
+         LEFT JOIN event_types et ON et.id = e.event_type_id \
+         WHERE e.created_by = $1 ORDER BY e.start_date, e.id) t",
+        "manage-events",
+        "/api/v1/hrm/events/event-calendar",
+        None,
+    )
+    .await
+}
+
+async fn hrm_event_approved_bies(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(_id): Path<i64>,
+) -> Result<Response, Response> {
+    hrm_simple_list(
+        State(state),
+        Extension(actor),
+        "SELECT row_to_json(t) FROM (SELECT id, name, email FROM users WHERE created_by = $1 ORDER BY id) t",
+        "manage-events",
+        "/api/v1/hrm/event-types/{id}/approved-bies",
+        None,
+    )
+    .await
+}
+
+async fn hrm_user_leave_types(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(_id): Path<i64>,
+) -> Result<Response, Response> {
+    hrm_simple_list(
+        State(state),
+        Extension(actor),
+        "SELECT row_to_json(t) FROM (SELECT * FROM leave_types WHERE created_by = $1 ORDER BY id) t",
+        "manage-leave-applications",
+        "/api/v1/hrm/users/{id}/leave_types",
+        None,
+    )
+    .await
+}
+
+async fn hrm_employee_shifts(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/employees/{id}/shifts";
+    require_any(&state, &actor, &["manage-employees", "edit-employees"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT s.* FROM shifts s \
+                     JOIN employees e ON e.shift = s.id \
+                     WHERE e.id = $1 AND e.created_by = $2 AND s.created_by = $2 ORDER BY s.id) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_leave_balance_for(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, leave_type_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/leave-balance/{employee_id}/{leave_type_id}";
+    require_any(
+        &state,
+        &actor,
+        &["manage-leave-balance", "manage-any-leave-balance", "manage-own-leave-balance", "manage-leave-applications"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let row: Option<(i64, i64, i64)> = sqlx::query_as(
+                    "SELECT COALESCE(lt.max_days_per_year, 0)::bigint, \
+                     COALESCE(SUM(la.total_days) FILTER (WHERE la.status = 'approved'), 0)::bigint, \
+                     COALESCE(SUM(la.total_days) FILTER (WHERE la.status = 'pending'), 0)::bigint \
+                     FROM leave_types lt \
+                     LEFT JOIN leave_applications la ON la.leave_type_id = lt.id \
+                       AND la.employee_id = $2 AND la.created_by = $1 \
+                       AND EXTRACT(YEAR FROM la.start_date) = EXTRACT(YEAR FROM CURRENT_DATE) \
+                     WHERE lt.id = $3 AND lt.created_by = $1 \
+                     GROUP BY lt.id, lt.max_days_per_year",
+                )
+                .bind(actor.company_id)
+                .bind(employee_id)
+                .bind(leave_type_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some((total, approved, pending)) = row else {
+                    return Err(AppError::not_found("leave type"));
+                };
+                let used = approved + pending;
+                Ok(json!({
+                    "employee_id": employee_id,
+                    "leave_type_id": leave_type_id,
+                    "total_leaves": total,
+                    "approved_leaves": approved,
+                    "pending_leaves": pending,
+                    "used_leaves": used,
+                    "available_leaves": total - used,
+                }))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn hrm_employee_document_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, document_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/employees/{employee_id}/documents/{document_id}";
+    require_any(&state, &actor, &["delete-employees", "edit-employees", "manage-employees"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "DELETE FROM employee_documents WHERE id = $1 AND user_id = $2 AND created_by = $3 RETURNING id",
+                )
+                .bind(document_id)
+                .bind(employee_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("employee document"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"deleted": true, "id": document_id})))).into_response())
+}
+
+async fn hrm_nested_employee_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, item_id)): Path<(i64, i64)>,
+    table: &'static str,
+    err_uri: &'static str,
+    perm: &'static str,
+) -> Result<Response, Response> {
+    require_any(&state, &actor, &[perm, "manage-employees"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(&format!(
+                    "DELETE FROM {table} WHERE id = $1 AND employee_id = $2 AND created_by = $3 RETURNING id"
+                ))
+                .bind(item_id)
+                .bind(employee_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("hrm record"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"deleted": true, "id": item_id})))).into_response())
+}
+
+async fn hrm_deduction_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    hrm_nested_employee_delete(
+        State(state),
+        Extension(actor),
+        Path((employee_id, id)),
+        "deductions",
+        "/api/v1/hrm/deductions/{employee_id}/{id}",
+        "delete-deductions",
+    )
+    .await
+}
+
+async fn hrm_loan_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    hrm_nested_employee_delete(
+        State(state),
+        Extension(actor),
+        Path((employee_id, id)),
+        "loans",
+        "/api/v1/hrm/loans/{employee_id}/{id}",
+        "delete-loans",
+    )
+    .await
+}
+
+async fn hrm_overtime_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((employee_id, id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    hrm_nested_employee_delete(
+        State(state),
+        Extension(actor),
+        Path((employee_id, id)),
+        "overtimes",
+        "/api/v1/hrm/overtimes/{employee_id}/{id}",
+        "delete-overtimes",
+    )
+    .await
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&BRANCHES))
@@ -2340,6 +2677,19 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/hrm/payroll-entries/{id}/pay", patch(payroll_entry_pay))
         .route("/api/v1/hrm/payroll-entries/{id}/print", get(payroll_entry_print))
         .route("/api/v1/hrm/dashboard", get(hrm_dashboard))
+        .route("/api/v1/dashboard/hrm", get(hrm_dashboard))
+        .route("/api/v1/hrm/users/{id}/warning-bies", get(hrm_warning_bies))
+        .route("/api/v1/hrm/users/{id}/warning-types", get(hrm_warning_types_for_user))
+        .route("/api/v1/hrm/employee-transfers/{id}/show", get(hrm_transfer_show))
+        .route("/api/v1/hrm/events/event-calendar", get(hrm_event_calendar))
+        .route("/api/v1/hrm/event-types/{id}/approved-bies", get(hrm_event_approved_bies))
+        .route("/api/v1/hrm/users/{id}/leave_types", get(hrm_user_leave_types))
+        .route("/api/v1/hrm/employees/{id}/shifts", get(hrm_employee_shifts))
+        .route("/api/v1/hrm/leave-balance/{employee_id}/{leave_type_id}", get(hrm_leave_balance_for))
+        .route("/api/v1/hrm/employees/{employee_id}/documents/{document_id}", delete(hrm_employee_document_delete))
+        .route("/api/v1/hrm/deductions/{employee_id}/{id}", delete(hrm_deduction_delete))
+        .route("/api/v1/hrm/loans/{employee_id}/{id}", delete(hrm_loan_delete))
+        .route("/api/v1/hrm/overtimes/{employee_id}/{id}", delete(hrm_overtime_delete))
         .route("/api/v1/hrm/mobile/home", get(hrm_mobile_home))
         .route("/api/v1/hrm/mobile/events", post(hrm_mobile_events))
         .route("/api/v1/hrm/mobile/holidays-list", get(hrm_mobile_holidays))
