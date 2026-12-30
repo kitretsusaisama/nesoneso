@@ -83,22 +83,13 @@ async fn support_ticket_package_end_to_end() {
         "subject": "Cannot login", "status": "open", "description": "Password reset fails"
     }))), "ticket").await;
     let ticket_id = ticket["data"]["id"].as_i64().unwrap();
-    let noted = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/note"), &token, Some(json!({"note": "Escalated to L2"}))), "ticket note").await;
-    assert_eq!(noted["data"]["note"], "Escalated to L2");
-    let conv = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/send-conversion"), &token, Some(json!({"sender": "agent", "description": "Please try reset link"}))), "conversion").await;
-    let conv_id = conv["data"]["id"].as_i64().unwrap();
-    let updated = ok(app(), authed("PUT", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, Some(json!({"description": "Updated guidance"}))), "reply update").await;
-    assert_eq!(updated["data"]["description"], "Updated guidance");
-    ok(app(), authed("DELETE", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, None), "reply delete").await;
-
-    let field = ok(app(), authed("POST", "/api/v1/support-ticket-fields", &token, Some(json!({"name": "Department", "type": "text", "placeholder": "Dept", "width": "6", "order": 1, "status": 1, "is_required": false}))), "ticket field").await;
-    assert!(field["data"]["id"].as_i64().unwrap() > 0);
-    let fields = ok(app(), authed("GET", "/api/v1/support-ticket/fields/get", &token, None), "fields get").await;
-    assert_eq!(fields["data"].as_array().unwrap().len(), 1);
-
-    let settings = ok(app(), authed("POST", "/api/v1/support-ticket/settings/update", &token, Some(json!({"settings": {"support_prefix": "SUP", "support_portal_enabled": "on"}}))), "settings").await;
-    assert_eq!(settings["data"].as_array().unwrap().len(), 2);
-
+    let attach_payload = json!([{"id": 11, "name": "one.png"}, {"id": 12, "name": "two.png"}]).to_string();
+    let attached = ok(app(), authed("PUT", &format!("/api/v1/support-tickets/{ticket_id}"), &token, Some(json!({"attachments": attach_payload}))), "attach ticket").await;
+    let attached_count = attached["data"]["attachments"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v.as_array().map(|a| a.len()));
+    assert_eq!(attached_count, Some(2));
+    let detached = ok(app(), authed("DELETE", &format!("/api/v1/support-tickets-attachment/{ticket_id}/destroy/11"), &token, None), "attachment destroy").await;
+    let detached_count = detached["data"]["ticket"]["attachments"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v.as_array().map(|a| a.len()));
+    assert_eq!(detached_count, Some(1));
     let faq = ok(app(), authed("POST", "/api/v1/support-ticket-faq", &token, Some(json!({"title": "How to reset", "description": "Use forgot password"}))), "faq").await;
     assert!(faq["data"]["id"].as_i64().unwrap() > 0);
     let kib = ok(app(), authed("POST", "/api/v1/support-ticket/knowledge-categories", &token, Some(json!({"title": "Getting Started"}))), "kb category").await;
@@ -238,6 +229,42 @@ async fn support_ticket_package_end_to_end() {
     assert_eq!(custom["data"]["slug"], "privacy");
     let (not_found_status, _) = send(app(), public("GET", "/api/v1/support-ticket/portal/acme/tickets/DOES-NOT-EXIST")).await;
     assert_eq!(not_found_status, StatusCode::NOT_FOUND);
+
+    let kb_export = ok(app(), authed("GET", "/api/v1/knowledge/import/export", &token, None), "knowledge export").await;
+    assert_eq!(kb_export["data"]["columns"][0], "title");
+    let modal = ok(app(), authed("GET", "/api/v1/knowledge/import/modal", &token, None), "knowledge modal").await;
+    assert_eq!(modal["data"]["kind"], "knowledge");
+    let preview = ok(app(), authed("POST", "/api/v1/knowledge/import", &token, Some(json!({"csv": "title,description,category\nImported KB,Imported body,General"}))), "knowledge preview").await;
+    assert_eq!(preview["data"]["status"], true);
+    assert!(preview["data"]["html"].as_str().unwrap().contains("<th>title</th>"));
+    let imported_kb = ok(app(), authed("POST", "/api/v1/knowledge/data/import", &token, Some(json!({"csv": "title,description,category\nImported KB,Imported body,General"}))), "knowledge import").await;
+    assert_eq!(imported_kb["data"]["imported"], 1);
+    let faq_preview = ok(app(), authed("POST", "/api/v1/faq/import", &token, Some(json!({"rows": [{"title": "Imported FAQ", "description": "Answer"}]}))), "faq preview").await;
+    assert_eq!(faq_preview["data"]["row_count"], 1);
+    let imported_faq = ok(app(), authed("POST", "/api/v1/faq/data/import", &token, Some(json!({"rows": [{"title": "Imported FAQ", "description": "Answer"}]}))), "faq import").await;
+    assert_eq!(imported_faq["data"]["imported"], 1);
+    let cat_export = ok(app(), authed("GET", "/api/v1/knowledge-category/import", &token, None), "category export").await;
+    assert_eq!(cat_export["data"]["kind"], "knowledge-category");
+    let cat_import = ok(app(), authed("POST", "/api/v1/knowledge-category/data/import", &token, Some(json!({"rows": [{"title": "Imported Category"}]}))), "category import").await;
+    assert_eq!(cat_import["data"]["imported"], 1);
+    let setting_alias = ok(app(), authed("POST", "/api/v1/support-ticket/setting/store", &token, Some(json!({"settings": {"supportTitle": "Alias Support"}}))), "setting alias").await;
+    assert!(setting_alias["data"].as_array().unwrap().iter().any(|row| row["key"] == "supportTitle"));
+    let noted = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/note"), &token, Some(json!({"note": "Escalated to L2"}))), "ticket note").await;
+    assert_eq!(noted["data"]["note"], "Escalated to L2");
+    let conv = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/send-conversion"), &token, Some(json!({"sender": "agent", "description": "Please try reset link"}))), "conversion").await;
+    let conv_id = conv["data"]["id"].as_i64().unwrap();
+    let updated = ok(app(), authed("PUT", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, Some(json!({"description": "Updated guidance"}))), "reply update").await;
+    assert_eq!(updated["data"]["description"], "Updated guidance");
+    ok(app(), authed("DELETE", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, None), "reply delete").await;
+
+    let field = ok(app(), authed("POST", "/api/v1/support-ticket-fields", &token, Some(json!({"name": "Department", "type": "text", "placeholder": "Dept", "width": "6", "order": 1, "status": 1, "is_required": false}))), "ticket field").await;
+    assert!(field["data"]["id"].as_i64().unwrap() > 0);
+    let fields = ok(app(), authed("GET", "/api/v1/support-ticket/fields/get", &token, None), "fields get").await;
+    assert_eq!(fields["data"].as_array().unwrap().len(), 1);
+
+    let settings = ok(app(), authed("POST", "/api/v1/support-ticket/settings/update", &token, Some(json!({"settings": {"support_prefix": "SUP", "support_portal_enabled": "on"}}))), "settings").await;
+    assert!(settings["data"].as_array().unwrap().len() >= 2);
+
 
     db.cleanup().await;
 }

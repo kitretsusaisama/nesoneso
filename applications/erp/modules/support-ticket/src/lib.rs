@@ -3,7 +3,7 @@
 
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use eghil_framework::{AppError, TenantId};
 use eghil_http::Envelope;
@@ -968,6 +968,342 @@ async fn support_contact_show(
         return Err(problem_response(&AppError::not_found("contact"), Some(err_uri)));
     };
     Ok(Json(json!(Envelope::ok(json!({"contact": contact})))).into_response())
+}
+
+fn support_csv_line(line: &str) -> Vec<String> {
+    line.split(',')
+        .map(|part| part.trim().trim_matches('"').to_string())
+        .collect()
+}
+
+fn support_import_table(body: &Value) -> (Vec<String>, Vec<Vec<String>>) {
+    if let Some(csv) = body
+        .get("csv")
+        .or_else(|| body.get("data"))
+        .and_then(Value::as_str)
+    {
+        let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
+        let headers = lines
+            .next()
+            .map(support_csv_line)
+            .unwrap_or_default();
+        let rows = lines.map(support_csv_line).collect();
+        return (headers, rows);
+    }
+    let rows = body
+        .get("rows")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(first) = rows.first().and_then(Value::as_object) {
+        let headers: Vec<String> = first.keys().cloned().collect();
+        let data = rows
+            .iter()
+            .map(|row| {
+                headers
+                    .iter()
+                    .map(|key| {
+                        row.get(key)
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .collect();
+        return (headers, data);
+    }
+    let headers: Vec<String> = body
+        .get("headers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let data = rows
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|value| value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    (headers, data)
+}
+
+fn support_import_lookup<'a>(headers: &'a [String], row: &'a [String], key: &str) -> &'a str {
+    headers
+        .iter()
+        .position(|header| header.trim().eq_ignore_ascii_case(key))
+        .and_then(|index| row.get(index))
+        .map(String::as_str)
+        .unwrap_or("")
+        .trim()
+}
+
+fn support_html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn support_import_html(headers: &[String], rows: &[Vec<String>]) -> String {
+    let mut html = String::from("<table class=\"table table-bordered\"><tr>");
+    for header in headers {
+        html.push_str(&format!("<th>{}</th>", support_html_escape(header)));
+    }
+    html.push_str("</tr>");
+    for row in rows.iter().take(10) {
+        html.push_str("<tr>");
+        for cell in row {
+            html.push_str(&format!("<td>{}</td>", support_html_escape(cell)));
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</table>");
+    html
+}
+
+fn support_import_kind(path: &str) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+    if path.starts_with("/api/v1/knowledge-category/") {
+        Some(("knowledge-category", &["title"], "manage-knowledge-base"))
+    } else if path.starts_with("/api/v1/knowledge/") {
+        Some(("knowledge", &["title", "description", "category"], "manage-knowledge-base"))
+    } else if path.starts_with("/api/v1/faq/") {
+        Some(("faq", &["title", "description"], "manage-faq"))
+    } else {
+        None
+    }
+}
+
+async fn support_import_export(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+) -> Result<Response, Response> {
+    let path = uri.path().trim_end_matches('/');
+    let err_uri = path;
+    let Some((kind, columns, permission)) = support_import_kind(path) else {
+        return Err(problem_response(&AppError::not_found("import"), Some(err_uri)));
+    };
+    require_any(&state, &actor, &[permission, "manage-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "kind": kind,
+        "columns": columns,
+        "samples": columns.iter().map(|c| format!("sample-{c}")).collect::<Vec<_>>(),
+        "import_endpoint": format!("/api/v1/{}/import", if kind == "knowledge-category" { "knowledge-category" } else { kind }),
+        "data_endpoint": format!("/api/v1/{}/data/import", if kind == "knowledge-category" { "knowledge-category" } else { kind }),
+    })))).into_response())
+}
+
+async fn support_import_modal(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+) -> Result<Response, Response> {
+    support_import_export(State(state), Extension(actor), uri).await
+}
+
+async fn support_import_preview(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let path = uri.path().trim_end_matches('/');
+    let err_uri = path;
+    let Some((kind, _, permission)) = support_import_kind(path) else {
+        return Err(problem_response(&AppError::not_found("import"), Some(err_uri)));
+    };
+    require_any(&state, &actor, &[permission, "manage-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let (headers, rows) = support_import_table(&body);
+    if headers.is_empty() || rows.is_empty() {
+        return Ok(Json(json!(Envelope::ok(json!({
+            "status": false,
+            "error": "Please select csv file",
+            "kind": kind
+        })))).into_response());
+    }
+    Ok(Json(json!(Envelope::ok(json!({
+        "status": true,
+        "kind": kind,
+        "html": support_import_html(&headers, &rows),
+        "row_count": rows.len()
+    })))).into_response())
+}
+
+async fn support_import_data(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let path = uri.path().trim_end_matches('/');
+    let err_uri = path;
+    let Some((kind, _, permission)) = support_import_kind(path) else {
+        return Err(problem_response(&AppError::not_found("import"), Some(err_uri)));
+    };
+    require_any(&state, &actor, &[permission, "manage-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let (headers, rows) = support_import_table(&body);
+    let actor = actor.clone();
+    let imported: usize = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let mut imported = 0usize;
+                for row in rows {
+                    let title = support_import_lookup(&headers, &row, "title").to_string();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    match kind {
+                        "knowledge-category" => {
+                            sqlx::query(
+                                "INSERT INTO knowledge_base_categories (title, creator_id, created_by, created_at, updated_at) \
+                                 VALUES ($1, $2, $3, now(), now())",
+                            )
+                            .bind(&title)
+                            .bind(actor.user.id)
+                            .bind(actor.company_id)
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            imported += 1;
+                        }
+                        "knowledge" => {
+                            let description = support_import_lookup(&headers, &row, "description").to_string();
+                            if description.is_empty() {
+                                continue;
+                            }
+                            let category = support_import_lookup(&headers, &row, "category").to_string();
+                            sqlx::query(
+                                "INSERT INTO support_ticket_knowledge_bases (category, title, description, creator_id, created_by, created_at, updated_at) \
+                                 VALUES ($1, $2, $3, $4, $5, now(), now())",
+                            )
+                            .bind(&category)
+                            .bind(&title)
+                            .bind(&description)
+                            .bind(actor.user.id)
+                            .bind(actor.company_id)
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            imported += 1;
+                        }
+                        "faq" => {
+                            let description = support_import_lookup(&headers, &row, "description").to_string();
+                            if description.is_empty() {
+                                continue;
+                            }
+                            sqlx::query(
+                                "INSERT INTO support_ticket_faqs (title, description, creator_id, created_by, created_at, updated_at) \
+                                 VALUES ($1, $2, $3, $4, now(), now())",
+                            )
+                            .bind(&title)
+                            .bind(&description)
+                            .bind(actor.user.id)
+                            .bind(actor.company_id)
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            imported += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(imported)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "imported": imported,
+        "message": format!("Imported {imported} items.")
+    })))).into_response())
+}
+
+async fn support_attachment_destroy(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((ticket_id, attachment_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-tickets-attachment/{tid}/destroy/{id}";
+    require_any(&state, &actor, &["delete-support-tickets", "manage-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let updated: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let current: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT attachments FROM tickets WHERE id = $1 AND created_by = $2",
+                )
+                .bind(ticket_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(raw) = current else {
+                    return Ok(None);
+                };
+                let mut attachments: Vec<Value> = raw
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .and_then(|value| match value {
+                        Value::Array(items) => Some(items),
+                        Value::Object(_) => Some(vec![value]),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let before = attachments.len();
+                attachments.retain(|item| match item {
+                    Value::Object(map) => {
+                        let id = map
+                            .get("id")
+                            .or_else(|| map.get("file_id"))
+                            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                        id != Some(attachment_id)
+                    }
+                    Value::Number(n) => n.as_i64() != Some(attachment_id),
+                    Value::String(s) => s.parse::<i64>().ok() != Some(attachment_id),
+                    _ => true,
+                });
+                if attachments.len() == before {
+                    return Err(AppError::not_found("attachment"));
+                }
+                let payload = Value::Array(attachments).to_string();
+                let row: Value = sqlx::query_scalar(
+                    "UPDATE tickets SET attachments = $1, updated_at = now() WHERE id = $2 AND created_by = $3 RETURNING row_to_json(tickets)",
+                )
+                .bind(&payload)
+                .bind(ticket_id)
+                .bind(actor.company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(row))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(ticket) = updated else {
+        return Err(problem_response(&AppError::not_found("ticket"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "ticket": ticket})))).into_response())
 }
 
 async fn support_settings_map_in(
@@ -2159,6 +2495,18 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/support-ticket/{id}/send-conversion", post(send_conversion))
         .route("/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}", put(update_reply).delete(delete_reply))
         .route("/api/v1/support-ticket/settings/store", post(update_settings))
+        .route("/api/v1/support-ticket/setting/store", post(update_settings))
+        .route("/api/v1/support-tickets-attachment/{tid}/destroy/{id}", delete(support_attachment_destroy))
+        .route("/api/v1/knowledge/import/export", get(support_import_export))
+        .route("/api/v1/knowledge/import/modal", get(support_import_modal))
+        .route("/api/v1/knowledge/import", post(support_import_preview))
+        .route("/api/v1/knowledge/data/import", post(support_import_data))
+        .route("/api/v1/faq/import/export", get(support_import_export))
+        .route("/api/v1/faq/import/modal", get(support_import_modal))
+        .route("/api/v1/faq/import", post(support_import_preview))
+        .route("/api/v1/faq/data/import", post(support_import_data))
+        .route("/api/v1/knowledge-category/import", get(support_import_export).post(support_import_preview))
+        .route("/api/v1/knowledge-category/data/import", post(support_import_data))
         .route("/api/v1/dashboard/support-ticket/client", get(dashboard))
         .route("/api/v1/dashboard/support-ticket/vendor", get(dashboard))
         .route("/api/v1/dashboard/support-ticket/staff", get(dashboard))
