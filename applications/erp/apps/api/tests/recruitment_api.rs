@@ -219,6 +219,25 @@ async fn recruitment_package_end_to_end() {
         "approval_status": "pending", "status": "pending", "converted_to_employee": false
     }))), "offer").await;
     let offer_id = offer["data"]["id"].as_i64().unwrap();
+    let post_settings = ok(app(), authed("GET", &format!("/api/v1/recruitment/job-postings/{job_id}/settings"), &token, None), "job posting settings").await;
+    assert!(post_settings["data"]["applicant"].is_array());
+    let post_questions = ok(app(), authed("GET", &format!("/api/v1/recruitment/job-postings/{job_id}/custom-questions"), &token, None), "job posting custom questions").await;
+    assert!(post_questions["data"].is_array());
+    let cand_kanban = ok(app(), authed("GET", "/api/v1/recruitment/candidates/kanban", &token, None), "candidate kanban").await;
+    assert!(cand_kanban["data"].as_array().unwrap().iter().any(|c| c["id"] == candidate_id));
+    let int_kanban = ok(app(), authed("GET", "/api/v1/recruitment/interviews/kanban", &token, None), "interview kanban").await;
+    assert!(int_kanban["data"].as_array().unwrap().iter().any(|i| i["id"] == interview_id));
+    let off_kanban = ok(app(), authed("GET", "/api/v1/recruitment/offers/kanban", &token, None), "offer kanban").await;
+    assert!(off_kanban["data"].as_array().unwrap().iter().any(|o| o["id"] == offer_id));
+    let cand_location = ok(app(), authed("GET", &format!("/api/v1/recruitment/candidates/{candidate_id}/job-location"), &token, None), "candidate job location").await;
+    assert_eq!(cand_location["data"]["remote_work"], true);
+    let cand_rounds = ok(app(), authed("GET", &format!("/api/v1/recruitment/candidates/{candidate_id}/interview-rounds"), &token, None), "candidate interview rounds").await;
+    assert!(cand_rounds["data"].as_array().unwrap().iter().any(|r| r["id"] == round_id));
+    let cand_jobs = ok(app(), authed("GET", &format!("/api/v1/recruitment/candidates/{candidate_id}/jobs"), &token, None), "candidate jobs").await;
+    assert_eq!(cand_jobs["data"]["id"], job_id);
+    let download = ok(app(), authed("GET", &format!("/api/v1/recruitment/offers/download/{offer_id}"), &token, None), "offer download").await;
+    assert!(download["data"]["template_content"].as_str().unwrap().contains("Linus"));
+    ok(app(), authed("GET", &format!("/api/v1/recruitment/offer-letter/download/{offer_id}"), &token, None), "offer letter download alias").await;
     let approved = ok(app(), authed("POST", &format!("/api/v1/recruitment/offers/{offer_id}/approval-status"), &token, Some(json!({"approval_status": "approved"}))), "offer approval").await;
     assert_eq!(approved["data"]["approval_status"], "approved");
     ok(app(), authed("POST", &format!("/api/v1/recruitment/offers/{offer_id}/send-email"), &token, None), "offer send email").await;
@@ -233,6 +252,8 @@ async fn recruitment_package_end_to_end() {
 
     let checklist = ok(app(), authed("POST", "/api/v1/recruitment/onboarding-checklists", &token, Some(json!({"name": "Standard", "is_default": true, "status": true, "description": "Default onboarding"}))), "checklist").await;
     let checklist_id = checklist["data"]["id"].as_i64().unwrap();
+    let checklists = ok(app(), authed("GET", &format!("/api/v1/recruitment/candidates/{candidate_id}/checklists"), &token, None), "candidate checklists").await;
+    assert!(checklists["data"].as_array().unwrap().iter().any(|c| c["id"] == checklist_id));
     let item = ok(app(), authed("POST", "/api/v1/recruitment/checklist-items", &token, Some(json!({"checklist_id": checklist_id, "task_name": "Sign contract", "is_required": true, "status": true, "due_day": 1, "category": "HR"}))), "checklist item").await;
     assert!(item["data"]["id"].as_i64().unwrap() > 0);
     let onboarding = ok(app(), authed("POST", "/api/v1/recruitment/candidate-onboardings", &token, Some(json!({"candidate_id": candidate_id, "checklist_id": checklist_id, "start_date": "2027-01-05", "status": "Pending"}))), "candidate onboarding").await;

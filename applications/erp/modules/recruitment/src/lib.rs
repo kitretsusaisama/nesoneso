@@ -1705,6 +1705,405 @@ async fn public_offer_respond(
     })))).into_response())
 }
 
+async fn job_posting_settings(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/job-postings/{id}/settings";
+    require_any(&state, &actor, &["manage-candidates", "create-candidates", "edit-candidates"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT applicant, visibility FROM job_postings \
+                     WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("job posting"), Some(err_uri)));
+    };
+    let applicant = row.get("applicant").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!([]));
+    let visibility = row.get("visibility").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!([]));
+    Ok(Json(json!(Envelope::ok(json!({
+        "applicant": applicant,
+        "visibility": visibility,
+    })))).into_response())
+}
+
+async fn job_posting_custom_questions(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/job-postings/{id}/custom-questions";
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-custom-questions",
+            "create-candidates",
+            "edit-candidates",
+            "manage-job-postings",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let raw: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT custom_questions FROM job_postings WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(raw) = raw else { return Ok(Vec::new()); };
+                let raw = raw.get("custom_questions").cloned().unwrap_or(Value::Null);
+                let ids: Vec<i64> = match raw {
+                    Value::Array(arr) => arr.iter().filter_map(Value::as_i64).collect(),
+                    Value::String(s) => serde_json::from_str::<Vec<i64>>(&s).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                if ids.is_empty() {
+                    return Ok(Vec::new());
+                }
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, question, \"type\", options, is_required, sort_order \
+                     FROM custom_questions WHERE id = ANY($1) AND is_active = true AND created_by = $2 ORDER BY sort_order) t",
+                )
+                .bind(&ids)
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn candidate_kanban(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/candidates/kanban";
+    require(&state, &actor, "manage-candidates")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT c.*, jp.title AS job_title, cs.name AS source_name \
+                     FROM candidates c \
+                     LEFT JOIN job_postings jp ON jp.id = c.job_id \
+                     LEFT JOIN candidate_sources cs ON cs.id = c.source_id \
+                     WHERE c.created_by = $1 ORDER BY c.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn interview_kanban(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/interviews/kanban";
+    require(&state, &actor, "manage-interviews")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT i.*, c.first_name || ' ' || c.last_name AS candidate_name, \
+                     jp.title AS job_title, ir.name AS round_name, it.name AS interview_type_name \
+                     FROM interviews i \
+                     LEFT JOIN candidates c ON c.id = i.candidate_id \
+                     LEFT JOIN job_postings jp ON jp.id = i.job_id \
+                     LEFT JOIN interview_rounds ir ON ir.id = i.round_id \
+                     LEFT JOIN interview_types it ON it.id = i.interview_type_id \
+                     WHERE i.created_by = $1 ORDER BY i.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn offer_kanban(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/offers/kanban";
+    require(&state, &actor, "manage-offers")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT o.*, c.first_name || ' ' || c.last_name AS candidate_name \
+                     FROM offers o LEFT JOIN candidates c ON c.id = o.candidate_id \
+                     WHERE o.created_by = $1 ORDER BY o.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn candidate_job_location(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/candidates/{id}/job-location";
+    require_any(
+        &state,
+        &actor,
+        &["manage-job-locations", "create-candidates", "edit-candidates", "manage-candidates"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let remote_work: Option<bool> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT jl.remote_work FROM candidates c \
+                     JOIN job_postings jp ON jp.id = c.job_id \
+                     JOIN job_locations jl ON jl.id = jp.location_id \
+                     WHERE c.id = $1 AND c.created_by = $2 LIMIT 1",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({"remote_work": remote_work.unwrap_or(false)})))).into_response())
+}
+
+async fn candidate_interview_rounds(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/candidates/{id}/interview-rounds";
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-interview-rounds",
+            "create-interviews",
+            "edit-interviews",
+            "manage-interviews",
+            "manage-candidates",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT r.id, r.name FROM interview_rounds r \
+                     JOIN candidates c ON c.job_id = r.job_id \
+                     WHERE c.id = $1 AND c.created_by = $2 AND r.created_by = $2 \
+                     ORDER BY r.id) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn candidate_checklists(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(_id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/candidates/{id}/checklists";
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-onboarding-checklists",
+            "create-candidate-onboardings",
+            "edit-candidate-onboardings",
+            "manage-candidates",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name FROM onboarding_checklists \
+                     WHERE created_by = $1 AND status = true ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn candidate_jobs(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/candidates/{id}/jobs";
+    require_any(
+        &state,
+        &actor,
+        &["manage-job-postings", "create-offers", "edit-offers", "manage-candidates"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT jp.id, jp.title FROM candidates c \
+                     JOIN job_postings jp ON jp.id = c.job_id \
+                     WHERE c.id = $1 AND c.created_by = $2 LIMIT 1) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row.unwrap_or(Value::Null)))).into_response())
+}
+
+async fn offer_letter_download(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/recruitment/offers/download/{id}";
+    require_any(
+        &state,
+        &actor,
+        &["download-offer-letters", "create-offers", "edit-offers", "manage-offers"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let data: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let offer: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT o.*, c.first_name, c.last_name, jp.title AS job_title \
+                     FROM offers o LEFT JOIN candidates c ON c.id = o.candidate_id \
+                     LEFT JOIN job_postings jp ON jp.id = o.job_id \
+                     WHERE o.id = $1 AND o.created_by = $2 LIMIT 1) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(offer) = offer else { return Ok(None); };
+                let template: Option<String> = sqlx::query_scalar(
+                    "SELECT content FROM offer_letters WHERE created_by = $1 ORDER BY (lang = 'en') DESC, id LIMIT 1",
+                )
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let first = offer.get("first_name").and_then(Value::as_str).unwrap_or("");
+                let last = offer.get("last_name").and_then(Value::as_str).unwrap_or("");
+                let applicant_name = format!("{first} {last}").trim().to_string();
+                let job_title = offer.get("position").and_then(Value::as_str)
+                    .or_else(|| offer.get("job_title").and_then(Value::as_str))
+                    .unwrap_or("N/A");
+                let start_date = offer.get("start_date").and_then(Value::as_str).unwrap_or("TBD");
+                let expiration = offer.get("expiration_date").and_then(Value::as_str).unwrap_or("N/A");
+                let salary = offer.get("salary").and_then(Value::as_f64)
+                    .map(|s| format!("${s:.0}"))
+                    .unwrap_or_else(|| "N/A".to_string());
+                let content = template
+                    .unwrap_or_default()
+                    .replace("{applicant_name}", &applicant_name)
+                    .replace("{job_title}", job_title)
+                    .replace("{start_date}", start_date)
+                    .replace("{salary}", &salary)
+                    .replace("{offer_expiration_date}", expiration);
+                Ok(Some(json!({
+                    "offer": offer,
+                    "template_content": content,
+                })))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(data) = data else {
+        return Err(problem_response(&AppError::not_found("offer"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&JOB_TYPES))
@@ -1737,6 +2136,17 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/recruitment/offer-letter-placeholders", get(recruitment_section_get))
         .route("/api/v1/recruitment/job-postings/{id}/toggle-publish", post(toggle_publish))
         .route("/api/v1/recruitment/job-postings/{id}/update-status", patch(job_posting_status))
+        .route("/api/v1/recruitment/job-postings/{id}/settings", get(job_posting_settings))
+        .route("/api/v1/recruitment/job-postings/{id}/custom-questions", get(job_posting_custom_questions))
+        .route("/api/v1/recruitment/candidates/kanban", get(candidate_kanban))
+        .route("/api/v1/recruitment/candidates/{id}/interview-rounds", get(candidate_interview_rounds))
+        .route("/api/v1/recruitment/candidates/{id}/job-location", get(candidate_job_location))
+        .route("/api/v1/recruitment/candidates/{id}/checklists", get(candidate_checklists))
+        .route("/api/v1/recruitment/candidates/{id}/jobs", get(candidate_jobs))
+        .route("/api/v1/recruitment/interviews/kanban", get(interview_kanban))
+        .route("/api/v1/recruitment/offers/kanban", get(offer_kanban))
+        .route("/api/v1/recruitment/offers/download/{id}", get(offer_letter_download))
+        .route("/api/v1/recruitment/offer-letter/download/{id}", get(offer_letter_download))
         .route("/api/v1/recruitment/candidates/{id}/update-status", patch(candidate_status))
         .route("/api/v1/recruitment/interviews/{id}/update-status", patch(interview_status))
         .route("/api/v1/recruitment/offers/{id}/update-status", patch(offer_status))
