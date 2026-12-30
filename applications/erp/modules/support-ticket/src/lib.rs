@@ -1867,9 +1867,9 @@ async fn support_mobile_knowledge_store(
         &["create-knowledge-base", "manage-knowledge-base"],
     )
     .map_err(|e| problem_response(&e, Some(err_uri)))?;
-    let category = body.get("category").and_then(|v| match v {
-        Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+    let category = body.get("category").map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     });
     let title = body.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let description = body.get("description").and_then(Value::as_str).unwrap_or("").to_string();
