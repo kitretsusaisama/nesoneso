@@ -458,6 +458,478 @@ async fn settings_update(State(state): State<ErpState>, Extension(actor): Extens
     Ok(Json(json!(Envelope::ok(rows))).into_response())
 }
 
+const RECRUITMENT_LANGUAGES: &[(&str, &str, &str)] = &[
+    ("en", "English", "GB"),
+    ("es", "Español", "ES"),
+    ("ar", "العربية", "SA"),
+    ("da", "Dansk", "DK"),
+    ("de", "Deutsch", "DE"),
+    ("fr", "Français", "FR"),
+    ("he", "עברית", "IL"),
+    ("it", "Italiano", "IT"),
+    ("ja", "日本語", "JP"),
+    ("nl", "Nederlands", "NL"),
+    ("pl", "Polski", "PL"),
+    ("pt", "Português", "PT"),
+    ("pt-BR", "Português do Brasil", "BR"),
+    ("ru", "Русский", "RU"),
+    ("tr", "Türkçe", "TR"),
+    ("zh", "中文", "CN"),
+];
+
+const RECRUITMENT_PLACEHOLDERS: &[(&str, &str)] = &[
+    ("{applicant_name}", "Applicant Name"),
+    ("{app_name}", "Application Name"),
+    ("{company_name}", "Company Name"),
+    ("{job_title}", "Job Title"),
+    ("{job_type}", "Job Type"),
+    ("{start_date}", "Start Date"),
+    ("{workplace_location}", "Workplace Location"),
+    ("{days_of_week}", "Days of Week"),
+    ("{salary}", "Salary"),
+    ("{salary_type}", "Salary Type"),
+    ("{salary_duration}", "Salary Duration"),
+    ("{next_pay_period}", "Next Pay Period"),
+    ("{offer_expiration_date}", "Offer Expiration Date"),
+];
+
+fn section_uri(section: &str) -> String {
+    format!("/api/v1/recruitment/{section}")
+}
+
+async fn recruitment_settings_map_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT key, value FROM recruitment_settings WHERE created_by = $1 ORDER BY id",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, value)| (key, value.unwrap_or_default()))
+        .collect())
+}
+
+async fn recruitment_setting_upsert_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+    key: &str,
+    value: &str,
+) -> Result<(), AppError> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM recruitment_settings WHERE key = $1 AND created_by = $2 LIMIT 1",
+    )
+    .bind(key)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(pg)?;
+    if let Some(id) = existing {
+        sqlx::query(
+            "UPDATE recruitment_settings SET value = $1, updated_at = now() WHERE id = $2",
+        )
+        .bind(value)
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(pg)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO recruitment_settings (key, value, created_by, created_at, updated_at) \
+             VALUES ($1, $2, $3, now(), now())",
+        )
+        .bind(key)
+        .bind(value)
+        .bind(company_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(pg)?;
+    }
+    Ok(())
+}
+
+fn parsed_json_or(value: Option<&String>, fallback: Value) -> Value {
+    value
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(fallback)
+}
+
+async fn recruitment_section_get(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+) -> Result<Response, Response> {
+    let section = uri
+        .path()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let err_uri = section_uri(&section);
+    require(&state, &actor, "manage-recruitment-settings")
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                match section.as_str() {
+                    "seo-settings" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "metaTitle": map.get("meta_title").cloned().unwrap_or_default(),
+                                "metaDescription": map.get("meta_description").cloned().unwrap_or_default(),
+                                "metaKeywords": map.get("meta_keywords").cloned().unwrap_or_default(),
+                                "metaImage": map.get("meta_image").cloned().unwrap_or_default(),
+                            }
+                        }))
+                    }
+                    "custom-domain" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "customDomain": map.get("custom_domain").cloned().unwrap_or_default(),
+                            "serverIp": "**.**.**.**",
+                        }))
+                    }
+                    "about-company" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "ourMission": map.get("our_mission").cloned().unwrap_or_default(),
+                                "companySize": map.get("company_size").cloned().unwrap_or_default(),
+                                "industry": map.get("industry").cloned().unwrap_or_default(),
+                            }
+                        }))
+                    }
+                    "application-tips" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "tips": parsed_json_or(map.get("application_tips"), json!([{"title": ""}]))
+                            }
+                        }))
+                    }
+                    "what-happens-next" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "steps": parsed_json_or(
+                                    map.get("what_happens_next"),
+                                    json!([{"title": "", "description": "", "icon": ""}])
+                                )
+                            }
+                        }))
+                    }
+                    "need-help" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "description": map.get("need_help_description").cloned().unwrap_or_default(),
+                                "email": map.get("need_help_email").cloned().unwrap_or_default(),
+                                "phone": map.get("need_help_phone").cloned().unwrap_or_default(),
+                            }
+                        }))
+                    }
+                    "tracking-faq" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "faqs": parsed_json_or(
+                                    map.get("tracking_faq"),
+                                    json!([{"question": "", "answer": ""}])
+                                )
+                            }
+                        }))
+                    }
+                    "dashboard-welcome-card" => {
+                        let map = recruitment_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "dashboardWelcomeCard": parsed_json_or(
+                                map.get("dashboard_welcome_card"),
+                                json!({"card_title": "", "card_description": "", "button_text": "", "button_icon": ""})
+                            )
+                        }))
+                    }
+                    "offer-letter-template" => {
+                        let rows: Vec<(String, String)> = sqlx::query_as(
+                            "SELECT lang, content FROM offer_letters WHERE created_by = $1 ORDER BY id",
+                        )
+                        .bind(actor.company_id)
+                        .fetch_all(&mut **tx)
+                        .await
+                        .map_err(pg)?;
+                        let mut templates = serde_json::Map::new();
+                        for (lang, content) in rows {
+                            templates.insert(lang, json!(content));
+                        }
+                        let mut languages = serde_json::Map::new();
+                        for (code, name, country) in RECRUITMENT_LANGUAGES {
+                            languages.insert(
+                                (*code).to_string(),
+                                json!({"name": name, "countryCode": country}),
+                            );
+                        }
+                        Ok(json!({
+                            "settings": {
+                                "templates": Value::Object(templates),
+                                "languages": Value::Object(languages),
+                            }
+                        }))
+                    }
+                    "offer-letter-placeholders" => {
+                        let mut map = serde_json::Map::new();
+                        for (key, label) in RECRUITMENT_PLACEHOLDERS {
+                            map.insert((*key).to_string(), json!(label));
+                        }
+                        Ok(json!({"placeholders": Value::Object(map)}))
+                    }
+                    _ => Err(AppError::not_found("recruitment setting section")),
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn recruitment_section_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let section = uri
+        .path()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let err_uri = section_uri(&section);
+    require(&state, &actor, "manage-recruitment-settings")
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    let settings = body
+        .get("settings")
+        .and_then(Value::as_object)
+        .cloned()
+        .or_else(|| body.as_object().cloned())
+        .unwrap_or_default();
+    let actor = actor.clone();
+    state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let text = |key: &str| -> Option<String> {
+                    settings.get(key).and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Null => None,
+                        other => Some(other.to_string()),
+                    })
+                };
+                match section.as_str() {
+                    "seo-settings" => {
+                        for (input, key, fallback) in [
+                            ("metaTitle", "meta_title", "Meta Title is required."),
+                            ("metaDescription", "meta_description", "Meta Description is required."),
+                        ] {
+                            let Some(value) = text(input) else {
+                                return Err(AppError::validation(fallback));
+                            };
+                            if value.trim().is_empty() {
+                                return Err(AppError::validation(fallback));
+                            }
+                            recruitment_setting_upsert_in(tx, actor.company_id, key, &value).await?;
+                        }
+                        for (input, key) in [
+                            ("metaKeywords", "meta_keywords"),
+                            ("metaImage", "meta_image"),
+                        ] {
+                            let value = text(input).unwrap_or_default();
+                            recruitment_setting_upsert_in(tx, actor.company_id, key, &value).await?;
+                        }
+                    }
+                    "custom-domain" => {
+                        let raw = text("custom_domain")
+                            .or_else(|| text("customDomain"))
+                            .unwrap_or_default();
+                        let normalized = raw
+                            .trim()
+                            .to_lowercase()
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .trim_end_matches('/')
+                            .to_string();
+                        if !normalized.is_empty() {
+                            let taken: Option<i64> = sqlx::query_scalar(
+                                "SELECT created_by FROM recruitment_settings WHERE key = 'custom_domain' \
+                                 AND value = $1 AND created_by <> $2 LIMIT 1",
+                            )
+                            .bind(&normalized)
+                            .bind(actor.company_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            if taken.is_some() {
+                                return Err(AppError::validation(
+                                    "This custom domain is already in use.",
+                                ));
+                            }
+                        }
+                        recruitment_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            "custom_domain",
+                            &normalized,
+                        )
+                        .await?;
+                    }
+                    "about-company" => {
+                        for (input, key, message) in [
+                            ("ourMission", "our_mission", "Our Mission is required."),
+                            ("companySize", "company_size", "Company Size is required."),
+                            ("industry", "industry", "Industry is required."),
+                        ] {
+                            let value = text(input).unwrap_or_default();
+                            if value.trim().is_empty() {
+                                return Err(AppError::validation(message));
+                            }
+                            recruitment_setting_upsert_in(tx, actor.company_id, key, &value).await?;
+                        }
+                    }
+                    "application-tips" => {
+                        let tips = settings
+                            .get("tips")
+                            .cloned()
+                            .filter(Value::is_array)
+                            .unwrap_or_else(|| json!([{"title": ""}]));
+                        recruitment_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            "application_tips",
+                            &tips.to_string(),
+                        )
+                        .await?;
+                    }
+                    "what-happens-next" => {
+                        let steps = settings
+                            .get("steps")
+                            .cloned()
+                            .filter(Value::is_array)
+                            .unwrap_or_else(|| json!([{"title": "", "description": "", "icon": ""}]));
+                        recruitment_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            "what_happens_next",
+                            &steps.to_string(),
+                        )
+                        .await?;
+                    }
+                    "need-help" => {
+                        for (input, key, message) in [
+                            ("description", "need_help_description", "Description is required."),
+                            ("email", "need_help_email", "Email is required."),
+                            ("phone", "need_help_phone", "Phone is required."),
+                        ] {
+                            let value = text(input).unwrap_or_default();
+                            if value.trim().is_empty() {
+                                return Err(AppError::validation(message));
+                            }
+                            recruitment_setting_upsert_in(tx, actor.company_id, key, &value).await?;
+                        }
+                    }
+                    "tracking-faq" => {
+                        let faqs = settings
+                            .get("faqs")
+                            .cloned()
+                            .filter(Value::is_array)
+                            .unwrap_or_else(|| json!([{"question": "", "answer": ""}]));
+                        recruitment_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            "tracking_faq",
+                            &faqs.to_string(),
+                        )
+                        .await?;
+                    }
+                    "dashboard-welcome-card" => {
+                        let card = settings
+                            .get("dashboard_welcome_card")
+                            .cloned()
+                            .or_else(|| settings.get("dashboardWelcomeCard").cloned())
+                            .unwrap_or_else(|| {
+                                json!({"card_title": "", "card_description": "", "button_text": "", "button_icon": ""})
+                            });
+                        recruitment_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            "dashboard_welcome_card",
+                            &card.to_string(),
+                        )
+                        .await?;
+                    }
+                    "offer-letter-template" => {
+                        let Some(templates) = settings.get("templates").and_then(Value::as_object)
+                        else {
+                            return Err(AppError::validation("settings.templates is required"));
+                        };
+                        for (lang, content) in templates {
+                            let Some(content) = content.as_str() else {
+                                return Err(AppError::validation(
+                                    "each offer letter template must be a string",
+                                ));
+                            };
+                            let existing: Option<i64> = sqlx::query_scalar(
+                                "SELECT id FROM offer_letters WHERE lang = $1 AND created_by = $2 LIMIT 1",
+                            )
+                            .bind(lang)
+                            .bind(actor.company_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            if let Some(id) = existing {
+                                sqlx::query(
+                                    "UPDATE offer_letters SET content = $1, creator_id = $2, updated_at = now() WHERE id = $3",
+                                )
+                                .bind(content)
+                                .bind(actor.user.id)
+                                .bind(id)
+                                .execute(&mut **tx)
+                                .await
+                                .map_err(pg)?;
+                            } else {
+                                sqlx::query(
+                                    "INSERT INTO offer_letters (lang, content, creator_id, created_by, created_at, updated_at) \
+                                     VALUES ($1, $2, $3, $4, now(), now())",
+                                )
+                                .bind(lang)
+                                .bind(content)
+                                .bind(actor.user.id)
+                                .bind(actor.company_id)
+                                .execute(&mut **tx)
+                                .await
+                                .map_err(pg)?;
+                            }
+                        }
+                    }
+                    _ => return Err(AppError::not_found("recruitment setting section")),
+                }
+                Ok(json!({"success": true, "message": "Settings updated successfully"}))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "Settings updated successfully"
+    })))).into_response())
+}
+
 async fn toggle_publish(State(state): State<ErpState>, Extension(actor): Extension<AuthenticatedActor>, Path(id): Path<i64>) -> Result<Response, Response> {
     let err_uri = "/api/v1/recruitment/job-postings";
     require(&state, &actor, "publish-job-postings").map_err(|e| problem_response(&e, Some(err_uri)))?;
@@ -1253,6 +1725,16 @@ pub fn router(state: ErpState) -> Router {
         .merge(crud_routes(&CANDIDATE_ONBOARDINGS))
         .route("/api/v1/dashboard/recruitment", get(dashboard))
         .route("/api/v1/recruitment/settings", get(settings_get).post(settings_update))
+        .route("/api/v1/recruitment/seo-settings", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/custom-domain", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/about-company", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/application-tips", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/what-happens-next", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/need-help", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/tracking-faq", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/dashboard-welcome-card", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/offer-letter-template", get(recruitment_section_get).post(recruitment_section_update))
+        .route("/api/v1/recruitment/offer-letter-placeholders", get(recruitment_section_get))
         .route("/api/v1/recruitment/job-postings/{id}/toggle-publish", post(toggle_publish))
         .route("/api/v1/recruitment/job-postings/{id}/update-status", patch(job_posting_status))
         .route("/api/v1/recruitment/candidates/{id}/update-status", patch(candidate_status))

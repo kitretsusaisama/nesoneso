@@ -91,6 +91,48 @@ async fn recruitment_package_end_to_end() {
     let settings_get = ok(app(), authed("GET", "/api/v1/recruitment/settings", &token, None), "settings get").await;
     assert_eq!(settings_get["data"].as_array().unwrap().len(), 2);
 
+    // Split settings sections.
+    let seo = ok(app(), authed("GET", "/api/v1/recruitment/seo-settings", &token, None), "seo get").await;
+    assert_eq!(seo["data"]["settings"]["metaTitle"], "");
+    ok(app(), authed("POST", "/api/v1/recruitment/seo-settings", &token, Some(json!({
+        "settings": {"metaTitle": "Acme Careers", "metaDescription": "Find jobs", "metaKeywords": "jobs", "metaImage": "/logo.png"}
+    }))), "seo update").await;
+    let seo = ok(app(), authed("GET", "/api/v1/recruitment/seo-settings", &token, None), "seo get 2").await;
+    assert_eq!(seo["data"]["settings"]["metaTitle"], "Acme Careers");
+    ok(app(), authed("POST", "/api/v1/recruitment/about-company", &token, Some(json!({
+        "settings": {"ourMission": "Ship it", "companySize": "50", "industry": "Software"}
+    }))), "about company update").await;
+    let about = ok(app(), authed("GET", "/api/v1/recruitment/about-company", &token, None), "about company get").await;
+    assert_eq!(about["data"]["settings"]["industry"], "Software");
+    ok(app(), authed("POST", "/api/v1/recruitment/application-tips", &token, Some(json!({
+        "settings": {"tips": [{"title": "Bring your CV"}]}
+    }))), "application tips update").await;
+    let tips = ok(app(), authed("GET", "/api/v1/recruitment/application-tips", &token, None), "application tips get").await;
+    assert_eq!(tips["data"]["settings"]["tips"][0]["title"], "Bring your CV");
+    ok(app(), authed("POST", "/api/v1/recruitment/custom-domain", &token, Some(json!({
+        "custom_domain": "https://Careers.Example.Test/"
+    }))), "custom domain update").await;
+    let domain = ok(app(), authed("GET", "/api/v1/recruitment/custom-domain", &token, None), "custom domain get").await;
+    assert_eq!(domain["data"]["customDomain"], "careers.example.test");
+    ok(app(), authed("POST", "/api/v1/recruitment/need-help", &token, Some(json!({
+        "settings": {"description": "We are here", "email": "help@example.test", "phone": "555-0100"}
+    }))), "need help update").await;
+    let help = ok(app(), authed("GET", "/api/v1/recruitment/need-help", &token, None), "need help get").await;
+    assert_eq!(help["data"]["settings"]["email"], "help@example.test");
+    ok(app(), authed("POST", "/api/v1/recruitment/tracking-faq", &token, Some(json!({
+        "settings": {"faqs": [{"question": "How?", "answer": "Track it"}]}
+    }))), "tracking faq update").await;
+    let faq = ok(app(), authed("GET", "/api/v1/recruitment/tracking-faq", &token, None), "tracking faq get").await;
+    assert_eq!(faq["data"]["settings"]["faqs"][0]["answer"], "Track it");
+    ok(app(), authed("POST", "/api/v1/recruitment/offer-letter-template", &token, Some(json!({
+        "settings": {"templates": {"en": "Hello {applicant_name}"}}
+    }))), "offer letter template update").await;
+    let template = ok(app(), authed("GET", "/api/v1/recruitment/offer-letter-template", &token, None), "offer letter template get").await;
+    assert_eq!(template["data"]["settings"]["templates"]["en"], "Hello {applicant_name}");
+    assert_eq!(template["data"]["settings"]["languages"]["en"]["name"], "English");
+    let placeholders = ok(app(), authed("GET", "/api/v1/recruitment/offer-letter-placeholders", &token, None), "offer letter placeholders").await;
+    assert_eq!(placeholders["data"]["placeholders"]["{applicant_name}"], "Applicant Name");
+
     let jt = ok(app(), authed("POST", "/api/v1/recruitment/job-types", &token, Some(json!({"name": "Full Time", "is_active": true, "description": "Permanent"}))), "job type").await;
     let jt_id = jt["data"]["id"].as_i64().unwrap();
     let src = ok(app(), authed("POST", "/api/v1/recruitment/candidate-sources", &token, Some(json!({"name": "LinkedIn", "is_active": true}))), "candidate source").await;
