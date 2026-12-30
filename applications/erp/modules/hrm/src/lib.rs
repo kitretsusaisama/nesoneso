@@ -1273,7 +1273,7 @@ async fn clock_in(
                 .await
                 .map_err(pg)?;
                 let id = if let Some(id) = existing {
-                    sqlx::query("UPDATE attendances SET clock_in = now(), updated_at = now() WHERE id = $1")
+                    sqlx::query("UPDATE attendances SET clock_in = now(), clock_out = NULL, total_hour = NULL, updated_at = now() WHERE id = $1")
                         .bind(id)
                         .execute(&mut **tx)
                         .await
@@ -1820,6 +1820,459 @@ async fn hrm_dashboard(
     Ok(Json(json!(Envelope::ok(data))).into_response())
 }
 
+async fn hrm_mobile_home(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/home";
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let employee: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM employees WHERE user_id = $1 AND created_by = $2 LIMIT 1) t",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let shift_id = employee
+                    .as_ref()
+                    .and_then(|e| e.get("shift"))
+                    .and_then(Value::as_i64);
+                let shift: Option<Value> = if let Some(shift_id) = shift_id {
+                    sqlx::query_scalar(
+                        "SELECT row_to_json(t) FROM (SELECT id, shift_name, is_night_shift FROM shifts WHERE id = $1 AND created_by = $2) t",
+                    )
+                    .bind(shift_id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?
+                } else {
+                    None
+                };
+                let pending: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM attendances WHERE employee_id = $1 AND created_by = $2 \
+                     AND clock_in IS NOT NULL AND clock_out IS NULL ORDER BY clock_in DESC LIMIT 1) t",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let today: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM attendances WHERE employee_id = $1 AND created_by = $2 \
+                     AND date = CURRENT_DATE ORDER BY id DESC LIMIT 1) t",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let active = pending.clone().or_else(|| today.clone());
+                let leaves: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT la.id, lt.name AS title, la.start_date::text, la.end_date::text, COALESCE(la.reason, '') AS reason \
+                     FROM leave_applications la LEFT JOIN leave_types lt ON lt.id = la.leave_type_id \
+                     WHERE la.employee_id = $1 AND la.created_by = $2 AND la.status = 'approved' \
+                     AND la.start_date <= CURRENT_DATE AND la.end_date >= CURRENT_DATE ORDER BY la.id) t",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let holidays: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, start_date::text, end_date::text FROM holidays \
+                     WHERE created_by = $1 AND start_date <= CURRENT_DATE AND end_date >= CURRENT_DATE ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let announcements: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, title, start_date, end_date, description FROM announcements \
+                     WHERE created_by = $1 AND status = 'active' AND start_date <= CURRENT_DATE AND end_date >= CURRENT_DATE ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let working_days_raw: Option<String> = sqlx::query_scalar(
+                    "SELECT value FROM settings WHERE key = 'working_days' AND created_by = $1 LIMIT 1",
+                )
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let working_days: Vec<i64> = working_days_raw
+                    .and_then(|v| serde_json::from_str(&v).ok())
+                    .unwrap_or_else(|| vec![1, 2, 3, 4, 5]);
+                let today_dow: i64 = sqlx::query_scalar("SELECT EXTRACT(DOW FROM CURRENT_DATE)::bigint")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                let is_working_day = working_days.contains(&today_dow);
+                let is_on_leave = !leaves.is_empty();
+                let is_holiday = !holidays.is_empty();
+                let is_clockin = pending.is_some();
+                let day_names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+                let mut working_day_names = serde_json::Map::new();
+                for day in &working_days {
+                    if let Some(name) = day_names.get(*day as usize) {
+                        working_day_names.insert(day.to_string(), json!(name));
+                    }
+                }
+                let total_hour = active
+                    .as_ref()
+                    .and_then(|a| a.get("total_hour"))
+                    .and_then(Value::as_f64)
+                    .map(|h| format!("{h:.2} hours"));
+                Ok(json!({
+                    "is_clockin": if is_clockin { 1 } else { 0 },
+                    "attendance_id": active.as_ref().and_then(|a| a.get("id")).cloned().unwrap_or(json!(0)),
+                    "clock_in": active.as_ref().and_then(|a| a.get("clock_in")).cloned().unwrap_or(Value::Null),
+                    "clock_out": active.as_ref().and_then(|a| a.get("clock_out")).cloned().unwrap_or(Value::Null),
+                    "can_clock": is_working_day && !is_on_leave && !is_holiday,
+                    "total_hour": total_hour,
+                    "is_holiday": is_holiday,
+                    "is_on_leave": is_on_leave,
+                    "is_working_day": is_working_day,
+                    "announcements": announcements,
+                    "holidays": holidays,
+                    "leaves": leaves,
+                    "shift": shift,
+                    "employee": employee,
+                    "working_days": Value::Object(working_day_names),
+                }))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn hrm_mobile_events(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/events";
+    let month = body.get("month").and_then(Value::as_i64);
+    let year = body.get("year").and_then(Value::as_i64);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let sql = if month.is_some() && year.is_some() {
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT e.*, et.event_type FROM events e \
+                     LEFT JOIN event_types et ON et.id = e.event_type_id \
+                     WHERE e.created_by = $1 AND (\
+                       (EXTRACT(MONTH FROM e.start_date) = $2 AND EXTRACT(YEAR FROM e.start_date) = $3) OR \
+                       (EXTRACT(MONTH FROM e.end_date) = $2 AND EXTRACT(YEAR FROM e.end_date) = $3)\
+                     ) ORDER BY e.id DESC) t"
+                } else {
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT e.*, et.event_type FROM events e \
+                     LEFT JOIN event_types et ON et.id = e.event_type_id \
+                     WHERE e.created_by = $1 ORDER BY e.id DESC) t"
+                };
+                let mut q = sqlx::query_scalar(sql).bind(actor.company_id);
+                if let (Some(month), Some(year)) = (month, year) {
+                    q = q.bind(month).bind(year);
+                }
+                q.fetch_all(&mut **tx).await.map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_mobile_holidays(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/holidays-list";
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, start_date::text, end_date::text FROM holidays \
+                     WHERE created_by = $1 ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_mobile_attendance_history(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/attendence-history";
+    let monthly = body.get("type").and_then(Value::as_str) == Some("monthly");
+    let month = if monthly {
+        body.get("month").and_then(Value::as_i64)
+    } else {
+        None
+    };
+    let year = body.get("year").and_then(Value::as_i64);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT a.date::text AS date, a.id, a.status, a.clock_in, a.clock_out, \
+                     COALESCE(ROUND(a.total_hour, 2)::text, '0') || ' hours' AS total_hours \
+                     FROM attendances a \
+                     WHERE a.employee_id = $1 AND a.created_by = $2 \
+                     AND EXTRACT(MONTH FROM a.date)::int = COALESCE($3::int, EXTRACT(MONTH FROM CURRENT_DATE)::int) \
+                     AND EXTRACT(YEAR FROM a.date)::int = COALESCE($4::int, EXTRACT(YEAR FROM CURRENT_DATE)::int) \
+                     ORDER BY a.date DESC, a.id DESC) t",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .bind(month)
+                .bind(year)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_mobile_clock(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "clockin" => clock_in(State(state), Extension(actor)).await,
+        "clockout" => clock_out(State(state), Extension(actor)).await,
+        _ => Err(problem_response(
+            &AppError::validation("type must be clockin or clockout"),
+            Some("/api/v1/hrm/mobile/clock-in-out"),
+        )),
+    }
+}
+
+async fn hrm_mobile_leaves(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/get-leaves";
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-leave-applications",
+            "manage-any-leave-applications",
+            "manage-own-leave-applications",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT la.id, la.employee_id, la.start_date::text, la.end_date::text, la.total_days, la.status, \
+                     la.reason, la.approver_comment, la.leave_type_id, la.attachment, la.created_by, lt.name AS leave_type_name \
+                     FROM leave_applications la LEFT JOIN leave_types lt ON lt.id = la.leave_type_id \
+                     WHERE la.created_by = $1 ORDER BY la.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_mobile_leave_types(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/get-leaves-types";
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let rows: Vec<(i64, String, Option<String>, i64, i64, i64)> = sqlx::query_as(
+                    "SELECT lt.id, lt.name, lt.description, COALESCE(lt.max_days_per_year, 0)::bigint, \
+                     COALESCE(SUM(la.total_days) FILTER (WHERE la.status = 'approved'), 0)::bigint, \
+                     COALESCE(SUM(la.total_days) FILTER (WHERE la.status = 'pending'), 0)::bigint \
+                     FROM leave_types lt \
+                     LEFT JOIN leave_applications la ON la.leave_type_id = lt.id AND la.employee_id = $2 \
+                       AND la.created_by = $1 AND EXTRACT(YEAR FROM la.start_date) = EXTRACT(YEAR FROM CURRENT_DATE) \
+                     WHERE lt.created_by = $1 \
+                     GROUP BY lt.id, lt.name, lt.description, lt.max_days_per_year ORDER BY lt.id DESC",
+                )
+                .bind(actor.company_id)
+                .bind(actor.user.id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(id, name, description, total, approved, pending)| {
+                        let used = approved + pending;
+                        json!({
+                            "id": id,
+                            "name": name,
+                            "description": description,
+                            "leave_balance": {
+                                "total_leaves": total,
+                                "approved_leaves": approved,
+                                "pending_leaves": pending,
+                                "used_leaves": used,
+                                "available_leaves": total - used,
+                            }
+                        })
+                    })
+                    .collect())
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn hrm_mobile_leave_request(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/hrm/mobile/leave-request";
+    require(&state, &actor, "create-leave-applications")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let leave_type_id = body.get("leave_type_id").and_then(Value::as_i64);
+    let start_date = text("start_date");
+    let end_date = text("end_date");
+    let reason = text("reason");
+    if leave_type_id.is_none() || start_date.is_empty() || end_date.is_empty() || reason.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("leave_type_id, start_date, end_date, and reason are required"),
+            Some(err_uri),
+        ));
+    }
+    let leave_type_id = leave_type_id.unwrap_or_default();
+    let attachment = body
+        .get("attachment")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let total_days: i64 =
+                    sqlx::query_scalar("SELECT (($2::date - $1::date) + 1)::bigint")
+                        .bind(&start_date)
+                        .bind(&end_date)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?;
+                if total_days <= 0 {
+                    return Err(AppError::validation("end_date must be on or after start_date"));
+                }
+                let max_days: Option<i64> = sqlx::query_scalar(
+                    "SELECT max_days_per_year::bigint FROM leave_types WHERE id = $1 AND created_by = $2",
+                )
+                .bind(leave_type_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(max_days) = max_days else {
+                    return Err(AppError::validation("Invalid leave type selected."));
+                };
+                let overlap: Option<(String, String)> = sqlx::query_as(
+                    "SELECT start_date::text, end_date::text FROM leave_applications \
+                     WHERE employee_id = $1 AND created_by = $2 AND status IN ('approved','pending') \
+                     AND start_date <= $4::date AND end_date >= $3::date ORDER BY id LIMIT 1",
+                )
+                .bind(actor.user.id)
+                .bind(actor.company_id)
+                .bind(&start_date)
+                .bind(&end_date)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if let Some((from, to)) = overlap {
+                    return Err(AppError::conflict(format!(
+                        "Leave already applied for overlapping dates from {from} to {to}"
+                    )));
+                }
+                let used: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(total_days), 0)::bigint FROM leave_applications \
+                     WHERE employee_id = $1 AND leave_type_id = $2 AND created_by = $3 \
+                     AND status IN ('approved','pending') AND EXTRACT(YEAR FROM start_date) = EXTRACT(YEAR FROM $4::date)",
+                )
+                .bind(actor.user.id)
+                .bind(leave_type_id)
+                .bind(actor.company_id)
+                .bind(&start_date)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let available = max_days - used;
+                if total_days > available {
+                    return Err(AppError::validation(format!(
+                        "Insufficient leave balance. Available Leave:{available}, Requested Leave:{total_days}"
+                    )));
+                }
+                sqlx::query_scalar(
+                    "INSERT INTO leave_applications (start_date, end_date, total_days, reason, status, employee_id, \
+                     leave_type_id, attachment, creator_id, created_by, created_at, updated_at) \
+                     VALUES ($1::date, $2::date, $3::int, $4, 'pending', $5, $6, $7, $5, $8, now(), now()) \
+                     RETURNING row_to_json(leave_applications)",
+                )
+                .bind(&start_date)
+                .bind(&end_date)
+                .bind(total_days)
+                .bind(&reason)
+                .bind(actor.user.id)
+                .bind(leave_type_id)
+                .bind(attachment.as_deref())
+                .bind(actor.company_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&BRANCHES))
@@ -1887,6 +2340,14 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/hrm/payroll-entries/{id}/pay", patch(payroll_entry_pay))
         .route("/api/v1/hrm/payroll-entries/{id}/print", get(payroll_entry_print))
         .route("/api/v1/hrm/dashboard", get(hrm_dashboard))
+        .route("/api/v1/hrm/mobile/home", get(hrm_mobile_home))
+        .route("/api/v1/hrm/mobile/events", post(hrm_mobile_events))
+        .route("/api/v1/hrm/mobile/holidays-list", get(hrm_mobile_holidays))
+        .route("/api/v1/hrm/mobile/attendence-history", post(hrm_mobile_attendance_history))
+        .route("/api/v1/hrm/mobile/clock-in-out", post(hrm_mobile_clock))
+        .route("/api/v1/hrm/mobile/get-leaves", get(hrm_mobile_leaves))
+        .route("/api/v1/hrm/mobile/leave-request", post(hrm_mobile_leave_request))
+        .route("/api/v1/hrm/mobile/get-leaves-types", get(hrm_mobile_leave_types))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth,

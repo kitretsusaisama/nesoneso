@@ -344,6 +344,32 @@ async fn hrm_package_end_to_end() {
     let dash = ok(app(), authed("GET", "/api/v1/hrm/dashboard", &admin_token, None), "hrm dashboard").await;
     assert_eq!(dash["data"]["employees"], 2);
 
+    // Mobile employee API.
+    let mobile_home = ok(app(), authed("GET", "/api/v1/hrm/mobile/home", &admin_token, None), "mobile home").await;
+    assert_eq!(mobile_home["data"]["is_working_day"], true);
+    assert_eq!(mobile_home["data"]["shift"]["shift_name"], "Day");
+    assert_eq!(mobile_home["data"]["can_clock"], true);
+    let mobile_events = ok(app(), authed("POST", "/api/v1/hrm/mobile/events", &admin_token, Some(json!({"month": 12, "year": 2026}))), "mobile events").await;
+    assert!(mobile_events["data"].as_array().unwrap().iter().any(|e| e["title"] == "Planning"));
+    let mobile_holidays = ok(app(), authed("GET", "/api/v1/hrm/mobile/holidays-list", &admin_token, None), "mobile holidays").await;
+    assert!(mobile_holidays["data"].as_array().unwrap().iter().any(|h| h["name"] == "New Year"));
+    let history = ok(app(), authed("POST", "/api/v1/hrm/mobile/attendence-history", &admin_token, Some(json!({"type": "monthly", "month": 12, "year": 2026}))), "mobile attendance history").await;
+    assert!(!history["data"].as_array().unwrap().is_empty());
+    ok(app(), authed("POST", "/api/v1/hrm/mobile/clock-in-out", &admin_token, Some(json!({"type": "clockin"}))), "mobile clock in").await;
+    let clock_status = ok(app(), authed("GET", "/api/v1/hrm/attendances/clock-status", &admin_token, None), "mobile clock status").await;
+    assert_eq!(clock_status["data"]["is_clocked_in"], true);
+    ok(app(), authed("POST", "/api/v1/hrm/mobile/clock-in-out", &admin_token, Some(json!({"type": "clockout"}))), "mobile clock out").await;
+    let leave_types = ok(app(), authed("GET", "/api/v1/hrm/mobile/get-leaves-types", &admin_token, None), "mobile leave types").await;
+    assert_eq!(leave_types["data"][0]["name"], "Annual");
+    assert_eq!(leave_types["data"][0]["leave_balance"]["total_leaves"], 20);
+    let leaves = ok(app(), authed("GET", "/api/v1/hrm/mobile/get-leaves", &admin_token, None), "mobile leaves").await;
+    assert!(leaves["data"].as_array().unwrap().iter().any(|l| l["reason"] == "Family trip"));
+    let requested = ok(app(), authed("POST", "/api/v1/hrm/mobile/leave-request", &admin_token, Some(json!({
+        "leave_type_id": ltype_id, "start_date": "2027-03-01", "end_date": "2027-03-02", "reason": "Conference"
+    }))), "mobile leave request").await;
+    assert_eq!(requested["data"]["status"], "pending");
+    assert_eq!(requested["data"]["total_days"], 2);
+
     let audit_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM erp_audit_log WHERE action LIKE 'hrm.%'")
         .fetch_one(&db.pool).await.unwrap();
     assert!(audit_count > 0);
