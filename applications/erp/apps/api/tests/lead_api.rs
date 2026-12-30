@@ -122,6 +122,16 @@ async fn lead_package_end_to_end() {
     let ls = ok(app(), authed("POST", &format!("/api/v1/crm/leads/{lead_id}/assign-sources"), &token, Some(json!({"source_ids": [source_id]}))), "assign lead source").await;
     assert_eq!(ls["data"]["sources"], source_id.to_string());
     ok(app(), authed("DELETE", &format!("/api/v1/crm/leads/{lead_id}/sources/{source_id}"), &token, None), "remove lead source").await;
+    let existing_clients = ok(app(), authed("GET", "/api/v1/crm/leads/existing-clients", &token, None), "existing clients").await;
+    assert_eq!(existing_clients["data"].as_array().unwrap().len(), 0);
+    let available_users = ok(app(), authed("GET", &format!("/api/v1/crm/leads/{lead_id}/available-users"), &token, None), "lead available users").await;
+    assert!(available_users["data"].is_array());
+    let available_products = ok(app(), authed("GET", &format!("/api/v1/crm/leads/{lead_id}/available-products"), &token, None), "lead available products").await;
+    assert!(available_products["data"].as_array().unwrap().iter().any(|p| p["id"] == product_id));
+    let available_sources = ok(app(), authed("GET", &format!("/api/v1/crm/leads/{lead_id}/available-sources"), &token, None), "lead available sources").await;
+    assert!(available_sources["data"].as_array().unwrap().iter().any(|s| s["id"] == source_id));
+    let moved_lead = ok(app(), authed("POST", "/api/v1/crm/leads/order", &token, Some(json!({"lead_id": lead_id, "stage_id": stage2_id}))), "lead order").await;
+    assert_eq!(moved_lead["data"]["stage_id"], stage2_id);
 
     ok(app(), authed("POST", "/api/v1/crm/tasks", &token, Some(json!({"lead_id": lead_id, "name": "Follow up", "date": "2026-12-16", "priority": "high", "status": "pending"}))), "lead task").await;
     ok(app(), authed("POST", "/api/v1/crm/calls", &token, Some(json!({"lead_id": lead_id, "subject": "Intro", "call_type": "outbound", "duration": "10", "user_id": admin_id}))), "lead call").await;
@@ -152,6 +162,16 @@ async fn lead_package_end_to_end() {
     let ds = ok(app(), authed("POST", &format!("/api/v1/crm/deals/{deal_id}/assign-sources"), &token, Some(json!({"source_ids": [source_id]}))), "deal sources").await;
     assert_eq!(ds["data"]["sources"][0], source_id);
     ok(app(), authed("DELETE", &format!("/api/v1/crm/deals/{deal_id}/sources/{source_id}"), &token, None), "deal remove source").await;
+    let deal_users = ok(app(), authed("GET", &format!("/api/v1/crm/deals/{deal_id}/available-users"), &token, None), "deal available users").await;
+    assert!(deal_users["data"].is_array());
+    let deal_products = ok(app(), authed("GET", &format!("/api/v1/crm/deals/{deal_id}/available-products"), &token, None), "deal available products").await;
+    assert!(deal_products["data"].as_array().unwrap().iter().any(|p| p["id"] == product_id));
+    let deal_sources = ok(app(), authed("GET", &format!("/api/v1/crm/deals/{deal_id}/available-sources"), &token, None), "deal available sources").await;
+    assert!(deal_sources["data"].as_array().unwrap().iter().any(|s| s["id"] == source_id));
+    let moved_deal = ok(app(), authed("POST", "/api/v1/crm/deals/order", &token, Some(json!({"deal_id": deal_id, "stage_id": dstage_id}))), "deal order").await;
+    assert_eq!(moved_deal["data"]["stage_id"], dstage_id);
+    let existing_clients = ok(app(), authed("GET", "/api/v1/crm/leads/existing-clients", &token, None), "existing clients after conversion").await;
+    assert!(existing_clients["data"].as_array().unwrap().iter().any(|c| c["email"] == "ada.client@example.test"));
     ok(app(), authed("POST", "/api/v1/deal/tasks", &token, Some(json!({"deal_id": deal_id, "name": "Send proposal", "date": "2026-12-20", "priority": "medium", "status": "pending"}))), "deal task").await;
     ok(app(), authed("POST", "/api/v1/deal/calls", &token, Some(json!({"deal_id": deal_id, "subject": "Pricing", "call_type": "outbound", "duration": "15", "user_id": admin_id}))), "deal call").await;
 

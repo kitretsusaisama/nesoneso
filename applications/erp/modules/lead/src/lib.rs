@@ -739,6 +739,409 @@ child_routes!(deal_emails_list, deal_emails_create, deal_emails_update, deal_ema
 child_routes!(lead_files_list, lead_files_create, lead_files_update, lead_files_delete, "lead_files", "leads", "lead_id", LEAD_FILE_COLS, "create-lead-files", "edit-leads", "delete-lead-files", "manage-leads");
 child_routes!(deal_files_list, deal_files_create, deal_files_update, deal_files_delete, "deal_files", "deals", "deal_id", DEAL_FILE_COLS, "create-deal-files", "edit-deals", "delete-deal-files", "manage-deals");
 
+async fn lead_existing_clients(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads/existing-clients";
+    require_any(&state, &actor, &["manage-leads", "create-leads", "manage-deals", "create-deals"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, email, COALESCE(avatar, '') AS avatar \
+                     FROM users WHERE created_by = $1 AND \"type\" = 'client' ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_available_users(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads";
+    require_any(&state, &actor, &["manage-leads", "create-lead-users"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM leads WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT u.id, u.name, COALESCE(u.avatar, '') AS avatar \
+                     FROM users u WHERE u.created_by = $1 \
+                     AND NOT EXISTS (SELECT 1 FROM user_leads ul WHERE ul.lead_id = $2 AND ul.user_id = u.id) \
+                     ORDER BY u.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_available_products(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads";
+    require_any(&state, &actor, &["manage-leads", "create-lead-products"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM leads WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT p.id, p.name FROM product_service_items p \
+                     WHERE p.created_by = $1 AND NOT (p.id::text = ANY(string_to_array(\
+                       COALESCE((SELECT l.products FROM leads l WHERE l.id = $2 AND l.created_by = $1), ''), ','))) \
+                     ORDER BY p.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_available_sources(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads";
+    require_any(&state, &actor, &["manage-leads", "create-lead-sources"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM leads WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT s.id, s.name FROM sources s \
+                     WHERE s.created_by = $1 AND NOT (s.id::text = ANY(string_to_array(\
+                       COALESCE((SELECT l.sources FROM leads l WHERE l.id = $2 AND l.created_by = $1), ''), ','))) \
+                     ORDER BY s.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_order(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/leads/order";
+    require(&state, &actor, "edit-leads").map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let lead_id = body.get("lead_id").and_then(Value::as_i64)
+        .ok_or_else(|| problem_response(&AppError::validation("lead_id is required"), Some(err_uri)))?;
+    let stage_id = body.get("stage_id").and_then(Value::as_i64)
+        .ok_or_else(|| problem_response(&AppError::validation("stage_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let stage_ok: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM lead_stages WHERE id = $1 AND created_by = $2",
+                )
+                .bind(stage_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if stage_ok.is_none() {
+                    return Err(AppError::not_found("lead stage"));
+                }
+                let row: Option<Value> = sqlx::query_scalar(
+                    "UPDATE leads SET stage_id = $1, updated_at = now() \
+                     WHERE id = $2 AND created_by = $3 RETURNING row_to_json(leads)",
+                )
+                .bind(stage_id)
+                .bind(lead_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(row) = row else {
+                    return Err(AppError::not_found("lead"));
+                };
+                emit(tx, &actor, "crm.lead.moved", "crm.lead", &lead_id.to_string(), &json!({"stage_id": stage_id})).await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn deal_available_products(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/deals";
+    require_any(&state, &actor, &["manage-deals", "create-deal-products"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM deals WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT p.id, p.name FROM product_service_items p \
+                     WHERE p.created_by = $1 AND NOT (p.id IN (\
+                       SELECT (jsonb_array_elements_text(COALESCE(\
+                         (SELECT d.products FROM deals d WHERE d.id = $2 AND d.created_by = $1), '[]'::jsonb)))::bigint)) \
+                     ORDER BY p.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("deal"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn deal_available_sources(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/deals";
+    require_any(&state, &actor, &["manage-deals", "create-deal-sources"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM deals WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT s.id, s.name FROM sources s \
+                     WHERE s.created_by = $1 AND NOT (s.id IN (\
+                       SELECT (jsonb_array_elements_text(COALESCE(\
+                         (SELECT d.sources FROM deals d WHERE d.id = $2 AND d.created_by = $1), '[]'::jsonb)))::bigint)) \
+                     ORDER BY s.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("deal"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn deal_available_users(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/deals";
+    require_any(&state, &actor, &["manage-deals", "create-deal-users"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Option<Vec<Value>> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM deals WHERE id = $1 AND created_by = $2",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                let rows: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT u.id, u.name, COALESCE(u.avatar, '') AS avatar \
+                     FROM users u WHERE u.created_by = $1 \
+                     AND NOT EXISTS (SELECT 1 FROM user_deals ud WHERE ud.deal_id = $2 AND ud.user_id = u.id) \
+                     ORDER BY u.id) t",
+                )
+                .bind(actor.company_id)
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(Some(rows))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(rows) = rows else {
+        return Err(problem_response(&AppError::not_found("deal"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn deal_order(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/deals/order";
+    require(&state, &actor, "edit-deals").map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let deal_id = body.get("deal_id").and_then(Value::as_i64)
+        .ok_or_else(|| problem_response(&AppError::validation("deal_id is required"), Some(err_uri)))?;
+    let stage_id = body.get("stage_id").and_then(Value::as_i64)
+        .ok_or_else(|| problem_response(&AppError::validation("stage_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let stage_ok: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM deal_stages WHERE id = $1 AND created_by = $2",
+                )
+                .bind(stage_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if stage_ok.is_none() {
+                    return Err(AppError::not_found("deal stage"));
+                }
+                let row: Option<Value> = sqlx::query_scalar(
+                    "UPDATE deals SET stage_id = $1, updated_at = now() \
+                     WHERE id = $2 AND created_by = $3 RETURNING row_to_json(deals)",
+                )
+                .bind(stage_id)
+                .bind(deal_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(row) = row else {
+                    return Err(AppError::not_found("deal"));
+                };
+                emit(tx, &actor, "crm.deal.moved", "crm.deal", &deal_id.to_string(), &json!({"stage_id": stage_id})).await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&PIPELINES))
@@ -786,6 +1189,15 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/crm/deals/{id}/assign-sources", post(deal_assign_sources))
         .route("/api/v1/crm/deals/{id}/sources/{source}", delete(deal_remove_source))
         .route("/api/v1/crm/leads/save-default-pipeline", post(save_default_pipeline))
+        .route("/api/v1/crm/leads/existing-clients", get(lead_existing_clients))
+        .route("/api/v1/crm/leads/{id}/available-users", get(lead_available_users))
+        .route("/api/v1/crm/leads/{id}/available-products", get(lead_available_products))
+        .route("/api/v1/crm/leads/{id}/available-sources", get(lead_available_sources))
+        .route("/api/v1/crm/leads/order", post(lead_order))
+        .route("/api/v1/crm/deals/{id}/available-users", get(deal_available_users))
+        .route("/api/v1/crm/deals/{id}/available-products", get(deal_available_products))
+        .route("/api/v1/crm/deals/{id}/available-sources", get(deal_available_sources))
+        .route("/api/v1/crm/deals/order", post(deal_order))
         .route("/api/v1/crm/deals/save-default-pipeline", post(save_default_pipeline))
         .route("/api/v1/crm/reports/leads", get(reports_leads))
         .route("/api/v1/crm/reports/deals", get(reports_deals))
