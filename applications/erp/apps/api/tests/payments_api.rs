@@ -141,6 +141,20 @@ async fn payments_package_end_to_end() {
         .bind(admin_id).bind(&order_id).fetch_one(&db.pool).await.unwrap();
     assert_eq!(coupon_uses, 1);
 
+    // Module add-on prices come from the add_ons table.
+    sqlx::query(
+        "INSERT INTO add_ons (module, name, monthly_price, yearly_price, is_enable, for_admin, package_name, priority, created_at, updated_at) \
+         VALUES ('Recruitment', 'Recruitment', 15, 100, true, false, 'Recruitment', 0, now(), now())",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let initiated_module = ok(app(), authed("POST", "/api/v1/payments/gateways/stripe/plan/company/payment", &token, Some(json!({
+        "plan_id": plan_id, "time_period": "Month", "user_module_input": "Recruitment"
+    }))), "stripe module add-on initiate").await;
+    assert_eq!(initiated_module["data"]["amount"], 115.0);
+    assert_eq!(initiated_module["data"]["order"]["price"], 115.0);
+
     // Failed payment flow via mock Razorpay.
     ok(app(), authed("POST", "/api/v1/payments/gateways/razorpay/settings", &token, Some(json!({
         "settings": {"razorpay_enabled": "on", "razorpay_public_key": "mock_pub", "razorpay_secret_key": "mock_sec"}

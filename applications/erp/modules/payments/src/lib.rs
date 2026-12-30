@@ -477,6 +477,31 @@ fn module_extra_price(plan: &Value, selected: &str, yearly: bool) -> f64 {
     total
 }
 
+async fn module_extra_price_in(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &Value,
+    selected: &str,
+    yearly: bool,
+) -> Result<f64, AppError> {
+    let mut total = 0.0;
+    for name in selected.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let column = if yearly { "yearly_price" } else { "monthly_price" };
+        let sql = format!(
+            "SELECT {column}::float8 FROM add_ons WHERE module = $1 OR name = $1 LIMIT 1"
+        );
+        let db_price: Option<f64> = sqlx::query_scalar(&sql)
+            .bind(name)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)?;
+        total += match db_price {
+            Some(price) => price,
+            None => module_extra_price(plan, name, yearly),
+        };
+    }
+    Ok(total)
+}
+
 #[derive(Debug, Deserialize)]
 struct InitiateInput {
     #[serde(alias = "plan")]
@@ -548,7 +573,7 @@ async fn initiate_payment(
                 let price_key = if yearly { "package_price_yearly" } else { "package_price_monthly" };
                 let mut price = num(plan.get(price_key));
                 let modules = input.user_module_input.clone().unwrap_or_default();
-                price += module_extra_price(&plan, &modules, yearly);
+                price += module_extra_price_in(tx, &plan, &modules, yearly).await?;
                 let coupon_code = input.coupon_code.clone().unwrap_or_default();
                 let mut discount_amount = 0.0;
                 if !coupon_code.is_empty() {
