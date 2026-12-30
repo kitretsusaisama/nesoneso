@@ -2,7 +2,7 @@
 
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use eghil_framework::AppError;
 use eghil_http::Envelope;
@@ -444,6 +444,339 @@ async fn preview_contract(
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn contract_child_create(
+    state: ErpState,
+    actor: AuthenticatedActor,
+    contract_id: i64,
+    table: &'static str,
+    columns_sql: &'static str,
+    perm: &'static str,
+    mut body: Value,
+    err_uri: &'static str,
+) -> Result<Response, Response> {
+    require(&state, &actor, perm).map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM contracts WHERE id = $1 AND created_by = $2",
+                )
+                .bind(contract_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Err(AppError::not_found("contract"));
+                }
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("contract_id".into(), json!(contract_id));
+                    obj.entry("creator_id".to_string()).or_insert(json!(actor.user.id));
+                    obj.insert("created_by".into(), json!(actor.company_id));
+                    match table {
+                        "contract_attachments" => {
+                            obj.entry("uploaded_by".to_string()).or_insert(json!(actor.user.id));
+                        }
+                        "contract_comments" | "contract_notes" => {
+                            obj.entry("user_id".to_string()).or_insert(json!(actor.user.id));
+                            obj.entry("is_edited".to_string()).or_insert(json!(false));
+                        }
+                        "contract_renewals" => {
+                            obj.entry("status".to_string()).or_insert(json!("pending"));
+                        }
+                        "contract_signatures" => {
+                            obj.entry("user_id".to_string()).or_insert(json!(actor.user.id));
+                            obj.entry("signature_type".to_string()).or_insert(json!("digital"));
+                        }
+                        _ => {}
+                    }
+                }
+                let sql = format!(
+                    "INSERT INTO {table} ({columns_sql}, created_at, updated_at) \
+                     SELECT {columns_sql}, now(), now() FROM jsonb_populate_record(NULL::{table}, $1::jsonb) \
+                     RETURNING row_to_json({table})"
+                );
+                let row: Value = sqlx::query_scalar(&sql)
+                    .bind(body.to_string())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                let id = row.get("id").and_then(Value::as_i64).unwrap_or(0);
+                emit(tx, &actor, &format!("contract.{table}.created"), table, &id.to_string(), &json!({"contract_id": contract_id})).await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn contract_attachment_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(contract_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_create(
+        state,
+        actor,
+        contract_id,
+        "contract_attachments",
+        "contract_id, file_name, file_path, uploaded_by, creator_id, created_by",
+        "create-contract-attachments",
+        body,
+        "/api/v1/contract/{id}/attachments",
+    )
+    .await
+}
+
+async fn contract_comment_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(contract_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_create(
+        state,
+        actor,
+        contract_id,
+        "contract_comments",
+        "contract_id, user_id, comment, is_edited, creator_id, created_by",
+        "create-contract-comments",
+        body,
+        "/api/v1/contract/{id}/comments",
+    )
+    .await
+}
+
+async fn contract_note_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(contract_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_create(
+        state,
+        actor,
+        contract_id,
+        "contract_notes",
+        "contract_id, user_id, note, is_edited, creator_id, created_by",
+        "create-contract-notes",
+        body,
+        "/api/v1/contract/{id}/notes",
+    )
+    .await
+}
+
+async fn contract_renewal_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(contract_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_create(
+        state,
+        actor,
+        contract_id,
+        "contract_renewals",
+        "contract_id, start_date, end_date, value, notes, status, creator_id, created_by",
+        "create-contract-renewals",
+        body,
+        "/api/v1/contract/{id}/renewals",
+    )
+    .await
+}
+
+async fn contract_signature_create(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(contract_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_create(
+        state,
+        actor,
+        contract_id,
+        "contract_signatures",
+        "contract_id, user_id, signature_type, signature_data, signed_at, creator_id, created_by",
+        "create-contracts",
+        body,
+        "/api/v1/contract/{id}/signatures",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn contract_child_update(
+    state: ErpState,
+    actor: AuthenticatedActor,
+    _table: &'static str,
+    field: &'static str,
+    perm: &'static str,
+    id: i64,
+    body: Value,
+    err_uri: &'static str,
+) -> Result<Response, Response> {
+    require(&state, &actor, perm).map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let value = if field == "renewals" {
+        body
+    } else {
+        body.get("comment")
+            .or_else(|| body.get("note"))
+            .cloned()
+            .unwrap_or(body)
+    };
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let payload = value.get("value").or_else(|| value.get("text")).cloned().unwrap_or(value.clone());
+                let sql = match field {
+                    "comments" => "UPDATE contract_comments t SET comment = COALESCE($1, t.comment), is_edited = true, updated_at = now() \
+                        WHERE t.id = $2 AND EXISTS (SELECT 1 FROM contracts c WHERE c.id = t.contract_id AND c.created_by = $3) \
+                        RETURNING row_to_json(t)",
+                    "notes" => "UPDATE contract_notes t SET note = COALESCE($1, t.note), is_edited = true, updated_at = now() \
+                        WHERE t.id = $2 AND EXISTS (SELECT 1 FROM contracts c WHERE c.id = t.contract_id AND c.created_by = $3) \
+                        RETURNING row_to_json(t)",
+                    _ => "UPDATE contract_renewals t SET start_date = COALESCE(NULLIF($1::text, '')::date, t.start_date), \
+                        end_date = COALESCE(NULLIF($2::text, '')::date, t.end_date), \
+                        value = COALESCE($3::numeric, t.value), notes = COALESCE($4, t.notes), \
+                        status = COALESCE($5, t.status), updated_at = now() \
+                        WHERE t.id = $6 AND EXISTS (SELECT 1 FROM contracts c WHERE c.id = t.contract_id AND c.created_by = $7) \
+                        RETURNING row_to_json(t)",
+                };
+                let text_value = match &payload {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                };
+                if field == "renewals" {
+                    sqlx::query_scalar(sql)
+                        .bind(value.get("start_date").and_then(Value::as_str).unwrap_or(""))
+                        .bind(value.get("end_date").and_then(Value::as_str).unwrap_or(""))
+                        .bind(value.get("value").and_then(Value::as_f64))
+                        .bind(value.get("notes").and_then(Value::as_str))
+                        .bind(value.get("status").and_then(Value::as_str))
+                        .bind(id)
+                        .bind(actor.company_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(pg)
+                } else {
+                    sqlx::query_scalar(sql)
+                        .bind(text_value)
+                        .bind(id)
+                        .bind(actor.company_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("contract record"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn contract_comment_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_update(state, actor, "contract_comments", "comments", "edit-contract-comments", id, body, "/api/v1/contract/comments/{id}").await
+}
+
+async fn contract_note_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_update(state, actor, "contract_notes", "notes", "edit-contract-notes", id, body, "/api/v1/contract/notes/{id}").await
+}
+
+async fn contract_renewal_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    contract_child_update(state, actor, "contract_renewals", "renewals", "edit-contract-renewals", id, body, "/api/v1/contract/renewals/{id}").await
+}
+
+async fn contract_child_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    table: &'static str,
+    perm: &'static str,
+    err_uri: &'static str,
+) -> Result<Response, Response> {
+    require(&state, &actor, perm).map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(&format!(
+                    "DELETE FROM {table} t WHERE t.id = $1 AND EXISTS \
+                     (SELECT 1 FROM contracts c WHERE c.id = t.contract_id AND c.created_by = $2) RETURNING t.id"
+                ))
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("contract record"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"deleted": true, "id": id})))).into_response())
+}
+
+async fn contract_attachment_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    contract_child_delete(State(state), Extension(actor), Path(id), "contract_attachments", "delete-contract-attachments", "/api/v1/contract/attachments/{id}").await
+}
+
+async fn contract_comment_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    contract_child_delete(State(state), Extension(actor), Path(id), "contract_comments", "delete-contract-comments", "/api/v1/contract/comments/{id}").await
+}
+
+async fn contract_note_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    contract_child_delete(State(state), Extension(actor), Path(id), "contract_notes", "delete-contract-notes", "/api/v1/contract/notes/{id}").await
+}
+
+async fn contract_renewal_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    contract_child_delete(State(state), Extension(actor), Path(id), "contract_renewals", "delete-contract-renewals", "/api/v1/contract/renewals/{id}").await
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&TYPES))
@@ -469,6 +802,15 @@ pub fn router(state: ErpState) -> Router {
             "/api/v1/contract/settings",
             get(get_settings).post(store_settings),
         )
+        .route("/api/v1/contract/{id}/attachments", post(contract_attachment_create))
+        .route("/api/v1/contract/{id}/comments", post(contract_comment_create))
+        .route("/api/v1/contract/{id}/notes", post(contract_note_create))
+        .route("/api/v1/contract/{id}/renewals", post(contract_renewal_create))
+        .route("/api/v1/contract/{id}/signatures", post(contract_signature_create))
+        .route("/api/v1/contract/attachments/{id}", delete(contract_attachment_delete))
+        .route("/api/v1/contract/comments/{id}", put(contract_comment_update).delete(contract_comment_delete))
+        .route("/api/v1/contract/notes/{id}", put(contract_note_update).delete(contract_note_delete))
+        .route("/api/v1/contract/renewals/{id}", put(contract_renewal_update).delete(contract_renewal_delete))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth,

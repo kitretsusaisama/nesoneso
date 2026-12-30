@@ -1212,6 +1212,24 @@ async fn workdo_package_apis_end_to_end() {
         "contract signature",
     )
     .await;
+    let nested_attachment = ok(app(), authed("POST", &format!("/api/v1/contract/{contract_id}/attachments"), &admin_token, Some(json!({"file_name": "nested.pdf", "file_path": "/storage/nested.pdf"}))), "nested contract attachment").await;
+    let nested_attachment_id = nested_attachment["data"]["id"].as_i64().unwrap();
+    let nested_comment = ok(app(), authed("POST", &format!("/api/v1/contract/{contract_id}/comments"), &admin_token, Some(json!({"comment": "Nested comment"}))), "nested contract comment").await;
+    let nested_comment_id = nested_comment["data"]["id"].as_i64().unwrap();
+    let nested_note = ok(app(), authed("POST", &format!("/api/v1/contract/{contract_id}/notes"), &admin_token, Some(json!({"note": "Nested note"}))), "nested contract note").await;
+    let nested_note_id = nested_note["data"]["id"].as_i64().unwrap();
+    let nested_renewal = ok(app(), authed("POST", &format!("/api/v1/contract/{contract_id}/renewals"), &admin_token, Some(json!({"start_date": "2028-01-01", "end_date": "2028-12-31", "value": 5000}))), "nested contract renewal").await;
+    let nested_renewal_id = nested_renewal["data"]["id"].as_i64().unwrap();
+    let nested_comment = ok(app(), authed("PUT", &format!("/api/v1/contract/comments/{nested_comment_id}"), &admin_token, Some(json!({"comment": "Nested comment edited"}))), "nested contract comment update").await;
+    assert_eq!(nested_comment["data"]["comment"], "Nested comment edited");
+    let nested_note = ok(app(), authed("PUT", &format!("/api/v1/contract/notes/{nested_note_id}"), &admin_token, Some(json!({"note": "Nested note edited"}))), "nested contract note update").await;
+    assert_eq!(nested_note["data"]["note"], "Nested note edited");
+    let nested_renewal = ok(app(), authed("PUT", &format!("/api/v1/contract/renewals/{nested_renewal_id}"), &admin_token, Some(json!({"start_date": "2028-02-01", "status": "approved"}))), "nested contract renewal update").await;
+    assert_eq!(nested_renewal["data"]["status"], "approved");
+    ok(app(), authed("DELETE", &format!("/api/v1/contract/attachments/{nested_attachment_id}"), &admin_token, None), "nested contract attachment delete").await;
+    ok(app(), authed("DELETE", &format!("/api/v1/contract/comments/{nested_comment_id}"), &admin_token, None), "nested contract comment delete").await;
+    ok(app(), authed("DELETE", &format!("/api/v1/contract/notes/{nested_note_id}"), &admin_token, None), "nested contract note delete").await;
+    ok(app(), authed("DELETE", &format!("/api/v1/contract/renewals/{nested_renewal_id}"), &admin_token, None), "nested contract renewal delete").await;
     ok(
         app(),
         authed(
