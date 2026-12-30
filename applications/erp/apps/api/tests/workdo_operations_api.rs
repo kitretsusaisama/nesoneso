@@ -821,6 +821,18 @@ async fn workdo_package_apis_end_to_end() {
     )
     .await;
     let task_id = task["data"]["id"].as_i64().unwrap();
+    let completed = ok(
+        app(),
+        authed(
+            "PATCH",
+            &format!("/api/v1/training/trainings/{training_id}/tasks/{task_id}/complete"),
+            &admin_token,
+            None,
+        ),
+        "training task complete",
+    )
+    .await;
+    assert_eq!(completed["data"]["status"], "completed");
     ok(
         app(),
         authed(
@@ -834,6 +846,30 @@ async fn workdo_package_apis_end_to_end() {
     .await;
 
     // ---------------- Timesheet ----------------
+    // Attendance hours are computed from the HRM attendance record and existing sheets.
+    let mut att_tx = db.pool.begin().await.unwrap();
+    let tenant_id: String = sqlx::query_scalar("SELECT tenant_id::text FROM erp_company_tenants WHERE company_id = $1")
+        .bind(admin_id).fetch_one(&mut *att_tx).await.unwrap();
+    sqlx::query("SELECT set_config('eghil.tenant_id', $1, true)")
+        .bind(&tenant_id).execute(&mut *att_tx).await.unwrap();
+    let shift_id: i64 = sqlx::query_scalar(
+        "INSERT INTO shifts (shift_name, is_night_shift, created_by, created_at, updated_at) \
+         VALUES ('Day', false, $1, now(), now()) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&mut *att_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO attendances (employee_id, shift_id, date, clock_in, clock_out, total_hour, status, creator_id, created_by, created_at, updated_at) \
+         VALUES ($1, $2, '2026-12-04', now(), now(), 7.5, 'present', $1, $1, now(), now())",
+    )
+    .bind(admin_id)
+    .bind(shift_id)
+    .execute(&mut *att_tx)
+    .await
+    .unwrap();
+    att_tx.commit().await.unwrap();
     let sheet = ok(
         app(),
         authed(
@@ -859,6 +895,21 @@ async fn workdo_package_apis_end_to_end() {
         "timesheet list",
     )
     .await;
+    let remaining = ok(
+        app(),
+        authed(
+            "GET",
+            &format!("/api/v1/timesheet/attendance-hours?user_id={admin_id}&date=2026-12-04"),
+            &admin_token,
+            None,
+        ),
+        "timesheet attendance hours",
+    )
+    .await;
+    assert_eq!(remaining["data"]["total_hours"], 7);
+    assert_eq!(remaining["data"]["total_minutes"], 30);
+    assert_eq!(remaining["data"]["remaining_hours"], 4);
+    assert_eq!(remaining["data"]["remaining_minutes"], 0);
 
     // ---------------- ZoomMeeting ----------------
     let meeting = ok(

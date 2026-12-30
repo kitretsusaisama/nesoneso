@@ -1,8 +1,17 @@
 #![allow(clippy::result_large_err)]
 
-use axum::Router;
+use axum::extract::{Extension, Path, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::patch;
+use axum::{Json, Router};
+use eghil_framework::AppError;
+use eghil_http::Envelope;
+use serde_json::{json, Value};
+
+use erp_core_platform::auth::AuthenticatedActor;
 use erp_core_platform::auth_http::require_auth;
-use erp_core_platform::crud::{routes as crud_routes, CrudSpec, Field, FieldKind};
+use erp_core_platform::crud::{emit, pg, require, routes as crud_routes, CrudSpec, Field, FieldKind};
+use erp_core_platform::error::problem_response;
 use erp_core_platform::state::ErpState;
 
 use FieldKind::*;
@@ -115,6 +124,42 @@ static FEEDBACKS: CrudSpec = CrudSpec {
     auto_code: None,
 };
 
+
+async fn complete_task(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((training_id, task_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/training/tasks";
+    require(&state, &actor, "edit-training-tasks")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let row: Option<Value> = sqlx::query_scalar(
+                    "UPDATE training_tasks SET status = 'completed', updated_at = now() \
+                     WHERE id = $1 AND training_id = $2 AND created_by = $3 RETURNING row_to_json(training_tasks)",
+                )
+                .bind(task_id)
+                .bind(training_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(row) = row else {
+                    return Err(AppError::not_found("training task"));
+                };
+                emit(tx, &actor, "training.task.completed", "training.task", &task_id.to_string(), &json!({"training_id": training_id})).await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&TRAINING_TYPES))
@@ -122,6 +167,7 @@ pub fn router(state: ErpState) -> Router {
         .merge(crud_routes(&TRAININGS))
         .merge(crud_routes(&TASKS))
         .merge(crud_routes(&FEEDBACKS))
+        .route("/api/v1/training/trainings/{training_id}/tasks/{task_id}/complete", patch(complete_task))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth,
