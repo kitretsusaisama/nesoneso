@@ -116,6 +116,55 @@ async fn support_ticket_package_end_to_end() {
     assert_eq!(dash["data"]["total_tickets"], 1);
     assert_eq!(dash["data"]["faqs"], 1);
 
+    for role in ["client", "vendor", "staff"] {
+        let role_dash = ok(app(), authed("GET", &format!("/api/v1/dashboard/support-ticket/{role}"), &token, None), "role dashboard").await;
+        assert_eq!(role_dash["data"]["total_tickets"], 1);
+    }
+    // Split settings sections.
+    let brand = ok(app(), authed("GET", "/api/v1/support-ticket/settings/brand", &token, None), "brand get").await;
+    assert_eq!(brand["data"]["settings"]["titleText"], "");
+    ok(app(), authed("POST", "/api/v1/support-ticket/settings/brand", &token, Some(json!({
+        "settings": {"titleText": "Acme Support", "footerText": "Footer", "logo_dark": "logo.png", "favicon": "favicon.ico"}
+    }))), "brand update").await;
+    let brand = ok(app(), authed("GET", "/api/v1/support-ticket/settings/brand", &token, None), "brand get 2").await;
+    assert_eq!(brand["data"]["settings"]["title_text"], "Acme Support");
+    ok(app(), authed("POST", "/api/v1/support-ticket/seo-settings", &token, Some(json!({
+        "settings": {"metaTitle": "Acme Help", "metaDescription": "Get support", "metaKeywords": "help", "metaImage": "/meta.png"}
+    }))), "seo update").await;
+    let seo = ok(app(), authed("GET", "/api/v1/support-ticket/seo-settings", &token, None), "seo get").await;
+    assert_eq!(seo["data"]["settings"]["metaTitle"], "Acme Help");
+    ok(app(), authed("POST", "/api/v1/support-ticket/custom-domain", &token, Some(json!({
+        "custom_domain": "http://Support.Example.Test/"
+    }))), "domain update").await;
+    let domain = ok(app(), authed("GET", "/api/v1/support-ticket/custom-domain", &token, None), "domain get").await;
+    assert_eq!(domain["data"]["customDomain"], "support.example.test");
+    ok(app(), authed("POST", "/api/v1/support-ticket/title-sections", &token, Some(json!({"title": "How can we help?", "description": "Search or browse"}))), "title sections update").await;
+    let titles = ok(app(), authed("GET", "/api/v1/support-ticket/title-sections", &token, None), "title sections get").await;
+    assert_eq!(titles["data"]["titleSections"]["title"], "How can we help?");
+    ok(app(), authed("POST", "/api/v1/support-ticket/cta-sections", &token, Some(json!({"title": "Still stuck?", "button_text": "Contact"}))), "cta sections update").await;
+    let cta = ok(app(), authed("GET", "/api/v1/support-ticket/cta-sections", &token, None), "cta sections get").await;
+    assert_eq!(cta["data"]["ctaSections"]["button_text"], "Contact");
+    ok(app(), authed("POST", "/api/v1/support-ticket/support-information", &token, Some(json!({"support_hours": "9-5"}))), "support info update").await;
+    let info = ok(app(), authed("GET", "/api/v1/support-ticket/support-information", &token, None), "support info get").await;
+    assert_eq!(info["data"]["supportInformation"]["support_hours"], "9-5");
+    ok(app(), authed("POST", "/api/v1/support-ticket/contact-information", &token, Some(json!({"email": "help@example.test", "phone": "555-0100", "address": "1 Main St"}))), "contact info update").await;
+    let cinfo = ok(app(), authed("GET", "/api/v1/support-ticket/contact-information", &token, None), "contact info get").await;
+    assert_eq!(cinfo["data"]["contactInformation"]["email"], "help@example.test");
+    let support_cats = ok(app(), authed("GET", "/api/v1/support-ticket/support-categories", &token, None), "support categories").await;
+    assert_eq!(support_cats["data"].as_array().unwrap().len(), 1);
+    let user_data = ok(app(), authed("POST", "/api/v1/support-ticket/getUser", &token, Some(json!({"user_id": user_id}))), "get user").await;
+    assert_eq!(user_data["data"]["email"], "support-admin@example.test");
+    let attachment = ok(app(), authed("POST", "/api/v1/support-ticket/download-attachment", &token, Some(json!({"path": "tickets/file.pdf"}))), "download attachment").await;
+    assert_eq!(attachment["data"]["file_url"], "/storage/media/tickets/file.pdf");
+    let grid = ok(app(), authed("GET", "/api/v1/support-ticket/grid", &token, None), "grid").await;
+    assert_eq!(grid["data"][0]["category_name"], "Technical");
+    let grid_closed = ok(app(), authed("GET", "/api/v1/support-ticket/grid/closed", &token, None), "grid closed").await;
+    assert_eq!(grid_closed["data"].as_array().unwrap().len(), 0);
+    let search = ok(app(), authed("GET", "/api/v1/support-tickets/list/search/open", &token, None), "search list").await;
+    assert!(!search["data"].is_null());
+    let custom_fields = ok(app(), authed("POST", "/api/v1/custom-fields", &token, Some(json!({"fields": []}))), "custom fields").await;
+    assert_eq!(custom_fields["data"]["success"], true);
+
     // Public support portal.
     sqlx::query("UPDATE users SET slug = 'acme' WHERE id = $1").bind(user_id).execute(&db.pool).await.unwrap();
     let portal = ok(app(), public("GET", "/api/v1/support-ticket/portal/acme"), "portal index").await;

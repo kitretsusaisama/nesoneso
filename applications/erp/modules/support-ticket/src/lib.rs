@@ -944,6 +944,535 @@ async fn portal_ticket_reply(
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+async fn support_settings_map_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT key, value FROM support_ticket_settings WHERE created_by = $1 ORDER BY key",
+    )
+    .bind(company_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(pg)?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, value)| (key, value.unwrap_or_default()))
+        .collect())
+}
+
+async fn support_setting_upsert_in(
+    conn: &mut sqlx::PgConnection,
+    company_id: i64,
+    user_id: i64,
+    key: &str,
+    value: &str,
+) -> Result<(), AppError> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM support_ticket_settings WHERE key = $1 AND created_by = $2 LIMIT 1",
+    )
+    .bind(key)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(pg)?;
+    if let Some(id) = existing {
+        sqlx::query(
+            "UPDATE support_ticket_settings SET value = $1, updated_at = now() WHERE id = $2",
+        )
+        .bind(value)
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(pg)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO support_ticket_settings (key, value, creator_id, created_by, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, now(), now())",
+        )
+        .bind(key)
+        .bind(value)
+        .bind(user_id)
+        .bind(company_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(pg)?;
+    }
+    Ok(())
+}
+
+fn support_parsed_json(value: Option<&String>, fallback: Value) -> Value {
+    value
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(fallback)
+}
+
+async fn support_section_get(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+) -> Result<Response, Response> {
+    let path = uri.path().trim_end_matches('/').to_string();
+    let section = path
+        .strip_prefix("/api/v1/support-ticket/")
+        .unwrap_or(&path)
+        .to_string();
+    let err_uri = format!("/api/v1/support-ticket/{section}");
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-support-ticket-settings",
+            "manage-support-ticket-brand-settings",
+            "manage-support-tickets",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    let actor = actor.clone();
+    let section_key = section.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                match section_key.as_str() {
+                    "settings/brand" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "logo_dark": map.get("logo_dark").cloned().unwrap_or_default(),
+                                "favicon": map.get("favicon").cloned().unwrap_or_default(),
+                                "title_text": map.get("title_text").cloned().unwrap_or_default(),
+                                "footer_text": map.get("footer_text").cloned().unwrap_or_default(),
+                                "titleText": map.get("title_text").cloned().unwrap_or_default(),
+                                "footerText": map.get("footer_text").cloned().unwrap_or_default(),
+                            }
+                        }))
+                    }
+                    "seo-settings" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "settings": {
+                                "metaTitle": map.get("meta_title").cloned().unwrap_or_default(),
+                                "metaDescription": map.get("meta_description").cloned().unwrap_or_default(),
+                                "metaKeywords": map.get("meta_keywords").cloned().unwrap_or_default(),
+                                "metaImage": map.get("meta_image").cloned().unwrap_or_default(),
+                            }
+                        }))
+                    }
+                    "custom-domain" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "customDomain": map.get("custom_domain").cloned().unwrap_or_default(),
+                            "serverIp": "**.**.**.**",
+                        }))
+                    }
+                    "title-sections" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "titleSections": support_parsed_json(map.get("title_sections"), Value::Null)
+                        }))
+                    }
+                    "cta-sections" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "ctaSections": support_parsed_json(map.get("cta_sections"), Value::Null)
+                        }))
+                    }
+                    "support-information" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "supportInformation": support_parsed_json(map.get("support_information"), Value::Null)
+                        }))
+                    }
+                    "contact-information" => {
+                        let map = support_settings_map_in(tx, actor.company_id).await?;
+                        Ok(json!({
+                            "contactInformation": support_parsed_json(map.get("contact_information"), Value::Null)
+                        }))
+                    }
+                    _ => Err(AppError::not_found("support ticket setting section")),
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn support_section_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    uri: axum::http::Uri,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let path = uri.path().trim_end_matches('/').to_string();
+    let section = path
+        .strip_prefix("/api/v1/support-ticket/")
+        .unwrap_or(&path)
+        .to_string();
+    let err_uri = format!("/api/v1/support-ticket/{section}");
+    require_any(
+        &state,
+        &actor,
+        &[
+            "manage-support-ticket-settings",
+            "manage-support-ticket-brand-settings",
+            "edit-support-ticket-brand-settings",
+            "manage-support-tickets",
+        ],
+    )
+    .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    let actor = actor.clone();
+    let section_key = section.clone();
+    state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let settings = body
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_else(|| body.as_object().cloned().unwrap_or_default());
+                let text = |map: &serde_json::Map<String, Value>, key: &str| -> Option<String> {
+                    map.get(key).and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Null => None,
+                        other => Some(other.to_string()),
+                    })
+                };
+                match section_key.as_str() {
+                    "settings/brand" => {
+                        for (input, key) in [
+                            ("logo_dark", "logo_dark"),
+                            ("favicon", "favicon"),
+                            ("title_text", "title_text"),
+                            ("titleText", "title_text"),
+                            ("footer_text", "footer_text"),
+                            ("footerText", "footer_text"),
+                        ] {
+                            if let Some(value) = text(&settings, input) {
+                                support_setting_upsert_in(
+                                    tx,
+                                    actor.company_id,
+                                    actor.user.id,
+                                    key,
+                                    &value,
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                    "seo-settings" => {
+                        let mut wrote = false;
+                        for (input, key) in [
+                            ("meta_title", "meta_title"),
+                            ("metaTitle", "meta_title"),
+                            ("meta_description", "meta_description"),
+                            ("metaDescription", "meta_description"),
+                            ("meta_keywords", "meta_keywords"),
+                            ("metaKeywords", "meta_keywords"),
+                            ("meta_image", "meta_image"),
+                            ("metaImage", "meta_image"),
+                        ] {
+                            if let Some(value) = text(&settings, input) {
+                                support_setting_upsert_in(
+                                    tx,
+                                    actor.company_id,
+                                    actor.user.id,
+                                    key,
+                                    &value,
+                                )
+                                .await?;
+                                wrote = true;
+                            }
+                        }
+                        if !wrote {
+                            return Err(AppError::validation("settings object is required"));
+                        }
+                    }
+                    "custom-domain" => {
+                        let raw = text(&settings, "custom_domain")
+                            .or_else(|| text(&settings, "customDomain"))
+                            .unwrap_or_default();
+                        let normalized = raw
+                            .trim()
+                            .to_lowercase()
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .trim_end_matches('/')
+                            .to_string();
+                        if !normalized.is_empty() {
+                            let taken: Option<i64> = sqlx::query_scalar(
+                                "SELECT created_by FROM support_ticket_settings WHERE key = 'custom_domain' \
+                                 AND value = $1 AND created_by <> $2 LIMIT 1",
+                            )
+                            .bind(&normalized)
+                            .bind(actor.company_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(pg)?;
+                            if taken.is_some() {
+                                return Err(AppError::validation(
+                                    "This custom domain is already in use.",
+                                ));
+                            }
+                        }
+                        support_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            actor.user.id,
+                            "custom_domain",
+                            &normalized,
+                        )
+                        .await?;
+                    }
+                    "title-sections" => {
+                        let payload = settings
+                            .get("title_sections")
+                            .cloned()
+                            .or_else(|| settings.get("titleSections").cloned())
+                            .unwrap_or_else(|| Value::Object(settings.clone()));
+                        support_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            actor.user.id,
+                            "title_sections",
+                            &payload.to_string(),
+                        )
+                        .await?;
+                    }
+                    "cta-sections" => {
+                        let payload = settings
+                            .get("cta_sections")
+                            .cloned()
+                            .or_else(|| settings.get("ctaSections").cloned())
+                            .unwrap_or_else(|| Value::Object(settings.clone()));
+                        support_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            actor.user.id,
+                            "cta_sections",
+                            &payload.to_string(),
+                        )
+                        .await?;
+                    }
+                    "support-information" => {
+                        let payload = settings
+                            .get("support_information")
+                            .cloned()
+                            .or_else(|| settings.get("supportInformation").cloned())
+                            .unwrap_or_else(|| Value::Object(settings.clone()));
+                        support_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            actor.user.id,
+                            "support_information",
+                            &payload.to_string(),
+                        )
+                        .await?;
+                    }
+                    "contact-information" => {
+                        let payload = settings
+                            .get("contact_information")
+                            .cloned()
+                            .or_else(|| settings.get("contactInformation").cloned())
+                            .unwrap_or_else(|| Value::Object(settings.clone()));
+                        support_setting_upsert_in(
+                            tx,
+                            actor.company_id,
+                            actor.user.id,
+                            "contact_information",
+                            &payload.to_string(),
+                        )
+                        .await?;
+                    }
+                    _ => return Err(AppError::not_found("support ticket setting section")),
+                }
+                Ok(json!({"success": true, "message": "Settings updated successfully"}))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(&err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "Settings updated successfully"
+    })))).into_response())
+}
+
+async fn support_categories(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/support-categories";
+    require(&state, &actor, "manage-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM ticket_categories WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn support_get_user(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/getUser";
+    require(&state, &actor, "manage-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let user_id = body
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| problem_response(&AppError::validation("user_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let user: Option<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(t) FROM (SELECT id, name, email FROM users WHERE id = $1 AND (created_by = $2 OR id = $2)) t",
+    )
+    .bind(user_id)
+    .bind(actor.company_id)
+    .fetch_optional(state.pool.raw())
+    .await
+    .map_err(|e| problem_response(&pg(e), Some(err_uri)))?;
+    let Some(user) = user else {
+        return Err(problem_response(&AppError::not_found("user"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(user))).into_response())
+}
+
+async fn support_download_attachment(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/download-attachment";
+    require(&state, &actor, "view-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if path.is_empty() {
+        return Err(problem_response(&AppError::validation("File path required"), Some(err_uri)));
+    }
+    let file_url = if path.starts_with("http") {
+        path
+    } else if path.contains("storage/media/") {
+        format!("/{}", path.trim_start_matches('/'))
+    } else {
+        format!("/storage/media/{}", path.trim_start_matches('/'))
+    };
+    Ok(Json(json!(Envelope::ok(json!({
+        "status": true,
+        "file_url": file_url,
+        "message": "Download ready"
+    })))).into_response())
+}
+
+async fn support_ticket_grid(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    status: Option<String>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/grid";
+    require(&state, &actor, "manage-support-tickets")
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let status_db = match status.as_deref().unwrap_or("") {
+        "in-progress" => Some("In Progress"),
+        "on-hold" => Some("On Hold"),
+        "closed" => Some("Closed"),
+        "open" => Some("Open"),
+        _ => None,
+    }
+    .map(str::to_string);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let sql = if status_db.is_some() {
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT tk.*, tc.name AS category_name, tc.color \
+                     FROM tickets tk LEFT JOIN ticket_categories tc ON tc.id = tk.category \
+                     WHERE tk.created_by = $1 AND LOWER(tk.status) = LOWER($2) ORDER BY tk.id DESC) t"
+                } else {
+                    "SELECT row_to_json(t) FROM (\
+                     SELECT tk.*, tc.name AS category_name, tc.color \
+                     FROM tickets tk LEFT JOIN ticket_categories tc ON tc.id = tk.category \
+                     WHERE tk.created_by = $1 ORDER BY tk.id DESC) t"
+                };
+                let mut query = sqlx::query_scalar(sql).bind(actor.company_id);
+                if let Some(status_db) = status_db {
+                    query = query.bind(status_db);
+                }
+                query.fetch_all(&mut **tx).await.map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn support_ticket_grid_default(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    support_ticket_grid(State(state), Extension(actor), None).await
+}
+
+async fn support_ticket_grid_status(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(status): Path<String>,
+) -> Result<Response, Response> {
+    support_ticket_grid(State(state), Extension(actor), Some(status)).await
+}
+
+async fn support_search_status(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(status): Path<String>,
+) -> Result<Response, Response> {
+    support_ticket_grid(State(state), Extension(actor), Some(status)).await
+}
+
+async fn support_search_default(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    support_ticket_grid(State(state), Extension(actor), None).await
+}
+
+async fn support_custom_fields_noop(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/custom-fields";
+    require_any(
+        &state,
+        &actor,
+        &["manage-support-ticket-settings", "manage-support-tickets"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "Settings saved successfully"
+    })))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&SUPPORT_TICKET_SETTINGS))
@@ -964,6 +1493,24 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/support-ticket/{id}/send-conversion", post(send_conversion))
         .route("/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}", put(update_reply).delete(delete_reply))
         .route("/api/v1/support-ticket/settings/store", post(update_settings))
+        .route("/api/v1/dashboard/support-ticket/client", get(dashboard))
+        .route("/api/v1/dashboard/support-ticket/vendor", get(dashboard))
+        .route("/api/v1/dashboard/support-ticket/staff", get(dashboard))
+        .route("/api/v1/support-ticket/support-categories", get(support_categories))
+        .route("/api/v1/support-ticket/settings/brand", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/seo-settings", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/custom-domain", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/title-sections", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/cta-sections", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/support-information", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/contact-information", get(support_section_get).post(support_section_update))
+        .route("/api/v1/support-ticket/getUser", post(support_get_user))
+        .route("/api/v1/support-ticket/download-attachment", post(support_download_attachment))
+        .route("/api/v1/support-ticket/grid", get(support_ticket_grid_default))
+        .route("/api/v1/support-ticket/grid/{status}", get(support_ticket_grid_status))
+        .route("/api/v1/support-tickets/list/search", get(support_search_default))
+        .route("/api/v1/support-tickets/list/search/{status}", get(support_search_status))
+        .route("/api/v1/custom-fields", post(support_custom_fields_noop))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
     let public = Router::new()
         .route("/api/v1/support-ticket/portal/{slug}", get(portal_index))
