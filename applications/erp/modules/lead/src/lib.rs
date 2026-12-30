@@ -1142,6 +1142,498 @@ async fn deal_order(
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+fn lead_mobile_id(body: &Value, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(v) = body.get(*key) {
+            if let Some(id) = v.as_i64() {
+                return Some(id);
+            }
+            if let Some(s) = v.as_str().and_then(|s| s.trim().parse::<i64>().ok()) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+async fn lead_mobile_pipelines(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/pipelines";
+    require_any(&state, &actor, &["manage-pipelines", "create-pipelines", "manage-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM pipelines WHERE created_by = $1 ORDER BY id DESC) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_mobile_pipeline_save(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/pipeline-create-update";
+    require_any(
+        &state,
+        &actor,
+        &["manage-pipelines", "create-pipelines", "edit-pipelines"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = lead_mobile_id(&body, &["id", "pipeline_id"]);
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        return Err(problem_response(&AppError::validation("name is required"), Some(err_uri)));
+    }
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                if let Some(id) = id {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "UPDATE pipelines SET name = $1, updated_at = now() WHERE id = $2 AND created_by = $3 RETURNING row_to_json(pipelines)",
+                    )
+                    .bind(&name)
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    row.ok_or_else(|| AppError::not_found("pipeline"))
+                } else {
+                    sqlx::query_scalar(
+                        "INSERT INTO pipelines (name, creator_id, created_by, created_at, updated_at) \
+                         VALUES ($1, $2, $3, now(), now()) RETURNING row_to_json(pipelines)",
+                    )
+                    .bind(&name)
+                    .bind(actor.user.id)
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn lead_mobile_stages(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/lead-stages";
+    require_any(&state, &actor, &["manage-lead-stages", "create-lead-stages", "manage-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let pipeline_id = lead_mobile_id(&body, &["pipeline_id"]);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM lead_stages WHERE created_by = $1 \
+                     AND ($2::bigint IS NULL OR pipeline_id = $2) ORDER BY \"order\", id) t",
+                )
+                .bind(actor.company_id)
+                .bind(pipeline_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_mobile_stage_save(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/lead-stage-create-update";
+    require_any(
+        &state,
+        &actor,
+        &["manage-lead-stages", "create-lead-stages", "edit-lead-stages"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = lead_mobile_id(&body, &["id", "stage_id", "lead_stage_id"]);
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        return Err(problem_response(&AppError::validation("name is required"), Some(err_uri)));
+    }
+    let pipeline_id = lead_mobile_id(&body, &["pipeline_id"]);
+    let order = body.get("order").and_then(Value::as_i64);
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                if let Some(id) = id {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "UPDATE lead_stages SET name = $1, pipeline_id = COALESCE($2, pipeline_id), \
+                         \"order\" = COALESCE($3, \"order\"), updated_at = now() \
+                         WHERE id = $4 AND created_by = $5 RETURNING row_to_json(lead_stages)",
+                    )
+                    .bind(&name)
+                    .bind(pipeline_id)
+                    .bind(order)
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    row.ok_or_else(|| AppError::not_found("lead stage"))
+                } else {
+                    sqlx::query_scalar(
+                        "INSERT INTO lead_stages (name, pipeline_id, \"order\", creator_id, created_by, created_at, updated_at) \
+                         VALUES ($1, $2, COALESCE($3, 0), $4, $5, now(), now()) RETURNING row_to_json(lead_stages)",
+                    )
+                    .bind(&name)
+                    .bind(pipeline_id)
+                    .bind(order)
+                    .bind(actor.user.id)
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn lead_mobile_board(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/leadboard";
+    require_any(&state, &actor, &["manage-leads", "create-leads", "edit-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let pipeline_id = lead_mobile_id(&body, &["pipeline_id"]);
+    let stage_id = lead_mobile_id(&body, &["stage_id"]);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT l.*, p.name AS pipeline_name, s.name AS stage_name \
+                     FROM leads l LEFT JOIN pipelines p ON p.id = l.pipeline_id \
+                     LEFT JOIN lead_stages s ON s.id = l.stage_id \
+                     WHERE l.created_by = $1 AND ($2::bigint IS NULL OR l.pipeline_id = $2) \
+                     AND ($3::bigint IS NULL OR l.stage_id = $3) ORDER BY l.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .bind(pipeline_id)
+                .bind(stage_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_mobile_save(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/lead-create-update";
+    require_any(&state, &actor, &["create-leads", "edit-leads", "manage-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = lead_mobile_id(&body, &["id", "lead_id"]);
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let email = body.get("email").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let subject = body.get("subject").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if name.is_empty() || email.is_empty() || subject.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("name, email, and subject are required"),
+            Some(err_uri),
+        ));
+    }
+    let phone = body.get("phone").and_then(Value::as_str).map(str::to_string);
+    let pipeline_id = lead_mobile_id(&body, &["pipeline_id"]);
+    let stage_id = lead_mobile_id(&body, &["stage_id"]);
+    let user_id = lead_mobile_id(&body, &["user_id"]);
+    let notes = body.get("notes").and_then(Value::as_str).map(str::to_string);
+    let date = body.get("date").and_then(Value::as_str).unwrap_or("").to_string();
+    let is_active = body.get("is_active").and_then(Value::as_bool).unwrap_or(true);
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                if let Some(id) = id {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "UPDATE leads SET name = $1, email = $2, subject = $3, phone = COALESCE($4, phone), \
+                         pipeline_id = COALESCE($5, pipeline_id), stage_id = COALESCE($6, stage_id), \
+                         user_id = COALESCE($7, user_id), notes = COALESCE($8, notes), \
+                         date = COALESCE(NULLIF($9::text, '')::date, date), is_active = $10, updated_at = now() \
+                         WHERE id = $11 AND created_by = $12 RETURNING row_to_json(leads)",
+                    )
+                    .bind(&name)
+                    .bind(&email)
+                    .bind(&subject)
+                    .bind(phone)
+                    .bind(pipeline_id)
+                    .bind(stage_id)
+                    .bind(user_id)
+                    .bind(notes)
+                    .bind(&date)
+                    .bind(is_active)
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    row.ok_or_else(|| AppError::not_found("lead"))
+                } else {
+                    sqlx::query_scalar(
+                        "INSERT INTO leads (name, email, subject, phone, pipeline_id, stage_id, user_id, notes, date, \
+                         is_active, is_converted, \"order\", creator_id, created_by, created_at, updated_at) \
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,'')::date,$10,0,0,$11,$12,now(),now()) \
+                         RETURNING row_to_json(leads)",
+                    )
+                    .bind(&name)
+                    .bind(&email)
+                    .bind(&subject)
+                    .bind(phone)
+                    .bind(pipeline_id)
+                    .bind(stage_id)
+                    .bind(user_id)
+                    .bind(notes)
+                    .bind(&date)
+                    .bind(is_active)
+                    .bind(actor.user.id)
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn lead_mobile_details(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/lead-details";
+    require_any(&state, &actor, &["manage-leads", "view-leads", "create-leads", "edit-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = lead_mobile_id(&body, &["id", "lead_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("lead_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let lead: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT l.*, p.name AS pipeline_name, s.name AS stage_name \
+                     FROM leads l LEFT JOIN pipelines p ON p.id = l.pipeline_id \
+                     LEFT JOIN lead_stages s ON s.id = l.stage_id \
+                     WHERE l.id = $1 AND l.created_by = $2 LIMIT 1) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(mut lead) = lead else { return Ok(None); };
+                let tasks: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM lead_tasks WHERE lead_id = $1 ORDER BY id DESC) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let emails: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM lead_emails WHERE lead_id = $1 ORDER BY id DESC) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let discussions: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM lead_discussions WHERE lead_id = $1 ORDER BY id DESC) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if let Some(obj) = lead.as_object_mut() {
+                    obj.insert("tasks".into(), Value::Array(tasks));
+                    obj.insert("emails".into(), Value::Array(emails));
+                    obj.insert("discussions".into(), Value::Array(discussions));
+                }
+                Ok(Some(lead))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn lead_mobile_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/lead-delete";
+    require_any(&state, &actor, &["delete-leads", "manage-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = lead_mobile_id(&body, &["id", "lead_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("lead_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("DELETE FROM leads WHERE id = $1 AND created_by = $2 RETURNING id")
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("lead"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "message": "Lead deleted successfully"})))).into_response())
+}
+
+async fn lead_mobile_stage_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    lead_order(State(state), Extension(actor), Json(body)).await
+}
+
+async fn lead_mobile_users(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/get-users";
+    require_any(&state, &actor, &["manage-leads", "create-leads", "manage-users"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, email, \"type\", COALESCE(avatar, '') AS avatar \
+                     FROM users WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn lead_mobile_request_data(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/lead/get-request-data";
+    require_any(&state, &actor, &["manage-leads", "create-leads", "edit-leads"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let pipelines: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name FROM pipelines WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let stages: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, pipeline_id, \"order\" FROM lead_stages WHERE created_by = $1 ORDER BY \"order\", id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let sources: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name FROM sources WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let products: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name FROM product_service_items WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let users: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, email FROM users WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(json!({
+                    "pipelines": pipelines,
+                    "stages": stages,
+                    "sources": sources,
+                    "products": products,
+                    "users": users,
+                }))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&PIPELINES))
@@ -1198,6 +1690,18 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/crm/deals/{id}/available-products", get(deal_available_products))
         .route("/api/v1/crm/deals/{id}/available-sources", get(deal_available_sources))
         .route("/api/v1/crm/deals/order", post(deal_order))
+        .route("/api/v1/lead/home", get(crm_dashboard).post(crm_dashboard))
+        .route("/api/v1/lead/pipelines", get(lead_mobile_pipelines))
+        .route("/api/v1/lead/pipeline-create-update", post(lead_mobile_pipeline_save))
+        .route("/api/v1/lead/lead-stages", post(lead_mobile_stages))
+        .route("/api/v1/lead/lead-stage-create-update", post(lead_mobile_stage_save))
+        .route("/api/v1/lead/leadboard", post(lead_mobile_board))
+        .route("/api/v1/lead/lead-create-update", post(lead_mobile_save))
+        .route("/api/v1/lead/lead-details", post(lead_mobile_details))
+        .route("/api/v1/lead/lead-delete", post(lead_mobile_delete))
+        .route("/api/v1/lead/lead-stage-update", post(lead_mobile_stage_update))
+        .route("/api/v1/lead/get-users", get(lead_mobile_users))
+        .route("/api/v1/lead/get-request-data", get(lead_mobile_request_data))
         .route("/api/v1/crm/deals/save-default-pipeline", post(save_default_pipeline))
         .route("/api/v1/crm/reports/leads", get(reports_leads))
         .route("/api/v1/crm/reports/deals", get(reports_deals))

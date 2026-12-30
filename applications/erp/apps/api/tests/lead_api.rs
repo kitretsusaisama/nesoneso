@@ -184,5 +184,41 @@ async fn lead_package_end_to_end() {
     let dr = ok(app(), authed("GET", "/api/v1/crm/reports/deals", &token, None), "deal reports").await;
     assert_eq!(dr["data"]["total_deals"], 1);
 
+    // Mobile Lead API.
+    let m_home = ok(app(), authed("POST", "/api/v1/lead/home", &token, Some(json!({}))), "lead mobile home").await;
+    assert_eq!(m_home["data"]["leads"], 1);
+    let m_pipelines = ok(app(), authed("GET", "/api/v1/lead/pipelines", &token, None), "lead mobile pipelines").await;
+    assert!(m_pipelines["data"].as_array().unwrap().iter().any(|p| p["id"] == pipeline_id));
+    let m_pipeline = ok(app(), authed("POST", "/api/v1/lead/pipeline-create-update", &token, Some(json!({"name": "Mobile Pipeline"}))), "lead mobile pipeline create").await;
+    let m_pipeline_id = m_pipeline["data"]["id"].as_i64().unwrap();
+    let m_pipeline = ok(app(), authed("POST", "/api/v1/lead/pipeline-create-update", &token, Some(json!({"id": m_pipeline_id, "name": "Mobile Pipeline Updated"}))), "lead mobile pipeline update").await;
+    assert_eq!(m_pipeline["data"]["name"], "Mobile Pipeline Updated");
+    let m_stages = ok(app(), authed("POST", "/api/v1/lead/lead-stages", &token, Some(json!({"pipeline_id": pipeline_id}))), "lead mobile stages").await;
+    assert!(m_stages["data"].as_array().unwrap().len() >= 2);
+    let m_stage = ok(app(), authed("POST", "/api/v1/lead/lead-stage-create-update", &token, Some(json!({"name": "Mobile Stage", "pipeline_id": m_pipeline_id, "order": 1}))), "lead mobile stage create").await;
+    let m_stage_id = m_stage["data"]["id"].as_i64().unwrap();
+    let m_stage = ok(app(), authed("POST", "/api/v1/lead/lead-stage-create-update", &token, Some(json!({"id": m_stage_id, "name": "Mobile Stage 2"}))), "lead mobile stage update").await;
+    assert_eq!(m_stage["data"]["name"], "Mobile Stage 2");
+    let m_board = ok(app(), authed("POST", "/api/v1/lead/leadboard", &token, Some(json!({"pipeline_id": pipeline_id}))), "lead mobile board").await;
+    assert!(m_board["data"].as_array().unwrap().iter().any(|l| l["id"] == lead_id));
+    let m_details = ok(app(), authed("POST", "/api/v1/lead/lead-details", &token, Some(json!({"lead_id": lead_id}))), "lead mobile details").await;
+    assert_eq!(m_details["data"]["id"], lead_id);
+    assert!(m_details["data"]["tasks"].is_array());
+    let m_users = ok(app(), authed("GET", "/api/v1/lead/get-users", &token, None), "lead mobile users").await;
+    assert!(m_users["data"].is_array());
+    let m_request_data = ok(app(), authed("GET", "/api/v1/lead/get-request-data", &token, None), "lead mobile request data").await;
+    assert!(m_request_data["data"]["pipelines"].is_array());
+    let m_lead = ok(app(), authed("POST", "/api/v1/lead/lead-create-update", &token, Some(json!({
+        "name": "Mobile Lead", "email": "mobile.lead@example.test", "subject": "Mobile inquiry",
+        "phone": "555-0199", "pipeline_id": pipeline_id, "stage_id": stage1_id, "date": "2026-12-20"
+    }))), "lead mobile create").await;
+    let m_lead_id = m_lead["data"]["id"].as_i64().unwrap();
+    let m_stage_update = ok(app(), authed("POST", "/api/v1/lead/lead-stage-update", &token, Some(json!({"lead_id": m_lead_id, "stage_id": stage2_id}))), "lead mobile stage update").await;
+    assert_eq!(m_stage_update["data"]["stage_id"], stage2_id);
+    let m_lead_update = ok(app(), authed("POST", "/api/v1/lead/lead-create-update", &token, Some(json!({"lead_id": m_lead_id, "name": "Mobile Lead Updated", "email": "mobile.lead@example.test", "subject": "Updated"}))), "lead mobile update").await;
+    assert_eq!(m_lead_update["data"]["name"], "Mobile Lead Updated");
+    let m_delete = ok(app(), authed("POST", "/api/v1/lead/lead-delete", &token, Some(json!({"lead_id": m_lead_id}))), "lead mobile delete").await;
+    assert_eq!(m_delete["data"]["success"], true);
+
     db.cleanup().await;
 }
