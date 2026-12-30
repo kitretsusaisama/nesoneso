@@ -826,4 +826,12 @@ pub fn routes() -> Router<ErpState> {
             "/api/v1/account/reports/vendors/{id}",
             get(vendor_detail),
         )
+        .route("/api/v1/dashboard/account", get(dashboard))
+        .route("/api/v1/account/reports/invoice-aging/print", get(invoice_aging))
+        .route("/api/v1/account/reports/bill-aging/print", get(bill_aging))
+        .route("/api/v1/account/reports/tax-summary/print", get(tax_summary))
+        .route("/api/v1/account/reports/customer-balance/print", get(customer_balance))
+        .route("/api/v1/account/reports/vendor-balance/print", get(vendor_balance))
+        .route("/api/v1/account/customers/{id}/print", get(customer_detail))
+        .route("/api/v1/account/vendors/{id}/print", get(vendor_detail))
 }

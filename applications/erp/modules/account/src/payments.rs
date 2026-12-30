@@ -1717,6 +1717,7 @@ pub fn routes() -> Router<ErpState> {
             "/api/v1/account/vendor-payments",
             get(list_vendor_payments).post(create_vendor_payment),
         )
+        .route("/api/v1/account/vendor-payments/store", post(create_vendor_payment))
         .route(
             "/api/v1/account/vendor-payments/vendors/{vendor_id}/outstanding",
             get(vendor_outstanding),

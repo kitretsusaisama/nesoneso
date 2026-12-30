@@ -891,6 +891,24 @@ async fn account_masters_ledger_payments_reports_and_tenant_isolation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!((body["data"]["total_revenue"].as_f64().unwrap() - 250.0).abs() < 0.001);
     assert!((body["data"]["total_expense"].as_f64().unwrap() - 50.0).abs() < 0.001);
+    let (status, alias_dashboard) = send(
+        app(),
+        authed("GET", "/api/v1/dashboard/account", &admin_token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{alias_dashboard}");
+    assert!((alias_dashboard["data"]["total_revenue"].as_f64().unwrap() - 250.0).abs() < 0.001);
+    let (status, body) = send(
+        app(),
+        authed(
+            "GET",
+            "/api/v1/account/reports/tax-summary/print?from_date=2026-01-01&to_date=2026-12-31",
+            &admin_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // Other tenant cannot access vendor by id.
     let (status, _) = send(
