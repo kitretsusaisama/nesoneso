@@ -944,6 +944,32 @@ async fn portal_ticket_reply(
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+async fn support_contact_show(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket-contact/{id}/show";
+    require_any(&state, &actor, &["view-contact", "manage-contact"]).map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state.pool.with_tenant(actor.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                "SELECT row_to_json(support_contacts) FROM support_contacts WHERE id = $1 AND created_by = $2",
+            )
+            .bind(id)
+            .bind(actor.company_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(pg)
+        })
+    }).await.map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(contact) = row else {
+        return Err(problem_response(&AppError::not_found("contact"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(json!({"contact": contact})))).into_response())
+}
+
 async fn support_settings_map_in(
     conn: &mut sqlx::PgConnection,
     company_id: i64,
@@ -2137,6 +2163,7 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/dashboard/support-ticket/vendor", get(dashboard))
         .route("/api/v1/dashboard/support-ticket/staff", get(dashboard))
         .route("/api/v1/support-ticket/support-categories", get(support_categories))
+        .route("/api/v1/support-ticket-contact/{id}/show", get(support_contact_show))
         .route("/api/v1/support-ticket/settings/brand", get(support_section_get).post(support_section_update))
         .route("/api/v1/support-ticket/seo-settings", get(support_section_get).post(support_section_update))
         .route("/api/v1/support-ticket/custom-domain", get(support_section_get).post(support_section_update))

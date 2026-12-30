@@ -190,6 +190,8 @@ async fn lead_package_end_to_end() {
     let dash = ok(app(), authed("GET", "/api/v1/dashboard/crm", &token, None), "crm dashboard").await;
     assert_eq!(dash["data"]["leads"], 1);
     assert_eq!(dash["data"]["deals"], 1);
+    let ri = ok(app(), authed("GET", "/api/v1/crm/reports", &token, None), "reports index").await;
+    assert_eq!(ri["data"]["reports"].as_array().unwrap().len(), 2);
     let lr = ok(app(), authed("GET", "/api/v1/crm/reports/leads", &token, None), "lead reports").await;
     assert_eq!(lr["data"]["total_leads"], 1);
     assert_eq!(lr["data"]["converted_leads"], 1);

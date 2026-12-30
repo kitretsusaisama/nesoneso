@@ -926,6 +926,7 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/pos/pos-number", get(next_number))
         .route("/api/v1/pos/store", post(store_sale))
         .route("/api/v1/pos/dashboard", get(dashboard))
+        .route("/api/v1/dashboard/pos", get(dashboard))
         .route("/api/v1/pos/barcode", get(barcode_page))
         .route("/api/v1/pos/barcode/{id}", get(show_sale))
         .route("/api/v1/pos/reports/sales", get(report_sales))

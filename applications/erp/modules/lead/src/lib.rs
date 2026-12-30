@@ -577,6 +577,17 @@ async fn save_default_pipeline(State(state): State<ErpState>, Extension(actor): 
     .map(|d| Json(json!(Envelope::ok(d))).into_response())
 }
 
+async fn reports_index(State(state): State<ErpState>, Extension(actor): Extension<AuthenticatedActor>) -> Result<Response, Response> {
+    let err_uri = "/api/v1/crm/reports";
+    require_any(&state, &actor, &["view-reports", "manage-leads"]).map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "reports": [
+            {"key": "leads", "path": "/api/v1/crm/reports/leads"},
+            {"key": "deals", "path": "/api/v1/crm/reports/deals"}
+        ]
+    })))).into_response())
+}
+
 async fn reports_leads(State(state): State<ErpState>, Extension(actor): Extension<AuthenticatedActor>) -> Result<Response, Response> {
     let err_uri = "/api/v1/crm/reports/leads";
     require_any(&state, &actor, &["view-reports", "manage-leads"]).map_err(|e| problem_response(&e, Some(err_uri)))?;
@@ -1912,6 +1923,7 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/crm/deals/{id}/files/{file_id}", delete(deal_nested_file_delete))
         .route("/api/v1/crm/stages/{id}", get(crm_stage_show))
         .route("/api/v1/crm/deals/save-default-pipeline", post(save_default_pipeline))
+        .route("/api/v1/crm/reports", get(reports_index))
         .route("/api/v1/crm/reports/leads", get(reports_leads))
         .route("/api/v1/crm/reports/deals", get(reports_deals))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));

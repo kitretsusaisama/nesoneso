@@ -107,6 +107,9 @@ async fn support_ticket_package_end_to_end() {
     assert!(knowledge["data"]["id"].as_i64().unwrap() > 0);
     let contact = ok(app(), authed("POST", "/api/v1/support-ticket-contact", &token, Some(json!({"first_name": "Alan", "last_name": "Turing", "email": "alan@example.test", "subject": "Hello", "message": "Need help"}))), "contact").await;
     assert!(contact["data"]["id"].as_i64().unwrap() > 0);
+    let contact_id = contact["data"]["id"].as_i64().unwrap();
+    let contact_show = ok(app(), authed("GET", &format!("/api/v1/support-ticket-contact/{contact_id}/show"), &token, None), "contact show").await;
+    assert_eq!(contact_show["data"]["contact"]["email"], "alan@example.test");
     let page = ok(app(), authed("POST", "/api/v1/support-ticket/custom-pages", &token, Some(json!({"title": "Privacy", "slug": "privacy", "contents": "Policy text", "enable_page_footer": "on"}))), "custom page").await;
     assert!(page["data"]["id"].as_i64().unwrap() > 0);
     let link = ok(app(), authed("POST", "/api/v1/support-ticket/quick-links", &token, Some(json!({"title": "Docs", "icon": "book", "link": "https://example.test/docs", "order": 1}))), "quick link").await;
