@@ -19,6 +19,10 @@ use crate::{
     BindingSpec, GraphViolation, ModulePlane, PlatformGraph, ResolvedConstraint, ResponseKind,
     RoutePlane, ValidationSpec, MODULE_ABI,
 };
+use crate::security::{
+    AuditClass, BulkSpec, CredentialClass, Effect, IdempotencyClass, ObjectRelationSpec, StepUp,
+    TenantBinding,
+};
 
 /// Fully-resolved dispatch plan for one route (route-cache artifact content).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +77,36 @@ pub struct RoutePlan {
     /// First Host label match driving tenant resolution (Wave 2).
     #[serde(default)]
     pub subdomain: Option<String>,
+    /// A0 contract metadata carried from the manifest for the runtime edge,
+    /// OpenAPI emitter and `eghil call` parity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_binding: Option<TenantBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_classes: Vec<CredentialClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_up: Option<StepUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency: Option<IdempotencyClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_relation: Option<ObjectRelationSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<BulkSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub atomic_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub async_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellable: bool,
 }
 
 /// Resolve every route's dispatch plan against the catalog. Unknown
@@ -195,6 +229,20 @@ pub fn resolve_route_plans(
                 view_model: r.view_model.clone(),
                 domain: r.domain.clone(),
                 subdomain: r.subdomain.clone(),
+                effect: r.effect,
+                tenant_binding: r.tenant_binding,
+                credential_classes: r.credential_classes.clone(),
+                step_up: r.step_up,
+                audit: r.audit,
+                idempotency: r.idempotency,
+                request_schema: r.request_schema.clone(),
+                response_schema: r.response_schema.clone(),
+                object_relation: r.object_relation.clone(),
+                rate_limit: r.rate_limit.clone(),
+                bulk: r.bulk.clone(),
+                atomic_supported: r.atomic_supported,
+                async_supported: r.async_supported,
+                cancellable: r.cancellable,
             });
         }
     }

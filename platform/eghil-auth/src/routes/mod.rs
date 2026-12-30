@@ -4,6 +4,7 @@
 
 mod admin;
 mod auth;
+mod authz;
 mod enterprise;
 mod oidc;
 mod scim;
@@ -33,6 +34,7 @@ pub fn router(service: AuthService) -> Router {
         .merge(oidc::router())
         .merge(scim::router())
         .merge(admin::router())
+        .merge(authz::router())
         .merge(enterprise::router())
         .merge(crate::console::router())
         .layer(middleware::from_fn(platform_headers))
@@ -55,6 +57,12 @@ async fn platform_headers(request: Request, next: Next) -> Response {
         })
         .map(str::to_string);
     let request_id = incoming_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut request = request;
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), value);
+    }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(

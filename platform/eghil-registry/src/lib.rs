@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod middleware_catalog;
 pub mod packages;
 pub mod route_plan;
+pub mod security;
 
 pub use config_cache::{
     config_cache_check, config_cache_path, config_hash, ConfigCacheArtifact, CONFIG_CACHE_ABI,
@@ -35,6 +36,11 @@ pub use packages::{
 };
 pub use route_plan::{
     manifests_hash, resolve_route_plans, route_cache_path, RouteCacheArtifact, RoutePlan,
+};
+pub use security::{
+    anonymous_allowed, capability_is_valid, validate_api_foundation, validate_plugin_bindings,
+    AuditClass, BulkSpec, CredentialClass, Effect, IdempotencyClass, ObjectRelationSpec, StepUp,
+    TenantBinding, ANONYMOUS_ALLOWLIST,
 };
 
 /// Module ABI version for the third-party extension contract (S10 B-18).
@@ -368,6 +374,36 @@ pub struct RouteSpec {
     /// Not part of the serialized contract.
     #[serde(skip)]
     pub resolved_constraints: Vec<ResolvedConstraint>,
+    /// A0 API-fundation contract metadata. Skipped when absent so legacy
+    /// manifests keep their exact serialized shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<security::Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_binding: Option<security::TenantBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_classes: Vec<security::CredentialClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_up: Option<security::StepUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<security::AuditClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency: Option<security::IdempotencyClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_relation: Option<security::ObjectRelationSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<security::BulkSpec>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub atomic_supported: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub async_supported: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancellable: bool,
 }
 
 /// Resource expansion table: (operation, method, path suffix). `update`
@@ -482,6 +518,20 @@ fn expand_route_list(
                 from_resource: true,
                 from_route_file: route.from_route_file,
                 resolved_constraints: Vec::new(),
+                effect: route.effect,
+                tenant_binding: route.tenant_binding,
+                credential_classes: route.credential_classes.clone(),
+                step_up: route.step_up,
+                audit: route.audit,
+                idempotency: route.idempotency,
+                request_schema: route.request_schema.clone(),
+                response_schema: route.response_schema.clone(),
+                object_relation: route.object_relation.clone(),
+                rate_limit: route.rate_limit.clone(),
+                bulk: route.bulk.clone(),
+                atomic_supported: route.atomic_supported,
+                async_supported: route.async_supported,
+                cancellable: route.cancellable,
             });
         }
     }
@@ -845,6 +895,11 @@ pub struct ModuleHeader {
     pub description: String,
     /// Module ABI this manifest targets (required).
     pub api: u32,
+    /// A0 API-fundation boot gate opt-in. Legacy modules leave this false;
+    /// opted-in modules must declare complete security metadata on every
+    /// API-plane route.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub api_foundation: bool,
 }
 
 impl ModuleManifest {
@@ -926,6 +981,7 @@ impl RouteFileManifest {
                 plane: ModulePlane::Tenant,
                 description: format!("Root route file {}", self.source),
                 api: MODULE_ABI,
+                api_foundation: false,
             },
             // A root route file is not a guest artifact, so it declares no
             // guest ABI: absent means v1 (ADR 0019 §2).
@@ -1633,6 +1689,11 @@ impl PlatformGraph {
                     });
                 }
             }
+        }
+
+        // A0 API foundation security metadata gate (opt-in per module).
+        for m in &modules {
+            violations.extend(security::validate_api_foundation(m));
         }
 
         // dependency existence + cycles

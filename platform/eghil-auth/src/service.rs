@@ -307,6 +307,15 @@ impl AuthService {
         &self.inner.config
     }
 
+    /// Current authorization revision advertised by the decision API.
+    pub fn authorization_revision(&self) -> u64 {
+        self.inner
+            .policy
+            .as_ref()
+            .map(|policy| policy.revision().0)
+            .unwrap_or(1)
+    }
+
     pub fn store(&self) -> &Arc<dyn AuthStore> {
         &self.inner.store
     }
