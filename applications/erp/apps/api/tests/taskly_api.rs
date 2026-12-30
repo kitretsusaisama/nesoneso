@@ -130,5 +130,44 @@ async fn taskly_package_end_to_end() {
     let dash2 = ok(app(), authed("GET", "/api/v1/dashboard/project", &token, None), "dashboard 2").await;
     assert_eq!(dash2["data"]["projects"], 2);
 
+    // Mobile Taskly API.
+    let m_home = ok(app(), authed("GET", "/api/v1/taskly/home", &token, None), "taskly mobile home").await;
+    assert_eq!(m_home["data"]["projects"], 2);
+    let m_users = ok(app(), authed("GET", "/api/v1/taskly/users", &token, None), "taskly mobile users").await;
+    assert!(m_users["data"].is_array());
+    let m_projects = ok(app(), authed("POST", "/api/v1/taskly/project-list", &token, Some(json!({}))), "taskly mobile project list").await;
+    assert_eq!(m_projects["data"].as_array().unwrap().len(), 2);
+    let m_details = ok(app(), authed("POST", "/api/v1/taskly/project-details", &token, Some(json!({"project_id": project_id}))), "taskly mobile project details").await;
+    assert_eq!(m_details["data"]["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(m_details["data"]["bugs"].as_array().unwrap().len(), 1);
+    let m_activity = ok(app(), authed("POST", "/api/v1/taskly/project-activity", &token, Some(json!({"project_id": project_id}))), "taskly mobile project activity").await;
+    assert_eq!(m_activity["data"].as_array().unwrap().len(), 1);
+    let m_file = ok(app(), authed("POST", "/api/v1/taskly/project-file-upload", &token, Some(json!({"project_id": project_id, "file_name": "mobile.pdf", "file_path": "/storage/mobile.pdf"}))), "taskly mobile file upload").await;
+    assert_eq!(m_file["data"]["file_name"], "mobile.pdf");
+    let m_tasks = ok(app(), authed("POST", "/api/v1/taskly/task-list", &token, Some(json!({"project_id": project_id}))), "taskly mobile task list").await;
+    assert!(m_tasks["data"].as_array().unwrap().iter().any(|t| t["id"] == task_id));
+    let m_task = ok(app(), authed("POST", "/api/v1/taskly/task-details", &token, Some(json!({"task_id": task_id}))), "taskly mobile task details").await;
+    assert_eq!(m_task["data"]["id"], task_id);
+    assert!(m_task["data"]["comments"].is_array());
+    let m_board = ok(app(), authed("POST", "/api/v1/taskly/taskboard", &token, Some(json!({"project_id": project_id}))), "taskly mobile taskboard").await;
+    assert!(m_board["data"]["stages"].is_array());
+    let m_status = ok(app(), authed("POST", "/api/v1/taskly/project-status-update", &token, Some(json!({"project_id": project_id, "status": "Onhold"}))), "taskly mobile project status").await;
+    assert_eq!(m_status["data"]["status"], "Onhold");
+    ok(app(), authed("POST", "/api/v1/taskly/project-status-update", &token, Some(json!({"project_id": project_id, "status": "Ongoing"}))), "taskly mobile project status restore").await;
+    let m_project = ok(app(), authed("POST", "/api/v1/taskly/project-create-update", &token, Some(json!({"name": "Mobile Project", "description": "Mobile", "status": "Ongoing"}))), "taskly mobile project create").await;
+    let m_project_id = m_project["data"]["id"].as_i64().unwrap();
+    let m_project = ok(app(), authed("POST", "/api/v1/taskly/project-create-update", &token, Some(json!({"id": m_project_id, "name": "Mobile Project Updated"}))), "taskly mobile project update").await;
+    assert_eq!(m_project["data"]["name"], "Mobile Project Updated");
+    let m_project_delete = ok(app(), authed("POST", "/api/v1/taskly/project-delete", &token, Some(json!({"project_id": m_project_id}))), "taskly mobile project delete").await;
+    assert_eq!(m_project_delete["data"]["success"], true);
+    let m_task = ok(app(), authed("POST", "/api/v1/taskly/task-create-update", &token, Some(json!({"project_id": project_id, "title": "Mobile Task", "priority": "High", "assigned_to": [admin_id]}))), "taskly mobile task create").await;
+    let m_task_id = m_task["data"]["id"].as_i64().unwrap();
+    let m_task = ok(app(), authed("POST", "/api/v1/taskly/task-create-update", &token, Some(json!({"id": m_task_id, "title": "Mobile Task Updated", "project_id": project_id}))), "taskly mobile task update").await;
+    assert_eq!(m_task["data"]["title"], "Mobile Task Updated");
+    let m_stage = ok(app(), authed("POST", "/api/v1/taskly/task-stage-update", &token, Some(json!({"task_id": m_task_id, "stage_id": stage2_id}))), "taskly mobile task stage update").await;
+    assert_eq!(m_stage["data"]["stage_id"], stage2_id);
+    let m_task_delete = ok(app(), authed("POST", "/api/v1/taskly/task-delete", &token, Some(json!({"task_id": m_task_id}))), "taskly mobile task delete").await;
+    assert_eq!(m_task_delete["data"]["success"], true);
+
     db.cleanup().await;
 }

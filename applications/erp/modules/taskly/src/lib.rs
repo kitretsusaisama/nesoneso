@@ -457,6 +457,660 @@ child_routes!(bcomments_list, bcomments_create, bcomments_update, bcomments_dele
 child_routes!(pfiles_list, pfiles_create, pfiles_update, pfiles_delete, "project_files", "projects", "project_id", PFILE_COLS, "edit-project", "edit-project", "edit-project", "manage-project");
 child_routes!(palogs_list, palogs_create, palogs_update, palogs_delete, "project_activity_logs", "projects", "project_id", PALOG_COLS, "edit-project", "edit-project", "edit-project", "manage-project");
 
+fn taskly_mobile_id(body: &Value, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(v) = body.get(*key) {
+            if let Some(id) = v.as_i64() {
+                return Some(id);
+            }
+            if let Some(s) = v.as_str().and_then(|s| s.trim().parse::<i64>().ok()) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn taskly_json_text(body: &Value, key: &str) -> Option<String> {
+    body.get(key).map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
+}
+
+async fn taskly_mobile_users(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/users";
+    require_any(&state, &actor, &["manage-project", "view-project", "manage-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT id, name, email, \"type\", COALESCE(avatar, '') AS avatar \
+                     FROM users WHERE created_by = $1 ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn taskly_mobile_projects(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-list";
+    require_any(&state, &actor, &["manage-project", "view-project", "create-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let status = body.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT p.*, \
+                     (SELECT COUNT(*) FROM project_tasks pt WHERE pt.project_id = p.id) AS task_count \
+                     FROM projects p WHERE p.created_by = $1 \
+                     AND ($2::text IS NULL OR p.status = $2) ORDER BY p.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .bind(status)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn taskly_mobile_project_save(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-create-update";
+    require_any(
+        &state,
+        &actor,
+        &["create-project", "edit-project", "manage-project"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "project_id"]);
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        return Err(problem_response(&AppError::validation("name is required"), Some(err_uri)));
+    }
+    let description = body.get("description").and_then(Value::as_str).map(str::to_string);
+    let budget = body.get("budget").and_then(Value::as_f64);
+    let start_date = body.get("start_date").and_then(Value::as_str).unwrap_or("").to_string();
+    let end_date = body.get("end_date").and_then(Value::as_str).unwrap_or("").to_string();
+    let status = body.get("status").and_then(Value::as_str).and_then(|s| match s {
+        "Ongoing" | "Onhold" | "Finished" => Some(s.to_string()),
+        _ => None,
+    }).unwrap_or_else(|| "Ongoing".to_string());
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                if let Some(id) = id {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "UPDATE projects SET name = $1, description = COALESCE($2, description), \
+                         budget = COALESCE($3::numeric, budget), \
+                         start_date = COALESCE(NULLIF($4::text, '')::date, start_date), \
+                         end_date = COALESCE(NULLIF($5::text, '')::date, end_date), \
+                         status = $6, updated_at = now() WHERE id = $7 AND created_by = $8 \
+                         RETURNING row_to_json(projects)",
+                    )
+                    .bind(&name)
+                    .bind(description)
+                    .bind(budget)
+                    .bind(&start_date)
+                    .bind(&end_date)
+                    .bind(&status)
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    row.ok_or_else(|| AppError::not_found("project"))
+                } else {
+                    sqlx::query_scalar(
+                        "INSERT INTO projects (name, description, budget, start_date, end_date, status, creator_id, created_by, created_at, updated_at) \
+                         VALUES ($1,$2,$3::numeric,NULLIF($4::text,'')::date,NULLIF($5::text,'')::date,$6,$7,$8,now(),now()) \
+                         RETURNING row_to_json(projects)",
+                    )
+                    .bind(&name)
+                    .bind(description)
+                    .bind(budget)
+                    .bind(&start_date)
+                    .bind(&end_date)
+                    .bind(&status)
+                    .bind(actor.user.id)
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_project_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-delete";
+    require_any(&state, &actor, &["delete-project", "manage-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "project_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("project_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("DELETE FROM projects WHERE id = $1 AND created_by = $2 RETURNING id")
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("project"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "message": "Project deleted successfully"})))).into_response())
+}
+
+async fn taskly_mobile_project_status(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-status-update";
+    require_any(&state, &actor, &["edit-project", "manage-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "project_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("project_id is required"), Some(err_uri)))?;
+    let status = body
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "Ongoing" | "Onhold" | "Finished"))
+        .ok_or_else(|| problem_response(&AppError::validation("invalid status"), Some(err_uri)))?
+        .to_string();
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "UPDATE projects SET status = $1, updated_at = now() \
+                     WHERE id = $2 AND created_by = $3 RETURNING row_to_json(projects)",
+                )
+                .bind(&status)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("project"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_project_details(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-details";
+    require_any(&state, &actor, &["manage-project", "view-project", "create-project", "edit-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "project_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("project_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let project: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM projects WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(mut project) = project else { return Ok(None); };
+                let tasks: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM project_tasks WHERE project_id = $1 ORDER BY id) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let bugs: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM project_bugs WHERE project_id = $1 ORDER BY id) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if let Some(obj) = project.as_object_mut() {
+                    obj.insert("tasks".into(), Value::Array(tasks));
+                    obj.insert("bugs".into(), Value::Array(bugs));
+                }
+                Ok(Some(project))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("project"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_project_activity(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-activity";
+    require_any(&state, &actor, &["manage-project", "view-project", "edit-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let project_id = taskly_mobile_id(&body, &["project_id", "id"]);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT pal.* FROM project_activity_logs pal \
+                     JOIN projects p ON p.id = pal.project_id WHERE p.created_by = $1 \
+                     AND ($2::bigint IS NULL OR pal.project_id = $2) ORDER BY pal.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .bind(project_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn taskly_mobile_file_upload(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/project-file-upload";
+    require_any(&state, &actor, &["edit-project", "manage-project"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let project_id = taskly_mobile_id(&body, &["project_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("project_id is required"), Some(err_uri)))?;
+    let file_name = body.get("file_name").and_then(Value::as_str).unwrap_or("file").to_string();
+    let file_path = body.get("file_path").and_then(Value::as_str).unwrap_or("").to_string();
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM projects WHERE id = $1 AND created_by = $2",
+                )
+                .bind(project_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if exists.is_none() {
+                    return Ok(None);
+                }
+                sqlx::query_scalar(
+                    "INSERT INTO project_files (project_id, file_name, file_path, created_at, updated_at) \
+                     VALUES ($1,$2,$3,now(),now()) RETURNING row_to_json(project_files)",
+                )
+                .bind(project_id)
+                .bind(&file_name)
+                .bind(&file_path)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("project"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_tasks(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/task-list";
+    require_any(&state, &actor, &["manage-project-task", "view-project-task", "create-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let project_id = taskly_mobile_id(&body, &["project_id"]);
+    let stage_id = taskly_mobile_id(&body, &["stage_id"]);
+    let actor = actor.clone();
+    let rows: Vec<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT pt.*, ts.name AS stage_name, p.name AS project_name \
+                     FROM project_tasks pt LEFT JOIN task_stages ts ON ts.id = pt.stage_id \
+                     LEFT JOIN projects p ON p.id = pt.project_id \
+                     WHERE pt.created_by = $1 AND ($2::bigint IS NULL OR pt.project_id = $2) \
+                     AND ($3::bigint IS NULL OR pt.stage_id = $3) ORDER BY pt.id DESC) t",
+                )
+                .bind(actor.company_id)
+                .bind(project_id)
+                .bind(stage_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(rows))).into_response())
+}
+
+async fn taskly_mobile_task_save(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/task-create-update";
+    require_any(
+        &state,
+        &actor,
+        &["create-project-task", "edit-project-task", "manage-project-task"],
+    )
+    .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "task_id"]);
+    let project_id = taskly_mobile_id(&body, &["project_id"]);
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if title.is_empty() {
+        return Err(problem_response(&AppError::validation("title is required"), Some(err_uri)));
+    }
+    let priority = body.get("priority").and_then(Value::as_str).and_then(|p| match p {
+        "High" | "Medium" | "Low" => Some(p.to_string()),
+        _ => None,
+    }).unwrap_or_else(|| "Medium".to_string());
+    let description = body.get("description").and_then(Value::as_str).map(str::to_string);
+    let duration = body.get("duration").and_then(Value::as_str).map(str::to_string);
+    let milestone_id = taskly_mobile_id(&body, &["milestone_id"]);
+    let stage_id = taskly_mobile_id(&body, &["stage_id"]);
+    let assigned_to = taskly_json_text(&body, "assigned_to");
+    let actor = actor.clone();
+    let row: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                if let Some(id) = id {
+                    let row: Option<Value> = sqlx::query_scalar(
+                        "UPDATE project_tasks SET title = $1, priority = $2, \
+                         description = COALESCE($3, description), duration = COALESCE($4, duration), \
+                         milestone_id = COALESCE($5, milestone_id), stage_id = COALESCE($6, stage_id), \
+                         assigned_to = COALESCE($7::jsonb, assigned_to), \
+                         project_id = COALESCE($8, project_id), updated_at = now() \
+                         WHERE id = $9 AND created_by = $10 RETURNING row_to_json(project_tasks)",
+                    )
+                    .bind(&title)
+                    .bind(&priority)
+                    .bind(description)
+                    .bind(duration)
+                    .bind(milestone_id)
+                    .bind(stage_id)
+                    .bind(assigned_to)
+                    .bind(project_id)
+                    .bind(id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    row.ok_or_else(|| AppError::not_found("project task"))
+                } else {
+                    let project_id = project_id.ok_or_else(|| AppError::validation("project_id is required"))?;
+                    let project_exists: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM projects WHERE id = $1 AND created_by = $2",
+                    )
+                    .bind(project_id)
+                    .bind(actor.company_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    if project_exists.is_none() {
+                        return Err(AppError::not_found("project"));
+                    }
+                    sqlx::query_scalar(
+                        "INSERT INTO project_tasks (project_id, milestone_id, title, priority, assigned_to, \
+                         duration, stage_id, description, creator_id, created_by, created_at, updated_at) \
+                         VALUES ($1,$2,$3,$4,COALESCE($5::jsonb,'[]'::jsonb),$6,$7,$8,$9,$10,now(),now()) \
+                         RETURNING row_to_json(project_tasks)",
+                    )
+                    .bind(project_id)
+                    .bind(milestone_id)
+                    .bind(&title)
+                    .bind(&priority)
+                    .bind(assigned_to)
+                    .bind(duration)
+                    .bind(stage_id)
+                    .bind(description)
+                    .bind(actor.user.id)
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)
+                }
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_task_details(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/task-details";
+    require_any(&state, &actor, &["manage-project-task", "view-project-task", "create-project-task", "edit-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "task_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("task_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let task: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT pt.*, ts.name AS stage_name, p.name AS project_name \
+                     FROM project_tasks pt LEFT JOIN task_stages ts ON ts.id = pt.stage_id \
+                     LEFT JOIN projects p ON p.id = pt.project_id \
+                     WHERE pt.id = $1 AND pt.created_by = $2 LIMIT 1) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(mut task) = task else { return Ok(None); };
+                let comments: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM task_comments WHERE task_id = $1 ORDER BY id DESC) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let subtasks: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM task_subtasks WHERE task_id = $1 ORDER BY id) t",
+                )
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                if let Some(obj) = task.as_object_mut() {
+                    obj.insert("comments".into(), Value::Array(comments));
+                    obj.insert("subtasks".into(), Value::Array(subtasks));
+                }
+                Ok(Some(task))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("project task"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn taskly_mobile_task_delete(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/task-delete";
+    require_any(&state, &actor, &["delete-project-task", "manage-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "task_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("task_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let deleted: Option<i64> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "DELETE FROM project_tasks WHERE id = $1 AND created_by = $2 RETURNING id",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    if deleted.is_none() {
+        return Err(problem_response(&AppError::not_found("project task"), Some(err_uri)));
+    }
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "message": "Task deleted successfully"})))).into_response())
+}
+
+async fn taskly_mobile_taskboard(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/taskboard";
+    require_any(&state, &actor, &["manage-project-task", "view-project-task", "create-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let project_id = taskly_mobile_id(&body, &["project_id"]);
+    let actor = actor.clone();
+    let data: Value = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let stages: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM task_stages WHERE created_by = $1 ORDER BY \"order\", id) t",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let tasks: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM project_tasks WHERE created_by = $1 \
+                     AND ($2::bigint IS NULL OR project_id = $2) ORDER BY id) t",
+                )
+                .bind(actor.company_id)
+                .bind(project_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                Ok(json!({"stages": stages, "tasks": tasks}))
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn taskly_mobile_task_stage_update(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/taskly/task-stage-update";
+    require_any(&state, &actor, &["edit-project-task", "manage-project-task"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let id = taskly_mobile_id(&body, &["id", "task_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("task_id is required"), Some(err_uri)))?;
+    let stage_id = taskly_mobile_id(&body, &["stage_id"])
+        .ok_or_else(|| problem_response(&AppError::validation("stage_id is required"), Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "UPDATE project_tasks SET stage_id = $1, updated_at = now() \
+                     WHERE id = $2 AND created_by = $3 RETURNING row_to_json(project_tasks)",
+                )
+                .bind(stage_id)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("project task"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 pub fn router(state: ErpState) -> Router {
     let protected = Router::new()
         .merge(crud_routes(&PROJECTS))
@@ -493,6 +1147,21 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/taskly/project-files/{id}", put(pfiles_update).delete(pfiles_delete))
         .route("/api/v1/taskly/project-activity-logs", get(palogs_list).post(palogs_create))
         .route("/api/v1/taskly/project-activity-logs/{id}", put(palogs_update).delete(palogs_delete))
+        .route("/api/v1/taskly/home", get(project_dashboard))
+        .route("/api/v1/taskly/users", get(taskly_mobile_users))
+        .route("/api/v1/taskly/project-list", post(taskly_mobile_projects))
+        .route("/api/v1/taskly/project-create-update", post(taskly_mobile_project_save))
+        .route("/api/v1/taskly/project-delete", post(taskly_mobile_project_delete))
+        .route("/api/v1/taskly/project-status-update", post(taskly_mobile_project_status))
+        .route("/api/v1/taskly/project-details", post(taskly_mobile_project_details))
+        .route("/api/v1/taskly/project-activity", post(taskly_mobile_project_activity))
+        .route("/api/v1/taskly/project-file-upload", post(taskly_mobile_file_upload))
+        .route("/api/v1/taskly/task-list", post(taskly_mobile_tasks))
+        .route("/api/v1/taskly/task-create-update", post(taskly_mobile_task_save))
+        .route("/api/v1/taskly/task-details", post(taskly_mobile_task_details))
+        .route("/api/v1/taskly/task-delete", post(taskly_mobile_task_delete))
+        .route("/api/v1/taskly/taskboard", post(taskly_mobile_taskboard))
+        .route("/api/v1/taskly/task-stage-update", post(taskly_mobile_task_stage_update))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
     protected.with_state(state)
 }
