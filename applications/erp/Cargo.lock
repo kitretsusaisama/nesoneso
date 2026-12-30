@@ -1434,6 +1434,7 @@ dependencies = [
  "erp-pos",
  "erp-product-service",
  "erp-quotation",
+ "erp-recruitment",
  "erp-support-ticket",
  "erp-taskly",
  "erp-timesheet",
@@ -1634,6 +1635,21 @@ dependencies = [
 
 [[package]]
 name = "erp-quotation"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eghil",
+ "eghil-http",
+ "erp-core-platform",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "erp-recruitment"
 version = "0.1.0"
 dependencies = [
  "axum",

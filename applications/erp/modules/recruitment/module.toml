@@ -1,0 +1,14 @@
+[module]
+name = "recruitment"
+api = 1
+version = "0.1.0"
+maturity = "L0"
+plane = "platform"
+description = "WorkDo Recruitment: jobs, candidates, interviews, offers, onboarding, and careers portal"
+
+[capabilities]
+"recruitment.api.read" = { profile = "READ", inputs = [] }
+"recruitment.api.write" = { profile = "COMMAND", inputs = [] }
+
+[dependencies]
+contracts = []
