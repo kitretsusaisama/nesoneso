@@ -992,6 +992,42 @@ async fn workdo_package_apis_end_to_end() {
     )
     .await;
     assert_eq!(toggled["data"]["is_active"], false);
+    let alias_hook = ok(
+        app(),
+        authed(
+            "POST",
+            "/api/v1/webhook/settings/store",
+            &admin_token,
+            Some(json!({"method": "GET", "action": module_id, "url": "https://example.test/alias"})),
+        ),
+        "webhook alias create",
+    )
+    .await;
+    let alias_hook_id = alias_hook["data"]["id"].as_i64().unwrap();
+    let alias_hook_updated = ok(
+        app(),
+        authed(
+            "PUT",
+            &format!("/api/v1/webhook/settings/update/{alias_hook_id}"),
+            &admin_token,
+            Some(json!({"method": "POST", "url": "https://example.test/alias2", "is_active": false})),
+        ),
+        "webhook alias update",
+    )
+    .await;
+    assert_eq!(alias_hook_updated["data"]["url"], "https://example.test/alias2");
+    assert_eq!(alias_hook_updated["data"]["is_active"], false);
+    ok(
+        app(),
+        authed(
+            "DELETE",
+            &format!("/api/v1/webhook/settings/destroy/{alias_hook_id}"),
+            &admin_token,
+            None,
+        ),
+        "webhook alias delete",
+    )
+    .await;
 
     // ---------------- BudgetPlanner ----------------
     let period = ok(

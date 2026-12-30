@@ -253,6 +253,8 @@ async fn support_ticket_package_end_to_end() {
     assert_eq!(noted["data"]["note"], "Escalated to L2");
     let conv = ok(app(), authed("POST", &format!("/api/v1/support-ticket/{ticket_id}/send-conversion"), &token, Some(json!({"sender": "agent", "description": "Please try reset link"}))), "conversion").await;
     let conv_id = conv["data"]["id"].as_i64().unwrap();
+    let reply_edit = ok(app(), authed("GET", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}/edit"), &token, None), "reply edit").await;
+    assert_eq!(reply_edit["data"]["id"], conv_id);
     let updated = ok(app(), authed("PUT", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, Some(json!({"description": "Updated guidance"}))), "reply update").await;
     assert_eq!(updated["data"]["description"], "Updated guidance");
     ok(app(), authed("DELETE", &format!("/api/v1/support-ticket/{ticket_id}/reply/{conv_id}"), &token, None), "reply delete").await;

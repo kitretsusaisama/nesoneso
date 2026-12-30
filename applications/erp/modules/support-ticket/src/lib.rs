@@ -319,6 +319,38 @@ async fn send_conversion(State(state): State<ErpState>, Extension(actor): Extens
     Ok(Json(json!(Envelope::ok(row))).into_response())
 }
 
+async fn support_reply_edit(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((ticket_id, conversion_id)): Path<(i64, i64)>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}/edit";
+    require_any(&state, &actor, &["manage-support-tickets", "edit-support-tickets"])
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let actor = actor.clone();
+    let row: Option<Value> = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM support_ticket_conversions WHERE id = $1 AND ticket_id = $2 AND created_by = $3) t",
+                )
+                .bind(conversion_id)
+                .bind(ticket_id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)
+            })
+        })
+        .await
+        .map_err(|e| problem_response(&e, Some(err_uri)))?;
+    let Some(row) = row else {
+        return Err(problem_response(&AppError::not_found("reply"), Some(err_uri)));
+    };
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
 async fn update_reply(State(state): State<ErpState>, Extension(actor): Extension<AuthenticatedActor>, Path((ticket_id, conversion_id)): Path<(i64, i64)>, Json(body): Json<Value>) -> Result<Response, Response> {
     let err_uri = "/api/v1/support-ticket";
     require(&state, &actor, "edit-support-tickets").map_err(|e| problem_response(&e, Some(err_uri)))?;
@@ -2494,6 +2526,7 @@ pub fn router(state: ErpState) -> Router {
         .route("/api/v1/support-ticket/{id}/note", post(store_note))
         .route("/api/v1/support-ticket/{id}/send-conversion", post(send_conversion))
         .route("/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}", put(update_reply).delete(delete_reply))
+        .route("/api/v1/support-ticket/{ticket_id}/reply/{conversion_id}/edit", get(support_reply_edit))
         .route("/api/v1/support-ticket/settings/store", post(update_settings))
         .route("/api/v1/support-ticket/setting/store", post(update_settings))
         .route("/api/v1/support-tickets-attachment/{tid}/destroy/{id}", delete(support_attachment_destroy))

@@ -68,6 +68,8 @@ async fn taskly_package_end_to_end() {
         "end_date": "2027-03-31", "budget": 50000, "status": "Ongoing"
     }))), "project").await;
     let project_id = project["data"]["id"].as_i64().unwrap();
+    let api_projects = ok(app(), authed("GET", "/api/v1/taskly/projects", &token, None), "taskly projects api").await;
+    assert!(api_projects["data"].as_array().unwrap().iter().any(|p| p["id"] == project_id));
     let dup = ok(app(), authed("POST", &format!("/api/v1/taskly/project/{project_id}/duplicate"), &token, None), "duplicate project").await;
     assert_eq!(dup["data"]["name"], "ERP Rollout Copy");
 
@@ -99,6 +101,8 @@ async fn taskly_package_end_to_end() {
         "priority": "High", "stage_id": stage1_id, "milestone_id": ms_id, "assigned_to": [admin_id], "duration": "5"
     }))), "task").await;
     let task_id = task["data"]["id"].as_i64().unwrap();
+    let api_tasks = ok(app(), authed("GET", &format!("/api/v1/taskly/projects/{project_id}/tasks"), &token, None), "taskly project tasks api").await;
+    assert!(api_tasks["data"]["tasks"].as_array().unwrap().iter().any(|t| t["id"] == task_id));
     let moved = ok(app(), authed("PATCH", &format!("/api/v1/taskly/project/tasks/{task_id}/move"), &token, Some(json!({"stage_id": stage2_id}))), "move task").await;
     assert_eq!(moved["data"]["stage_id"], stage2_id);
 
