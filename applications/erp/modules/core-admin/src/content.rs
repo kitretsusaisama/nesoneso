@@ -1,7 +1,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Path, Query, RawQuery, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use erp_core_platform::auth::AuthenticatedActor;
-use erp_core_platform::crud::{emit, pg, require};
+use erp_core_platform::crud::{emit, pg, require, require_any};
 use erp_core_platform::error::problem_response;
 use erp_core_platform::state::ErpState;
 
@@ -74,10 +74,10 @@ async fn email_template_lang_get(
     Path((id, lang)): Path<(i64, String)>,
 ) -> Result<Response, Response> {
     let err_uri = "/api/v1/email-templates";
-    require(&state, &actor, "manage-email-templates").map_err(|e| err_response(&e, err_uri))?;
+    require_any(&state, &actor, &["manage-email-templates", "edit-email-templates"]).map_err(|e| err_response(&e, err_uri))?;
     let actor = actor.clone();
     let lang_value = lang.clone();
-    let row: Option<Value> = state
+    let row: Value = state
         .pool
         .with_tenant(actor.tenant_id, move |tx| {
             Box::pin(async move {
@@ -92,19 +92,84 @@ async fn email_template_lang_get(
                 if owner.is_none() {
                     return Err(AppError::not_found("email template"));
                 }
-                sqlx::query_scalar(
+                let exact: Option<Value> = sqlx::query_scalar(
                     "SELECT row_to_json(t) FROM (SELECT * FROM email_template_langs WHERE parent_id = $1 AND lang = $2 LIMIT 1) t",
                 )
-                .bind(id)
+                .bind(id as i32)
                 .bind(&lang_value)
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(pg)
+                .map_err(pg)?;
+                if let Some(row) = exact {
+                    return Ok(row);
+                }
+                let en_vars: Option<Value> = sqlx::query_scalar::<_, Option<Value>>(
+                    "SELECT variables FROM email_template_langs WHERE parent_id = $1 AND lang = 'en' LIMIT 1",
+                )
+                .bind(id as i32)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?
+                .flatten();
+                Ok(json!({"parent_id": id, "lang": lang, "subject": "", "content": "", "variables": en_vars}))
             })
         })
         .await
         .map_err(|e| err_response(&e, err_uri))?;
-    Ok(Json(json!(Envelope::ok(row.unwrap_or_else(|| json!({"parent_id": id, "lang": lang, "subject": "", "content": ""}))))).into_response())
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn email_template_edit(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/email-templates";
+    require_any(&state, &actor, &["manage-email-templates", "edit-email-templates"]).map_err(|e| err_response(&e, err_uri))?;
+    let lang = parse_query(raw.as_deref()).remove("lang").unwrap_or_else(|| "en".to_string());
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let template: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM email_templates WHERE id = $1 AND created_by = $2) t",
+                )
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(template) = template else { return Err(AppError::not_found("email template")); };
+                let langs: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM email_template_langs WHERE parent_id = $1 ORDER BY lang) t",
+                )
+                .bind(id as i32)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let current: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM email_template_langs WHERE parent_id = $1 AND lang = $2 LIMIT 1) t",
+                )
+                .bind(id as i32)
+                .bind(&lang)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let current = current.unwrap_or_else(|| json!({"parent_id": id, "lang": lang, "subject": "", "content": ""}));
+                let variables = current.get("variables").cloned().unwrap_or_else(|| json!({}));
+                Ok(json!({
+                    "email_template": template,
+                    "template_langs": langs,
+                    "current_lang": current,
+                    "variables": variables,
+                }))
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, err_uri))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
 }
 
 async fn email_template_lang_put(
@@ -117,6 +182,9 @@ async fn email_template_lang_put(
     require(&state, &actor, "edit-email-templates").map_err(|e| err_response(&e, err_uri))?;
     let subject = body.get("subject").and_then(Value::as_str).map(str::to_string);
     let content = body.get("content").and_then(Value::as_str).map(str::to_string);
+    if subject.as_deref().unwrap_or("").is_empty() || content.as_deref().unwrap_or("").is_empty() {
+        return Err(problem_response(&AppError::validation("subject and content are required"), Some(err_uri)));
+    }
     let variables = body.get("variables").cloned();
     let actor = actor.clone();
     let row = state
@@ -135,7 +203,7 @@ async fn email_template_lang_put(
                 let existing: Option<i64> = sqlx::query_scalar(
                     "SELECT id FROM email_template_langs WHERE parent_id = $1 AND lang = $2 LIMIT 1",
                 )
-                .bind(id)
+                .bind(id as i32)
                 .bind(&lang)
                 .fetch_optional(&mut **tx)
                 .await
@@ -153,6 +221,17 @@ async fn email_template_lang_put(
                     .await
                     .map_err(pg)?
                 } else {
+                    let vars = match variables {
+                        Some(v) => Some(v),
+                        None => sqlx::query_scalar::<_, Option<Value>>(
+                            "SELECT variables FROM email_template_langs WHERE parent_id = $1 AND lang = 'en' LIMIT 1",
+                        )
+                        .bind(id as i32)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                        .flatten(),
+                    };
                     sqlx::query_scalar(
                         "INSERT INTO email_template_langs (parent_id, lang, module_name, subject, content, variables, created_at, updated_at) \
                          VALUES ($1, $2, $3, $4, $5, $6::jsonb, now(), now()) RETURNING row_to_json(email_template_langs)",
@@ -162,11 +241,49 @@ async fn email_template_lang_put(
                     .bind(&module_name)
                     .bind(subject)
                     .bind(content)
-                    .bind(variables.map(|v| v.to_string()))
+                    .bind(vars.map(|v| v.to_string()))
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(pg)?
                 };
+                emit(tx, &actor, "core.email_template.updated", "core.email_template", &id.to_string(), &json!({"lang": lang})).await?;
+                Ok(row)
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, err_uri))?;
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn email_template_update_meta(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/email-templates";
+    require(&state, &actor, "edit-email-templates").map_err(|e| err_response(&e, err_uri))?;
+    let from = body.get("from").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if from.is_empty() || from.len() > 255 {
+        return Err(problem_response(&AppError::validation("from is required and must be at most 255 characters"), Some(err_uri)));
+    }
+    let from = from.to_string();
+    let actor = actor.clone();
+    let row = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let row: Option<Value> = sqlx::query_scalar(
+                    "UPDATE email_templates SET \"from\" = $1, updated_at = now() WHERE id = $2 AND created_by = $3 RETURNING row_to_json(email_templates)",
+                )
+                .bind(&from)
+                .bind(id)
+                .bind(actor.company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let Some(row) = row else { return Err(AppError::not_found("email template")); };
+                emit(tx, &actor, "core.email_template.meta_updated", "core.email_template", &id.to_string(), &json!({"from": from})).await?;
                 Ok(row)
             })
         })
@@ -205,26 +322,90 @@ async fn notification_template_lang_get(
     Path((id, lang)): Path<(i64, String)>,
 ) -> Result<Response, Response> {
     let err_uri = "/api/v1/notification-templates";
-    require(&state, &actor, "manage-notification-templates").map_err(|e| err_response(&e, err_uri))?;
+    require_any(&state, &actor, &["manage-notification-templates", "edit-notification-templates"]).map_err(|e| err_response(&e, err_uri))?;
     let actor = actor.clone();
     let lang_value = lang.clone();
-    let row: Option<Value> = state
+    let row: Value = state
         .pool
         .with_tenant(actor.tenant_id, move |tx| {
             Box::pin(async move {
-                sqlx::query_scalar(
+                let exact: Option<Value> = sqlx::query_scalar(
                     "SELECT row_to_json(t) FROM (SELECT * FROM notification_template_langs WHERE parent_id = $1 AND lang = $2 LIMIT 1) t",
                 )
                 .bind(id as i32)
                 .bind(&lang_value)
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(pg)
+                .map_err(pg)?;
+                if let Some(row) = exact {
+                    return Ok(row);
+                }
+                let en: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM notification_template_langs WHERE parent_id = $1 AND lang = 'en' LIMIT 1) t",
+                )
+                .bind(id as i32)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let module = en.as_ref().and_then(|r| r.get("module")).cloned();
+                let variables = en.as_ref().and_then(|r| r.get("variables")).cloned().filter(|v| !v.is_null());
+                Ok(json!({"parent_id": id, "lang": lang, "content": "", "module": module, "variables": variables}))
             })
         })
         .await
         .map_err(|e| err_response(&e, err_uri))?;
-    Ok(Json(json!(Envelope::ok(row.unwrap_or_else(|| json!({"parent_id": id, "lang": lang, "content": ""}))))).into_response())
+    Ok(Json(json!(Envelope::ok(row))).into_response())
+}
+
+async fn notification_template_edit(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(id): Path<i64>,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/notification-templates";
+    require_any(&state, &actor, &["manage-notification-templates", "edit-notification-templates"]).map_err(|e| err_response(&e, err_uri))?;
+    let lang = parse_query(raw.as_deref()).remove("lang").unwrap_or_else(|| "en".to_string());
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let notification: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM notifications WHERE id = $1) t",
+                )
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let langs: Vec<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM notification_template_langs WHERE parent_id = $1 ORDER BY lang) t",
+                )
+                .bind(id as i32)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let current: Option<Value> = sqlx::query_scalar(
+                    "SELECT row_to_json(t) FROM (SELECT * FROM notification_template_langs WHERE parent_id = $1 AND lang = $2 LIMIT 1) t",
+                )
+                .bind(id as i32)
+                .bind(&lang)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let current = current.unwrap_or_else(|| json!({"parent_id": id, "lang": lang, "content": ""}));
+                let variables = current.get("variables").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!({}));
+                Ok(json!({
+                    "notification_template": notification,
+                    "template_langs": langs,
+                    "current_lang": current,
+                    "variables": variables,
+                }))
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, err_uri))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
 }
 
 async fn notification_template_put(
@@ -235,9 +416,12 @@ async fn notification_template_put(
 ) -> Result<Response, Response> {
     let err_uri = "/api/v1/notification-templates";
     require(&state, &actor, "edit-notification-templates").map_err(|e| err_response(&e, err_uri))?;
-    let lang = body.get("lang").and_then(Value::as_str).unwrap_or("en").to_string();
-    let module = body.get("module").and_then(Value::as_str).map(str::to_string);
+    let lang = body.get("lang").and_then(Value::as_str).unwrap_or("").to_string();
     let content = body.get("content").and_then(Value::as_str).map(str::to_string);
+    if lang.is_empty() || content.as_deref().unwrap_or("").is_empty() {
+        return Err(problem_response(&AppError::validation("content and lang are required"), Some(err_uri)));
+    }
+    let module = body.get("module").and_then(Value::as_str).map(str::to_string);
     let variables = body.get("variables").cloned();
     let actor = actor.clone();
     let row = state
@@ -265,19 +449,36 @@ async fn notification_template_put(
                     .await
                     .map_err(pg)?
                 } else {
+                    let en_module: Option<String> = sqlx::query_scalar(
+                        "SELECT module FROM notification_template_langs WHERE parent_id = $1 AND lang = 'en' LIMIT 1",
+                    )
+                    .bind(id as i32)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                    let en_vars: Option<Value> = sqlx::query_scalar::<_, Option<Value>>(
+                        "SELECT variables FROM notification_template_langs WHERE parent_id = $1 AND lang = 'en' LIMIT 1",
+                    )
+                    .bind(id as i32)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(pg)?
+                    .flatten();
+                    let vars = variables.or(en_vars);
                     sqlx::query_scalar(
                         "INSERT INTO notification_template_langs (parent_id, lang, module, content, variables, created_at, updated_at) \
                          VALUES ($1, $2, $3, $4, $5::jsonb, now(), now()) RETURNING row_to_json(notification_template_langs)",
                     )
                     .bind(id as i32)
                     .bind(&lang)
-                    .bind(module)
+                    .bind(module.or(en_module))
                     .bind(content)
-                    .bind(variables.map(|v| v.to_string()))
+                    .bind(vars.map(|v| v.to_string()))
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(pg)?
                 };
+                emit(tx, &actor, "core.notification_template.updated", "core.notification_template", &id.to_string(), &json!({"lang": lang})).await?;
                 Ok(row)
             })
         })
@@ -768,28 +969,281 @@ async fn messenger_index(
 async fn dashboard(
     State(state): State<ErpState>,
     Extension(actor): Extension<AuthenticatedActor>,
+    RawQuery(raw): RawQuery,
 ) -> Result<Response, Response> {
+    let err_uri = "/api/v1/dashboard";
+    let params = parse_query(raw.as_deref());
     let actor = actor.clone();
     let data = state
         .pool
         .with_tenant(actor.tenant_id, move |tx| {
             Box::pin(async move {
-                let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE created_by = $1 OR id = $1")
-                    .bind(actor.company_id).fetch_one(&mut **tx).await.map_err(pg)?;
-                let plans: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plans WHERE created_by = $1 OR created_by IS NULL")
-                    .bind(actor.company_id).fetch_one(&mut **tx).await.map_err(pg)?;
-                let orders: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE created_by = $1")
-                    .bind(actor.company_id).fetch_one(&mut **tx).await.map_err(pg)?;
+                let superadmin = actor.user.user_type == "superadmin";
+                let users: i64 = if superadmin {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM users")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                } else {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE created_by = $1 OR id = $1")
+                        .bind(actor.company_id)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                };
+                let plans: i64 = if superadmin {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM plans")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                } else {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM plans WHERE created_by = $1 OR created_by IS NULL")
+                        .bind(actor.company_id)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                };
+                let orders: i64 = if superadmin {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM orders")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                } else {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE created_by = $1")
+                        .bind(actor.company_id)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                };
+                let order_payments: f64 = if superadmin {
+                    sqlx::query_scalar("SELECT COALESCE(SUM(price), 0)::float8 FROM orders")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                } else {
+                    sqlx::query_scalar("SELECT COALESCE(SUM(price), 0)::float8 FROM orders WHERE created_by = $1")
+                        .bind(actor.company_id)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(pg)?
+                };
+                let total_companies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE \"type\" = 'company'")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
                 let helpdesk: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM helpdesk_tickets WHERE created_by = $1")
-                    .bind(actor.company_id).fetch_one(&mut **tx).await.map_err(pg)?;
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
                 let media: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media WHERE created_by = $1")
-                    .bind(actor.company_id).fetch_one(&mut **tx).await.map_err(pg)?;
-                Ok(json!({"users": users, "plans": plans, "orders": orders, "helpdesk_tickets": helpdesk, "media": media}))
+                    .bind(actor.company_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                let ticket_counts: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT COALESCE(status, 'open'), COUNT(*)::bigint FROM helpdesk_tickets WHERE created_by = $1 GROUP BY status",
+                )
+                .bind(actor.company_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let default_year: i32 = sqlx::query_scalar("SELECT EXTRACT(YEAR FROM CURRENT_DATE)::int")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                let revenue_year: i32 = params
+                    .get("revenue_year")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(default_year);
+                let ticket_year: i32 = params
+                    .get("ticket_year")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(default_year);
+                let order_monthly: Vec<(i32, f64)> = sqlx::query_as(
+                    "SELECT EXTRACT(MONTH FROM created_at)::int, COALESCE(SUM(price), 0)::float8 FROM orders \
+                     WHERE created_by = $1 AND EXTRACT(YEAR FROM created_at)::int = $2 GROUP BY 1",
+                )
+                .bind(actor.company_id)
+                .bind(revenue_year)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let ticket_monthly: Vec<(i32, i64, i64)> = sqlx::query_as(
+                    "SELECT EXTRACT(MONTH FROM created_at)::int, COUNT(*)::bigint, \
+                     SUM(CASE WHEN status IN ('resolved','closed') THEN 1 ELSE 0 END)::bigint \
+                     FROM helpdesk_tickets WHERE created_by = $1 AND EXTRACT(YEAR FROM created_at)::int = $2 GROUP BY 1",
+                )
+                .bind(actor.company_id)
+                .bind(ticket_year)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(pg)?;
+                let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                let mut chart_data = Vec::new();
+                let mut ticket_chart_data = Vec::new();
+                for (idx, month) in months.iter().enumerate() {
+                    let m = (idx + 1) as i32;
+                    let payments = order_monthly.iter().find(|(mm, _)| *mm == m).map(|(_, p)| *p).unwrap_or(0.0);
+                    chart_data.push(json!({"month": month, "payments": payments}));
+                    let (tickets, resolved) = ticket_monthly
+                        .iter()
+                        .find(|(mm, _, _)| *mm == m)
+                        .map(|(_, t, r)| (*t, *r))
+                        .unwrap_or((0, 0));
+                    ticket_chart_data.push(json!({"month": month, "tickets": tickets, "resolved": resolved}));
+                }
+                let status_value = |target: &str| -> i64 {
+                    ticket_counts.iter().find(|(s, _)| s == target).map(|(_, c)| *c).unwrap_or(0)
+                };
+                let ticket_status_data = json!([
+                    {"status": "open", "name": "Open", "value": status_value("open"), "color": "#ef4444"},
+                    {"status": "in_progress", "name": "In Progress", "value": status_value("in_progress"), "color": "#f59e0b"},
+                    {"status": "resolved", "name": "Resolved", "value": status_value("resolved"), "color": "#10b981"},
+                    {"status": "closed", "name": "Closed", "value": status_value("closed"), "color": "#6b7280"},
+                ]);
+                let available_years: Vec<i32> = (0..5).map(|offset| default_year - offset).collect();
+                Ok(json!({
+                    "users": users,
+                    "plans": plans,
+                    "orders": orders,
+                    "helpdesk_tickets": helpdesk,
+                    "media": media,
+                    "stats": {
+                        "order_payments": order_payments,
+                        "total_orders": orders,
+                        "total_plans": plans,
+                        "total_companies": total_companies,
+                    },
+                    "chart_data": chart_data,
+                    "ticket_status_data": ticket_status_data,
+                    "ticket_chart_data": ticket_chart_data,
+                    "selected_revenue_year": revenue_year,
+                    "selected_ticket_year": ticket_year,
+                    "available_years": available_years,
+                }))
             })
         })
         .await
-        .map_err(|e| err_response(&e, "/api/v1/dashboard"))?;
+        .map_err(|e| err_response(&e, err_uri))?;
     Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+fn parse_query(raw: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in raw.unwrap_or("").split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(k.replace("%20", " "), v.replace("%20", " "));
+    }
+    map
+}
+
+async fn upsert_setting_value(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    created_by: Option<i64>,
+    key: &str,
+    value: &str,
+    is_public: bool,
+) -> Result<(), AppError> {
+    let existing: Option<i64> = match created_by {
+        Some(owner) => sqlx::query_scalar(
+            "SELECT id FROM settings WHERE key = $1 AND created_by = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(key)
+        .bind(owner)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(pg)?,
+        None => sqlx::query_scalar(
+            "SELECT id FROM settings WHERE key = $1 AND created_by IS NULL ORDER BY id LIMIT 1",
+        )
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(pg)?,
+    };
+    if let Some(id) = existing {
+        sqlx::query("UPDATE settings SET value = $1, is_public = $2, updated_at = now() WHERE id = $3")
+            .bind(value)
+            .bind(is_public)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(pg)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO settings (key, value, is_public, created_by, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, now(), now())",
+        )
+        .bind(key)
+        .bind(value)
+        .bind(is_public)
+        .bind(created_by)
+        .execute(&mut **tx)
+        .await
+        .map_err(pg)?;
+    }
+    Ok(())
+}
+
+async fn load_global_json(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+) -> Result<Option<Value>, AppError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM settings WHERE key = $1 AND created_by IS NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg)?;
+    Ok(raw.and_then(|v| serde_json::from_str(&v).ok()))
+}
+
+async fn load_languages_list(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: i64,
+) -> Result<Vec<Value>, AppError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM settings WHERE key = 'languages' AND (created_by = $1 OR created_by IS NULL) \
+         ORDER BY (created_by = $1) DESC NULLS LAST, id DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg)?;
+    if let Some(raw) = raw {
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
+            if !items.is_empty() {
+                return Ok(items);
+            }
+        }
+    }
+    Ok(vec![json!({"code": "en", "name": "English", "countryCode": "US", "enabled": true, "status": true})])
+}
+
+async fn save_languages_list(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: i64,
+    languages: &[Value],
+) -> Result<(), AppError> {
+    upsert_setting_value(tx, Some(company_id), "languages", &Value::Array(languages.to_vec()).to_string(), false).await
+}
+
+async fn load_global_json_raw(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM settings WHERE key = $1 AND created_by IS NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(raw.and_then(|v| serde_json::from_str(&v).ok()))
 }
 
 async fn translations_get(
@@ -797,15 +1251,29 @@ async fn translations_get(
     Path(locale): Path<String>,
 ) -> Result<Response, Response> {
     let err_uri = "/api/v1/translations";
-    let raw: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = $1 AND created_by IS NULL LIMIT 1",
-    )
-    .bind(format!("translations_{locale}"))
-    .fetch_optional(state.pool.raw())
-    .await
-    .map_err(|e| err_response(&pg(e), err_uri))?;
-    let map: Value = raw.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(|| json!({}));
-    Ok(Json(json!(Envelope::ok(map))).into_response())
+    let locale = locale.to_ascii_lowercase();
+    let mut map = load_global_json_raw(state.pool.raw(), &format!("translations_{locale}"))
+        .await
+        .map_err(|e| err_response(&pg(e), err_uri))?
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let modules: Vec<String> = sqlx::query_scalar("SELECT module FROM add_ons WHERE is_enable = true")
+        .fetch_all(state.pool.raw())
+        .await
+        .unwrap_or_default();
+    for module in modules {
+        if let Ok(Some(Value::Object(pkg))) = load_global_json_raw(
+            state.pool.raw(),
+            &format!("translations_{locale}_package_{module}"),
+        )
+        .await
+        {
+            for (k, v) in pkg {
+                map.insert(k, v);
+            }
+        }
+    }
+    Ok(Json(json!(Envelope::ok(Value::Object(map)))).into_response())
 }
 
 async fn languages_manage(
@@ -815,34 +1283,352 @@ async fn languages_manage(
     let err_uri = "/api/v1/languages/manage";
     require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, err_uri))?;
     let actor = actor.clone();
-    let rows: Value = state
+    let rows: Vec<Value> = state
         .pool
         .with_tenant(actor.tenant_id, move |tx| {
-            Box::pin(async move {
-                let raw: Option<String> = sqlx::query_scalar(
-                    "SELECT value FROM settings WHERE key = 'languages' AND created_by = $1 LIMIT 1",
-                )
-                .bind(actor.company_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(pg)?;
-                let langs: Value = raw
-                    .and_then(|v| serde_json::from_str(&v).ok())
-                    .unwrap_or_else(|| json!([{"code":"en","name":"English","status":true}]));
-                Ok(langs)
-            })
+            Box::pin(async move { load_languages_list(tx, actor.company_id).await })
         })
         .await
         .map_err(|e| err_response(&e, err_uri))?;
     Ok(Json(json!(Envelope::ok(rows))).into_response())
 }
 
+async fn create_language(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/languages/create";
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, err_uri))?;
+    let code = body.get("code").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let name = body.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let country = body.get("countryCode").or_else(|| body.get("country_code")).and_then(Value::as_str).map(|s| s.trim().to_ascii_uppercase()).unwrap_or_default();
+    let mut fields = serde_json::Map::new();
+    if code.is_empty() || code.len() > 10 {
+        fields.insert("code".into(), json!("code is required and must be at most 10 characters"));
+    }
+    if name.is_empty() || name.len() > 255 {
+        fields.insert("name".into(), json!("name is required and must be at most 255 characters"));
+    }
+    if country.len() != 2 {
+        fields.insert("countryCode".into(), json!("countryCode must be exactly 2 characters"));
+    }
+    if !fields.is_empty() {
+        return Err(problem_response(
+            &AppError::validation("language validation failed").with_details(json!({"fields": fields})),
+            Some(err_uri),
+        ));
+    }
+    let actor = actor.clone();
+    let language = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let mut languages = load_languages_list(tx, actor.company_id).await?;
+                if languages.iter().any(|l| l.get("code").and_then(Value::as_str).map(|c| c.eq_ignore_ascii_case(&code)).unwrap_or(false)) {
+                    return Err(AppError::validation("the language code already exists"));
+                }
+                let language = json!({
+                    "code": code, "name": name, "countryCode": country,
+                    "enabled": true, "status": true,
+                });
+                languages.push(language.clone());
+                save_languages_list(tx, actor.company_id, &languages).await?;
+                if load_global_json(tx, &format!("translations_{code}")).await?.is_none() {
+                    let base = load_global_json(tx, "translations_en").await?.unwrap_or_else(|| json!({}));
+                    upsert_setting_value(tx, None, &format!("translations_{code}"), &base.to_string(), true).await?;
+                }
+                emit(tx, &actor, "core.language.created", "core.language", &code, &json!({"code": code, "name": name})).await?;
+                Ok(language)
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, err_uri))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "The language has been created successfully.",
+        "language": language,
+    })))).into_response())
+}
+
+async fn update_translations(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(locale): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = format!("/api/v1/languages/{locale}/update");
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, &err_uri))?;
+    let locale = locale.to_ascii_lowercase();
+    let Some(incoming) = body.get("translations").and_then(Value::as_object) else {
+        return Err(problem_response(&AppError::validation("translations object is required"), Some(&err_uri)));
+    };
+    let incoming = incoming.clone();
+    let locale_response = locale.clone();
+    let actor = actor.clone();
+    let merged = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let languages = load_languages_list(tx, actor.company_id).await?;
+                if !languages.iter().any(|l| l.get("code").and_then(Value::as_str).map(|c| c.eq_ignore_ascii_case(&locale)).unwrap_or(false)) {
+                    return Err(AppError::validation("invalid language"));
+                }
+                let mut current = load_global_json(tx, &format!("translations_{locale}"))
+                    .await?
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                for (k, v) in incoming {
+                    current.insert(k, v);
+                }
+                let merged = Value::Object(current);
+                upsert_setting_value(tx, None, &format!("translations_{locale}"), &merged.to_string(), true).await?;
+                emit(tx, &actor, "core.translations.updated", "core.translation", &locale, &json!({"locale": locale})).await?;
+                Ok(merged)
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, &err_uri))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "The translation details are updated successfully.",
+        "locale": locale_response,
+        "translations": merged,
+    })))).into_response())
+}
+
+async fn package_module(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    package: &str,
+) -> Result<Option<String>, AppError> {
+    let module: Option<String> = sqlx::query_scalar(
+        "SELECT module FROM add_ons WHERE is_enable = true AND (LOWER(package_name) = LOWER($1) OR LOWER(module) = LOWER($1)) LIMIT 1",
+    )
+    .bind(package)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg)?;
+    Ok(module)
+}
+
+async fn get_package_translations(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((locale, package)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Response> {
+    let err_uri = format!("/api/v1/languages/{locale}/package/{package}");
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, &err_uri))?;
+    let params = parse_query(raw.as_deref());
+    let search = params.get("search").cloned().unwrap_or_default().to_ascii_lowercase();
+    let page: i64 = params.get("page").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+    let per_page: i64 = params.get("per_page").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+    let locale = locale.to_ascii_lowercase();
+    let actor = actor.clone();
+    let data = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let Some(module) = package_module(tx, &package).await? else {
+                    return Err(AppError::not_found("package"));
+                };
+                let all = load_global_json(tx, &format!("translations_{locale}_package_{module}"))
+                    .await?
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                let filtered: serde_json::Map<String, Value> = all
+                    .into_iter()
+                    .filter(|(k, v)| {
+                        search.is_empty()
+                            || k.to_ascii_lowercase().contains(&search)
+                            || v.as_str().map(|s| s.to_ascii_lowercase().contains(&search)).unwrap_or(false)
+                    })
+                    .collect();
+                let total = filtered.len() as i64;
+                let offset = ((page - 1) * per_page) as usize;
+                let data: serde_json::Map<String, Value> = filtered.into_iter().skip(offset).take(per_page as usize).collect();
+                let last_page = if total > 0 { (total + per_page - 1) / per_page } else { 1 };
+                Ok(json!({
+                    "translations": {
+                        "current_page": page,
+                        "data": Value::Object(data),
+                        "from": if total > 0 { offset + 1 } else { 0 },
+                        "to": (offset as i64 + per_page).min(total),
+                        "per_page": per_page,
+                        "last_page": last_page,
+                        "total": total,
+                    }
+                }))
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, &err_uri))?;
+    Ok(Json(json!(Envelope::ok(data))).into_response())
+}
+
+async fn update_package_translations(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path((locale, package)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = format!("/api/v1/languages/{locale}/package/{package}/update");
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, &err_uri))?;
+    let Some(incoming) = body.get("translations").and_then(Value::as_object) else {
+        return Err(problem_response(&AppError::validation("translations object is required"), Some(&err_uri)));
+    };
+    let incoming = incoming.clone();
+    let locale = locale.to_ascii_lowercase();
+    let actor = actor.clone();
+    let merged = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let Some(module) = package_module(tx, &package).await? else {
+                    return Err(AppError::not_found("package"));
+                };
+                let key = format!("translations_{locale}_package_{module}");
+                let mut current = load_global_json(tx, &key).await?.and_then(|v| v.as_object().cloned()).unwrap_or_default();
+                for (k, v) in incoming {
+                    current.insert(k, v);
+                }
+                let merged = Value::Object(current);
+                upsert_setting_value(tx, None, &key, &merged.to_string(), true).await?;
+                emit(tx, &actor, "core.package_translations.updated", "core.translation", &package, &json!({"locale": locale, "package": package})).await?;
+                Ok(merged)
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, &err_uri))?;
+    Ok(Json(json!(Envelope::ok(json!({
+        "success": true,
+        "message": "The package translations updated successfully.",
+        "translations": merged,
+    })))).into_response())
+}
+
+async fn delete_language(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(locale): Path<String>,
+) -> Result<Response, Response> {
+    let err_uri = format!("/api/v1/languages/{locale}");
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, &err_uri))?;
+    let locale = locale.to_ascii_lowercase();
+    if locale == "en" {
+        return Err(problem_response(&AppError::validation("cannot delete English language"), Some(&err_uri)));
+    }
+    let actor = actor.clone();
+    state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let languages: Vec<Value> = load_languages_list(tx, actor.company_id)
+                    .await?
+                    .into_iter()
+                    .filter(|l| l.get("code").and_then(Value::as_str).map(|c| !c.eq_ignore_ascii_case(&locale)).unwrap_or(true))
+                    .collect();
+                save_languages_list(tx, actor.company_id, &languages).await?;
+                sqlx::query("DELETE FROM settings WHERE created_by IS NULL AND (key = $1 OR key LIKE $2)")
+                    .bind(format!("translations_{locale}"))
+                    .bind(format!("translations_{locale}_package_%"))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                emit(tx, &actor, "core.language.deleted", "core.language", &locale, &json!({"code": locale})).await?;
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, &err_uri))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "message": "The language has been deleted."})))).into_response())
+}
+
+async fn toggle_language(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Path(locale): Path<String>,
+) -> Result<Response, Response> {
+    let err_uri = format!("/api/v1/languages/{locale}/toggle");
+    require(&state, &actor, "manage-languages").map_err(|e| err_response(&e, &err_uri))?;
+    let locale = locale.to_ascii_lowercase();
+    if locale == "en" {
+        return Err(problem_response(&AppError::validation("cannot disable English language"), Some(&err_uri)));
+    }
+    let actor = actor.clone();
+    let language = state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                let mut languages = load_languages_list(tx, actor.company_id).await?;
+                let mut updated = None;
+                for lang in languages.iter_mut() {
+                    if lang.get("code").and_then(Value::as_str).map(|c| c.eq_ignore_ascii_case(&locale)).unwrap_or(false) {
+                        let current = lang.get("enabled").and_then(Value::as_bool)
+                            .or_else(|| lang.get("status").and_then(Value::as_bool))
+                            .unwrap_or(true);
+                        let next = !current;
+                        if let Some(obj) = lang.as_object_mut() {
+                            obj.insert("enabled".into(), json!(next));
+                            obj.insert("status".into(), json!(next));
+                        }
+                        updated = Some(lang.clone());
+                        break;
+                    }
+                }
+                let Some(language) = updated else { return Err(AppError::not_found("language")); };
+                save_languages_list(tx, actor.company_id, &languages).await?;
+                emit(tx, &actor, "core.language.toggled", "core.language", &locale, &json!({"code": locale})).await?;
+                Ok(language)
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, &err_uri))?;
+    Ok(Json(json!(Envelope::ok(language))).into_response())
+}
+
+async fn change_language(
+    State(state): State<ErpState>,
+    Extension(actor): Extension<AuthenticatedActor>,
+    Json(body): Json<Value>,
+) -> Result<Response, Response> {
+    let err_uri = "/api/v1/languages/change";
+    let lang = body.get("lang").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    if lang.is_empty() {
+        return Err(problem_response(&AppError::validation("lang is required"), Some(err_uri)));
+    }
+    let direction = if matches!(lang.as_str(), "ar" | "he") { "rtl" } else { "ltr" };
+    let lang_response = lang.clone();
+    let actor = actor.clone();
+    state
+        .pool
+        .with_tenant(actor.tenant_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query("UPDATE users SET lang = $1, updated_at = now() WHERE id = $2")
+                    .bind(&lang)
+                    .bind(actor.user.id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(pg)?;
+                upsert_setting_value(tx, Some(actor.user.id), "layoutDirection", direction, false).await?;
+                emit(tx, &actor, "core.language.changed", "core.user", &actor.user.id.to_string(), &json!({"lang": lang, "layout_direction": direction})).await?;
+                Ok(json!({"success": true, "lang": lang, "layout_direction": direction, "layoutDirection": direction}))
+            })
+        })
+        .await
+        .map_err(|e| err_response(&e, err_uri))?;
+    Ok(Json(json!(Envelope::ok(json!({"success": true, "lang": lang_response, "layout_direction": direction})))).into_response())
+}
+
 pub fn routes() -> Router<ErpState> {
     Router::new()
         .route("/api/v1/helpdesk-tickets/{id}/replies", post(helpdesk_reply_store))
+        .route("/api/v1/email-templates/{id}/edit", get(email_template_edit))
+        .route("/api/v1/email-templates/{id}/update-meta", put(email_template_update_meta))
         .route("/api/v1/email-templates/{id}/language/{lang}", get(email_template_lang_get).put(email_template_lang_put))
         .route("/api/v1/notification-templates", get(notification_templates_list))
         .route("/api/v1/notification-templates/{id}", put(notification_template_put))
+        .route("/api/v1/notification-templates/{id}/edit", get(notification_template_edit))
         .route("/api/v1/notification-templates/{id}/language/{lang}", get(notification_template_lang_get))
         .route("/api/v1/media", get(media_list))
         .route("/api/v1/media/batch", post(media_batch_store))
@@ -865,6 +1651,13 @@ pub fn routes() -> Router<ErpState> {
         .route("/api/v1/messenger/check-new-messages", get(|| async { Json(json!(Envelope::ok(json!({"count": 0})))) }))
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/languages/manage", get(languages_manage))
+        .route("/api/v1/languages/create", post(create_language))
+        .route("/api/v1/languages/change", post(change_language))
+        .route("/api/v1/languages/{locale}", delete(delete_language))
+        .route("/api/v1/languages/{locale}/toggle", patch(toggle_language))
+        .route("/api/v1/languages/{locale}/update", post(update_translations))
+        .route("/api/v1/languages/{locale}/package/{package}", get(get_package_translations))
+        .route("/api/v1/languages/{locale}/package/{package}/update", post(update_package_translations))
 }
 
 pub fn public_routes() -> Router<ErpState> {

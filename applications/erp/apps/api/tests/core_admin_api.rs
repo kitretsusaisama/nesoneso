@@ -189,9 +189,19 @@ async fn core_admin_end_to_end() {
     let et_lang_get = ok(app(), authed("GET", &format!("/api/v1/email-templates/{et_id}/language/en"), &token, None), "email template lang get").await;
     assert_eq!(et_lang_get["data"]["content"], "<p>Hello</p>");
 
+    ok(app(), authed("PUT", &format!("/api/v1/email-templates/{et_id}/update-meta"), &token, Some(json!({"from": "hello@example.test"}))), "email template update meta").await;
+    let et_meta_get = ok(app(), authed("GET", &format!("/api/v1/email-templates/{et_id}"), &token, None), "email template show").await;
+    assert_eq!(et_meta_get["data"]["from"], "hello@example.test");
+    let et_edit = ok(app(), authed("GET", &format!("/api/v1/email-templates/{et_id}/edit?lang=fr"), &token, None), "email template edit").await;
+    assert_eq!(et_edit["data"]["current_lang"]["lang"], "fr");
+
     // Notification templates.
     let nt = ok(app(), authed("PUT", "/api/v1/notification-templates/1", &token, Some(json!({"lang": "en", "module": "Core", "content": "Alert"}))), "notification template put").await;
     assert_eq!(nt["data"]["content"], "Alert");
+    let nt_fr = ok(app(), authed("PUT", "/api/v1/notification-templates/1", &token, Some(json!({"lang": "fr", "content": "Alerte"}))), "notification template fr").await;
+    assert_eq!(nt_fr["data"]["content"], "Alerte");
+    let nt_edit = ok(app(), authed("GET", "/api/v1/notification-templates/1/edit?lang=fr", &token, None), "notification template edit").await;
+    assert_eq!(nt_edit["data"]["current_lang"]["content"], "Alerte");
     ok(app(), authed("GET", "/api/v1/notification-templates", &token, None), "notification templates list").await;
 
     // Media.
@@ -225,13 +235,41 @@ async fn core_admin_end_to_end() {
     ok(app(), authed("DELETE", &format!("/api/v1/messenger/messages/{msg_id}"), &token, None), "delete message").await;
     ok(app(), authed("GET", "/api/v1/messenger", &token, None), "messenger index").await;
 
-    // Translations + dashboard.
+    // Translations + languages + dashboard.
     let translations = ok(app(), Request::builder().method("GET").uri("/api/v1/translations/en").body(Body::empty()).unwrap(), "translations").await;
     assert!(translations["data"].is_object());
     let langs = ok(app(), authed("GET", "/api/v1/languages/manage", &token, None), "languages").await;
     assert!(langs["data"].is_array());
-    let dash = ok(app(), authed("GET", "/api/v1/dashboard", &token, None), "dashboard").await;
+    let created_lang = ok(app(), authed("POST", "/api/v1/languages/create", &token, Some(json!({"code": "fr", "name": "French", "countryCode": "FR"}))), "create language").await;
+    assert_eq!(created_lang["data"]["language"]["code"], "fr");
+    let (dup_status, _) = send(app(), authed("POST", "/api/v1/languages/create", &token, Some(json!({"code": "fr", "name": "French", "countryCode": "FR"})))).await;
+    assert_eq!(dup_status, StatusCode::UNPROCESSABLE_ENTITY);
+    let updated_tr = ok(app(), authed("POST", "/api/v1/languages/fr/update", &token, Some(json!({"translations": {"Hello": "Bonjour"}}))), "update translations").await;
+    assert_eq!(updated_tr["data"]["translations"]["Hello"], "Bonjour");
+    let public_fr = ok(app(), Request::builder().method("GET").uri("/api/v1/translations/fr").body(Body::empty()).unwrap(), "public fr translations").await;
+    assert_eq!(public_fr["data"]["Hello"], "Bonjour");
+    sqlx::query("INSERT INTO add_ons (module, name, monthly_price, yearly_price, is_enable, for_admin, package_name, priority, created_at, updated_at) VALUES ('Stripe', 'Stripe', 0, 0, true, false, 'Stripe', 0, now(), now())")
+        .execute(&db.pool).await.unwrap();
+    let pkg_upd = ok(app(), authed("POST", "/api/v1/languages/fr/package/Stripe/update", &token, Some(json!({"translations": {"Pay": "Payer"}}))), "package translation update").await;
+    assert_eq!(pkg_upd["data"]["translations"]["Pay"], "Payer");
+    let pkg_get = ok(app(), authed("GET", "/api/v1/languages/fr/package/Stripe", &token, None), "package translation get").await;
+    assert_eq!(pkg_get["data"]["translations"]["data"]["Pay"], "Payer");
+    let public_fr_pkg = ok(app(), Request::builder().method("GET").uri("/api/v1/translations/fr").body(Body::empty()).unwrap(), "public package translations").await;
+    assert_eq!(public_fr_pkg["data"]["Pay"], "Payer");
+    let toggled = ok(app(), authed("PATCH", "/api/v1/languages/fr/toggle", &token, None), "toggle language").await;
+    assert_eq!(toggled["data"]["enabled"], false);
+    let changed = ok(app(), authed("POST", "/api/v1/languages/change", &token, Some(json!({"lang": "fr"}))), "change language").await;
+    assert_eq!(changed["data"]["layout_direction"], "ltr");
+    let deleted_lang = ok(app(), authed("DELETE", "/api/v1/languages/fr", &token, None), "delete language").await;
+    assert_eq!(deleted_lang["data"]["success"], true);
+    let langs_after = ok(app(), authed("GET", "/api/v1/languages/manage", &token, None), "languages after delete").await;
+    assert!(!langs_after["data"].as_array().unwrap().iter().any(|l| l["code"] == "fr"));
+    let (en_delete_status, _) = send(app(), authed("DELETE", "/api/v1/languages/en", &token, None)).await;
+    assert_eq!(en_delete_status, StatusCode::UNPROCESSABLE_ENTITY);
+    let dash = ok(app(), authed("GET", "/api/v1/dashboard?revenue_year=2026&ticket_year=2026", &token, None), "dashboard").await;
     assert!(dash["data"]["users"].as_i64().unwrap() >= 2);
+    assert_eq!(dash["data"]["chart_data"].as_array().unwrap().len(), 12);
+    assert!(dash["data"]["stats"]["total_plans"].as_i64().unwrap() >= 0);
 
     db.cleanup().await;
 }

@@ -994,17 +994,24 @@ async fn workdo_package_apis_end_to_end() {
         "activate budget",
     )
     .await;
-    ok(
+    let allocation = ok(
         app(),
         authed(
             "POST",
             "/api/v1/budget-planner/budget-allocations",
             &admin_token,
-            Some(json!({"budget_id": budget_id, "account_id": chart_ids["5510"], "allocated_amount": 5000, "remaining_amount": 5000})),
+            Some(json!({"budget_id": budget_id, "account_id": chart_ids["5510"], "allocated_amount": 5000})),
         ),
         "budget allocation",
     )
     .await;
+    assert_eq!(allocation["data"]["remaining_amount"], 5000.0);
+    let budget_total: f64 = sqlx::query_scalar("SELECT total_budget_amount::float8 FROM budgets WHERE id = $1")
+        .bind(budget_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(budget_total, 5000.0);
     ok(
         app(),
         authed(

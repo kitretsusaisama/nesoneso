@@ -392,6 +392,9 @@ fn validate_payload(
                 }
             },
             None if require_all => {
+                if spec.auto_code.as_ref().map(|c| c.column == field.name).unwrap_or(false) {
+                    continue;
+                }
                 if matches!(
                     field.kind,
                     FieldKind::Text { .. }
